@@ -43,7 +43,7 @@ PID_PATH = f"/tmp/hakimi_pet_{os.getuid()}.pid"
 DEFAULT_MARGIN_RIGHT = 16
 DEFAULT_MARGIN_BOTTOM = 12
 AVATAR_SIZE = 136
-LONG_PRESS_MS = 300
+LONG_PRESS_MS = 220
 
 CSS = """
 @define-color window_bg_color rgba(0, 0, 0, 0);
@@ -177,6 +177,7 @@ class HakimiPetApp(Gtk.Application):
         self.hide_timer_id = None
         self.long_press_timer_id = None
         self.dragging = False
+        self.drag_wait_frame = False
         self.stealth = False
         self.wt_seen = False
         self.last_hot_alert = 0.0
@@ -301,33 +302,47 @@ class HakimiPetApp(Gtk.Application):
         if self.dragging:
             return False
         self.dragging = True
+        self.drag_wait_frame = False
         self._update_screen_bounds()
+        # Hide bubble while dragging so surface geometry never shifts mid-drag
+        if self.hide_timer_id is not None:
+            GLib.source_remove(self.hide_timer_id)
+            self.hide_timer_id = None
+        self.bubble.set_visible(False)
+        self.set_mood("sweat")
         self.avatar.add_css_class("pet-dragging")
         self.avatar.set_cursor_from_name("grabbing")
-        self.show_message("哎呀别拎我后颈皮！要搬去哪儿啊，喵？", mood="sweat", duration=10)
         return False
 
     def on_drag_begin(self, _gesture, _start_x, _start_y):
         self.dragging = False
+        self.drag_wait_frame = False
         self._cancel_long_press_timer()
         self.long_press_timer_id = GLib.timeout_add(LONG_PRESS_MS, self._enter_drag_mode)
 
+    def _on_drag_frame_done(self, _widget, _frame_clock):
+        self.drag_wait_frame = False
+        return False
+
     def on_drag_update(self, _gesture, offset_x, offset_y):
-        if not self.dragging:
+        if not self.dragging or self.drag_wait_frame:
             return
         dx = int(round(offset_x))
         dy = int(round(offset_y))
-        if dx == 0 and dy == 0:
+        if abs(dx) < 1 and abs(dy) < 1:
             return
-        # Window is anchored BOTTOM + RIGHT: moving pointer right/down reduces right/bottom margins
+        # Gate updates to 1 commit per compositor frame to eliminate Wayland feedback jitter
+        self.drag_wait_frame = True
         self.margin_right -= dx
         self.margin_bottom -= dy
         self._apply_margins()
+        self.win.add_tick_callback(self._on_drag_frame_done)
 
     def on_drag_end(self, _gesture, _offset_x, _offset_y):
         self._cancel_long_press_timer()
         if self.dragging:
             self.dragging = False
+            self.drag_wait_frame = False
             self.avatar.remove_css_class("pet-dragging")
             self.avatar.set_cursor_from_name("default")
             save_pos(self.margin_right, self.margin_bottom)

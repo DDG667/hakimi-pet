@@ -116,7 +116,7 @@ def strip_white_sticker_border(im):
     return Image.fromarray(arr, mode="RGBA")
 
 
-def load_cropped(path, target_h=440, clean_bg=False, strip_white=False):
+def load_cropped(path, target_h=440, clean_bg=False, strip_white=False, crop_bottom_ratio=1.0):
     im = Image.open(path).convert("RGBA")
     if clean_bg:
         im = clean_stare_bg(im)
@@ -125,6 +125,8 @@ def load_cropped(path, target_h=440, clean_bg=False, strip_white=False):
     bbox = im.getbbox()
     if bbox:
         im = im.crop(bbox)
+    if crop_bottom_ratio < 1.0:
+        im = im.crop((0, 0, im.width, int(im.height * crop_bottom_ratio)))
     scale = target_h / float(im.height)
     im = im.resize((max(1, int(im.width * scale)), target_h), Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", (CANVAS_H, CANVAS_H), (0, 0, 0, 0))
@@ -210,8 +212,8 @@ def save_out(im, name):
 
 
 def main():
-    base_wink = load_cropped(SRC_WINK, 445, strip_white=True)
-    base_sleepy = load_cropped(SRC_SLEEPY, 445)
+    base_wink = load_cropped(SRC_WINK, 445, strip_white=True, crop_bottom_ratio=0.82)
+    base_sleepy = load_cropped(SRC_SLEEPY, 445, crop_bottom_ratio=0.82)
     base_stare = load_cropped(SRC_STARE, 445, clean_bg=True)
 
     # 1. wink.png
