@@ -92,7 +92,7 @@ _hakimi_precmd() {
 
     # 1. 命令不存在 (exit 127)
     if (( exit_code == 127 )); then
-        mood="sweat"
+        mood="laugh"
         local -a p127=(
             "「${w1}」压根不存在啊，键盘上是长猫爪拼错了吗，喵？"
             "exit 127：系统里没装「${w1}」，先确认拼写或者装一下包吧，喵。"
@@ -108,6 +108,7 @@ _hakimi_precmd() {
     elif [[ "$w1" == "pacman" && "$cmd" != *" -Q"* && "$cmd" != *" -Ss"* && "$cmd" != *" -Si"* && "$cmd" != *" -V"* && "$cmd" != *" --help"* ]]; then
         mood="sweat"
         if [[ "$cmd" == *" yay"* || "$cmd" == *" paru"* ]]; then
+            mood="laugh"
             msg="没加 sudo 就算了，yay/paru 在 AUR 里，pacman 官方源压根没有啊，喵！"
         else
             msg="忘加 sudo 啦！直接敲 pacman 改系统，Arch 可不认你不是 root，喵。"

@@ -28,6 +28,10 @@ SRC_STARE = os.path.join(RAW_DIR, "stare.png")
 SRC_PEACE = os.path.join(RAW_DIR, "peace.png")
 SRC_SHOCK = os.path.join(RAW_DIR, "shock.png")
 SRC_PAW = os.path.join(RAW_DIR, "paw.png")
+SRC_DRAG = os.path.join(RAW_DIR, "drag.png")
+SRC_ANGRY = os.path.join(RAW_DIR, "angry.png")
+SRC_LAUGH = os.path.join(RAW_DIR, "laugh.png")
+SRC_MUSIC = os.path.join(RAW_DIR, "music.png")
 
 FONT_BOLD = "/usr/share/fonts/gsfonts/NimbusSansNarrow-Bold.otf"
 if not os.path.exists(FONT_BOLD):
@@ -228,13 +232,15 @@ def main():
     base_peace = load_cropped(SRC_PEACE, 445, crop_bottom_ratio=0.82)
     base_shock = load_cropped(SRC_SHOCK, 445, crop_bottom_ratio=0.82)
     base_paw = load_cropped(SRC_PAW, 445, crop_bottom_ratio=0.82)
+    base_drag = load_cropped(SRC_DRAG, 465, crop_bottom_ratio=0.88)
+    base_angry = load_cropped(SRC_ANGRY, 445, crop_bottom_ratio=0.82)
+    base_laugh = load_cropped(SRC_LAUGH, 445, crop_bottom_ratio=0.82)
+    base_music = load_cropped(SRC_MUSIC, 445, crop_bottom_ratio=0.82)
 
     im_wink = save_out(base_wink, "wink.png")
     im_stare = save_out(base_stare, "stare.png")
 
-    angry = tint_rgba(base_stare, 1.08, 0.94, 0.94, sat=1.15)
-    angry = draw_anger_vein(angry, 398, 128, size=34)
-    im_angry = save_out(angry, "angry.png")
+    im_angry = save_out(base_angry, "angry.png")
 
     sweat = tint_rgba(base_stare, 0.94, 0.98, 1.07, sat=0.92)
     gloom = Image.new("RGBA", sweat.size, (0, 0, 0, 0))
@@ -284,14 +290,17 @@ def main():
     im_peace = save_out(base_peace, "peace.png")
     im_shock = save_out(base_shock, "shock.png")
     im_paw = save_out(base_paw, "paw.png")
+    im_drag = save_out(base_drag, "drag.png")
+    im_laugh = save_out(base_laugh, "laugh.png")
+    im_music = save_out(base_music, "music.png")
 
-    # 3x3 QC contact sheet
-    sheet = Image.new("RGBA", (OUT_H * 3, OUT_H * 3), (24, 20, 42, 255))
-    all_imgs = [im_wink, im_stare, im_angry, im_sweat, im_sparkle, im_sleepy, im_peace, im_shock, im_paw]
+    # 4x3 QC contact sheet
+    sheet = Image.new("RGBA", (OUT_H * 4, OUT_H * 3), (24, 20, 42, 255))
+    all_imgs = [im_wink, im_stare, im_angry, im_sweat, im_sparkle, im_sleepy, im_peace, im_shock, im_paw, im_drag, im_laugh, im_music]
     for idx, im in enumerate(all_imgs):
-        sheet.alpha_composite(im, ((idx % 3) * OUT_H, (idx // 3) * OUT_H))
+        sheet.alpha_composite(im, ((idx % 4) * OUT_H, (idx // 4) * OUT_H))
     sheet.save("/tmp/hakimi_sprites_qc.png")
-    print("Saved 3x3 QC sheet to /tmp/hakimi_sprites_qc.png")
+    print("Saved 4x3 QC sheet to /tmp/hakimi_sprites_qc.png")
 
 
 if __name__ == "__main__":

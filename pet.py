@@ -36,7 +36,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 SPRITE_DIR = os.path.join(REPO_DIR, "sprites")
-MOODS = ("wink", "stare", "angry", "sweat", "sparkle", "sleepy", "peace", "shock", "paw")
+MOODS = ("wink", "stare", "angry", "sweat", "sparkle", "sleepy", "peace", "shock", "paw", "drag", "laugh", "music")
 AWAKE_IDLE_MOODS = ("wink", "paw", "peace", "wink", "stare")
 
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
@@ -155,10 +155,16 @@ def get_hw_status():
     return gpu_temp, ram_pct
 
 
-def is_warthunder_running():
+def is_media_playing():
+    """Detect active music or video playback via MPRIS (playerctl)."""
     try:
-        out = subprocess.check_output(["pgrep", "-x", "aces"], stderr=subprocess.DEVNULL, timeout=1.0)
-        return bool(out.strip())
+        out = subprocess.check_output(
+            ["playerctl", "-a", "status"],
+            stderr=subprocess.DEVNULL,
+            timeout=1.0,
+            text=True,
+        )
+        return any(line.strip() == "Playing" for line in out.splitlines())
     except Exception:
         return False
 
@@ -196,7 +202,7 @@ class HakimiPetApp(Gtk.Application):
         self.dragging = False
         self.drag_wait_frame = False
         self.stealth = False
-        self.wt_seen = False
+        self.media_playing = False
         self.last_hot_alert = 0.0
         self.last_interaction = time.time()
         self.float_phase = 0.0
@@ -349,10 +355,11 @@ class HakimiPetApp(Gtk.Application):
 
         threading.Thread(target=self.ipc_loop, daemon=True).start()
         GLib.timeout_add_seconds(20, self.hw_poll_tick)
+        GLib.timeout_add_seconds(5, self.media_poll_tick)
         GLib.timeout_add_seconds(14, self.idle_tick)
         GLib.timeout_add(16, self.float_tick)
 
-        self.show_message("🐾 2.0 升级完成！右键有菜单，透明模式下只乖乖睡觉哦，喵！", mood="paw", duration=6)
+        self.show_message("🎧 12 套动作全装弹完毕！放歌看视频时本猫会自动戴耳机哦，喵！", mood="paw", duration=6)
 
     def _cancel_long_press_timer(self):
         if self.long_press_timer_id is not None:
@@ -376,7 +383,7 @@ class HakimiPetApp(Gtk.Application):
         if self.stealth:
             self.set_mood("sleepy")
         else:
-            self.set_mood("shock")
+            self.set_mood("drag")
         self.avatar.add_css_class("pet-dragging")
         self.avatar.set_cursor_from_name("grabbing")
         return False
@@ -448,7 +455,7 @@ class HakimiPetApp(Gtk.Application):
             self.avatar.set_paintable(tex)
         self.bubble.remove_css_class("roast")
         self.bubble.remove_css_class("angry")
-        if mood in ("stare", "sweat", "shock"):
+        if mood in ("stare", "sweat", "shock", "laugh"):
             self.bubble.add_css_class("roast")
         elif mood == "angry":
             self.bubble.add_css_class("angry")
@@ -472,14 +479,14 @@ class HakimiPetApp(Gtk.Application):
             GLib.source_remove(self.hide_timer_id)
             self.hide_timer_id = None
         self.bubble.set_visible(False)
-        self.set_mood("sleepy" if self.stealth else "wink")
+        self.set_mood("sleepy" if self.stealth else ("music" if self.media_playing else "wink"))
         return False
 
     def random_pose(self):
         if self.stealth:
             return
         self.last_interaction = time.time()
-        choices = [m for m in MOODS if m != self.current_mood and m != "sleepy"]
+        choices = [m for m in MOODS if m not in (self.current_mood, "sleepy", "drag")]
         self.set_mood(random.choice(choices))
 
     def reset_position(self):
@@ -504,7 +511,8 @@ class HakimiPetApp(Gtk.Application):
         quips = [
             ("wink", f"戳我干嘛？当前 {hw_str}，还挺稳的嘛，喵~"),
             ("stare", "别光顾着戳猫，刚才敲的代码编译过了没，喵？"),
-            ("peace", "HAKIMI-23 待命中！等圣诞打折记得接米格-23ML 回家，喵！"),
+            ("peace", "比个耶！今天折腾 Arch 还算顺利吧，喵！"),
+            ("laugh", "噗嗤，你不会以为本猫没看见你刚才偷偷摸鱼吧，喵？"),
             ("paw", f"举爪报数！当前 {hw_str}，一切尽在本猫掌握中，喵~"),
             ("shock", "哇！突然戳我一下吓本猫一跳，耳朵都要竖直了，喵！"),
             ("angry", "再戳本猫就要咬你光标了啊！长按可以拖我去别处，喵！"),
@@ -534,8 +542,12 @@ class HakimiPetApp(Gtk.Application):
         return True
 
     def idle_tick(self):
-        """Autonomous idle animation: natural pose shifts, drifts to sleepy after 3 min."""
+        """Autonomous idle animation: vibing in music pose while media plays, else natural poses / sleepy."""
         if self.stealth or self.dragging or self.bubble.get_visible():
+            return True
+        if self.media_playing:
+            if self.current_mood != "music":
+                self.set_mood("music")
             return True
         idle_s = time.time() - self.last_interaction
         if idle_s >= IDLE_SLEEP_SEC:
@@ -547,13 +559,18 @@ class HakimiPetApp(Gtk.Application):
                 self.set_mood(next_mood)
         return True
 
+    def media_poll_tick(self):
+        """Check MPRIS playback every 5s: automatically wear headphones when music/video plays."""
+        playing = is_media_playing()
+        if playing != self.media_playing:
+            self.media_playing = playing
+            if not self.stealth and not self.dragging and not self.bubble.get_visible():
+                self.set_mood("music" if playing else "wink")
+        return True
+
     def hw_poll_tick(self):
         if self.stealth:
             return True
-        wt_now = is_warthunder_running()
-        if wt_now and not self.wt_seen:
-            self.show_message("✈️ 检测到战雷启动！HAKIMI-23 挂弹升空检查完毕，比个耶别落地成盒，喵！", mood="peace", duration=7)
-        self.wt_seen = wt_now
 
         gpu_temp, ram_pct = get_hw_status()
         now = time.time()
