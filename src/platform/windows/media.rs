@@ -74,7 +74,7 @@ unsafe fn query_wasapi_active_audio() -> bool {
                 continue;
             }
             if let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() {
-                if ctrl2.IsSystemSoundsSession().is_ok() {
+                if ctrl2.IsSystemSoundsSession().0 == 0 {
                     continue;
                 }
             }
