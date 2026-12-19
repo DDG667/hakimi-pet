@@ -8,7 +8,7 @@ Features:
   - Left-click short press: poke Hakimi for live HW stats & random quips
   - Left-click long press (>= 220ms): frame-synced smooth drag anywhere on screen (persisted)
   - Right-click (normal mode): translucent cosmic context menu (sleepy stealth / pose / reset / quit)
-  - Stealth/transparent mode (opacity 0.24): locked to sleepy, silent, ONLY supports long-press drag & right-click wake
+  - Stealth/transparent mode (opacity 0.36): locked to sleepy, silent, ONLY supports long-press drag & right-click wake
   - Unix socket IPC for Zsh terminal fail-roast linkage
 """
 import ctypes
@@ -131,7 +131,7 @@ button.hakimi-menu-btn:hover {
 }
 
 .pet-stealth {
-    opacity: 0.24;
+    opacity: 0.36;
     animation-duration: 4.5s;
 }
 """
