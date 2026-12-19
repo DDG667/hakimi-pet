@@ -16,7 +16,8 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPRITE_DIR = os.path.join(REPO_DIR, "sprites")
 os.makedirs(SPRITE_DIR, exist_ok=True)
 
-SRC_WINK = "/home/CPlus/Downloads/Gemini_Generated_Image_bab312aa4888ac15.png"
+SRC_WINK = "/home/CPlus/Downloads/Gemini_Generated_Image_7cd5ed100f1abba6.png"
+SRC_SLEEPY = "/home/CPlus/Downloads/Gemini_Generated_Image_7cd5ed100f1abba6_1.png"
 SRC_STARE = "/home/CPlus/hakimi_mig23ml_work/decal_wing_v2.png"
 FONT_BOLD = "/usr/share/fonts/gsfonts/NimbusSansNarrow-Bold.otf"
 if not os.path.exists(FONT_BOLD):
@@ -159,6 +160,7 @@ def save_out(im, name):
 
 def main():
     base_wink = load_cropped(SRC_WINK, 445)
+    base_sleepy = load_cropped(SRC_SLEEPY, 445)
     base_stare = load_cropped(SRC_STARE, 445, clean_bg=True)
 
     # 1. wink.png
@@ -206,7 +208,7 @@ def main():
     im_sparkle = save_out(sparkle, "sparkle.png")
 
     # 6. sleepy.png
-    sleepy = tint_rgba(base_wink, 0.88, 0.90, 1.08, sat=0.82)
+    sleepy = tint_rgba(base_sleepy, 0.92, 0.94, 1.06, sat=0.88)
     zl = Image.new("RGBA", sleepy.size, (0, 0, 0, 0))
     zd = ImageDraw.Draw(zl)
     for txt, pos, sz, col in [
