@@ -21,12 +21,13 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPRITE_DIR = os.path.join(REPO_DIR, "sprites")
 os.makedirs(SPRITE_DIR, exist_ok=True)
 
-SRC_WINK = "/home/CPlus/Downloads/Gemini_Generated_Image_7cd5ed100f1abba6.png"
-SRC_SLEEPY = "/home/CPlus/Downloads/Gemini_Generated_Image_7cd5ed100f1abba6_1.png"
-SRC_STARE = "/home/CPlus/hakimi_mig23ml_work/decal_wing_v2.png"
-SRC_PEACE = "/home/CPlus/Downloads/Gemini_Generated_Image_d014c859394e9170.png"
-SRC_SHOCK = "/home/CPlus/Downloads/Gemini_Generated_Image_d014c859394e9170_1.png"
-SRC_PAW = "/home/CPlus/Downloads/Gemini_Generated_Image_d014c859394e9170_2.png"
+RAW_DIR = os.path.join(REPO_DIR, "assets", "raw")
+SRC_WINK = os.path.join(RAW_DIR, "wink.png")
+SRC_SLEEPY = os.path.join(RAW_DIR, "sleepy.png")
+SRC_STARE = os.path.join(RAW_DIR, "stare.png")
+SRC_PEACE = os.path.join(RAW_DIR, "peace.png")
+SRC_SHOCK = os.path.join(RAW_DIR, "shock.png")
+SRC_PAW = os.path.join(RAW_DIR, "paw.png")
 
 FONT_BOLD = "/usr/share/fonts/gsfonts/NimbusSansNarrow-Bold.otf"
 if not os.path.exists(FONT_BOLD):

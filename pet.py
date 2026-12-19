@@ -2,11 +2,13 @@
 """
 HAKIMI-23 Wayland/Niri Desktop Pet (GTK4 + Gtk4LayerShell)
 Features:
-  - 6 expressions: wink, stare, angry, sweat, sparkle, sleepy
+  - 9 expressions/poses: wink, stare, angry, sweat, sparkle, sleepy, peace, shock, paw
+  - Autonomous idle state machine (natural pose shifts, drifts to sleepy after 3 min idle)
+  - Edge-aware speech bubble auto-flip (flips below near top edge, left-aligns near left edge)
   - Left-click short press: poke Hakimi for live HW stats & random quips
-  - Left-click long press (>= 300ms): drag Hakimi anywhere on screen (position persisted)
-  - Right-click: toggle stealth/sleepy translucent mode
-  - Middle-click / bubble click: dismiss bubble
+  - Left-click long press (>= 220ms): frame-synced smooth drag anywhere on screen (persisted)
+  - Right-click (normal mode): translucent cosmic context menu (sleepy stealth / pose / reset / quit)
+  - Stealth/transparent mode (opacity 0.24): locked to sleepy, silent, ONLY supports long-press drag & right-click wake
   - Unix socket IPC for Zsh terminal fail-roast linkage
 """
 import ctypes
@@ -34,6 +36,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 SPRITE_DIR = os.path.join(REPO_DIR, "sprites")
 MOODS = ("wink", "stare", "angry", "sweat", "sparkle", "sleepy", "peace", "shock", "paw")
+AWAKE_IDLE_MOODS = ("wink", "paw", "peace", "wink", "stare")
 
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
 POS_PATH = os.path.join(STATE_DIR, "hakimi-pet-pos.json")
@@ -44,6 +47,7 @@ DEFAULT_MARGIN_RIGHT = 16
 DEFAULT_MARGIN_BOTTOM = 12
 AVATAR_SIZE = 136
 LONG_PRESS_MS = 220
+IDLE_SLEEP_SEC = 180
 
 CSS = """
 @define-color window_bg_color rgba(0, 0, 0, 0);
@@ -86,6 +90,29 @@ window.hakimi-window.csd,
     background-color: rgba(46, 14, 30, 0.94);
 }
 
+popover.hakimi-popover > contents {
+    background-color: rgba(20, 15, 42, 0.94);
+    border: 1.5px solid rgba(130, 226, 255, 0.72);
+    border-radius: 12px;
+    padding: 6px;
+    box-shadow: 0 8px 24px rgba(6, 4, 20, 0.65);
+}
+
+button.hakimi-menu-btn {
+    background: transparent;
+    color: #eef6ff;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+button.hakimi-menu-btn:hover {
+    background-color: rgba(130, 180, 255, 0.22);
+}
+
 @keyframes hakimi-float {
     0%   { margin-bottom: 0px; margin-top: 6px; }
     50%  { margin-bottom: 6px; margin-top: 0px; }
@@ -101,11 +128,11 @@ window.hakimi-window.csd,
 
 .pet-dragging {
     animation: none;
-    opacity: 0.92;
 }
 
 .pet-stealth {
-    opacity: 0.42;
+    opacity: 0.24;
+    animation-duration: 4.5s;
 }
 """
 
@@ -171,9 +198,12 @@ class HakimiPetApp(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="org.cplusarch.hakimi.pet", flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.win = None
+        self.root = None
         self.bubble = None
         self.avatar = None
+        self.popover = None
         self.textures = {}
+        self.current_mood = "wink"
         self.hide_timer_id = None
         self.long_press_timer_id = None
         self.dragging = False
@@ -181,6 +211,7 @@ class HakimiPetApp(Gtk.Application):
         self.stealth = False
         self.wt_seen = False
         self.last_hot_alert = 0.0
+        self.last_interaction = time.time()
         self.margin_right, self.margin_bottom = load_saved_pos()
         self.screen_w = 1600
         self.screen_h = 1000
@@ -204,6 +235,46 @@ class HakimiPetApp(Gtk.Application):
         self.margin_bottom = max(0, min(int(self.margin_bottom), max_b))
         Gtk4LayerShell.set_margin(self.win, Gtk4LayerShell.Edge.RIGHT, self.margin_right)
         Gtk4LayerShell.set_margin(self.win, Gtk4LayerShell.Edge.BOTTOM, self.margin_bottom)
+
+    def _update_bubble_layout(self):
+        """Auto-flip speech bubble below when near top edge, left-align when near left edge."""
+        if not self.root or not self.bubble or not self.avatar:
+            return
+        near_top = self.margin_bottom > (self.screen_h - AVATAR_SIZE - 140)
+        near_left = self.margin_right > (self.screen_w - 300)
+
+        align = Gtk.Align.START if near_left else Gtk.Align.END
+        self.root.set_halign(align)
+        self.bubble.set_halign(align)
+        self.avatar.set_halign(align)
+
+        if near_top:
+            self.root.reorder_child_after(self.bubble, self.avatar)
+        else:
+            self.root.reorder_child_after(self.avatar, self.bubble)
+
+    def _build_context_menu(self):
+        pop = Gtk.Popover()
+        pop.set_parent(self.avatar)
+        pop.set_has_arrow(False)
+        pop.add_css_class("hakimi-popover")
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        items = [
+            ("🌙 透明打盹模式", self.enter_stealth),
+            ("🎭 随机换个动作", self.random_pose),
+            ("📍 瞬移回右下角", self.reset_position),
+            ("💤 下班退出", self.quit),
+        ]
+        for label, cb in items:
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("hakimi-menu-btn")
+            btn.set_halign(Gtk.Align.FILL)
+            btn.connect("clicked", lambda _b, fn=cb: (pop.popdown(), fn()))
+            box.append(btn)
+
+        pop.set_child(box)
+        self.popover = pop
 
     def do_activate(self):
         provider = Gtk.CssProvider()
@@ -234,29 +305,29 @@ class HakimiPetApp(Gtk.Application):
         Gtk4LayerShell.set_anchor(self.win, Gtk4LayerShell.Edge.RIGHT, True)
         self._apply_margins()
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        root.add_css_class("pet-root")
-        root.set_halign(Gtk.Align.END)
-        root.set_valign(Gtk.Align.END)
+        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.root.add_css_class("pet-root")
+        self.root.set_valign(Gtk.Align.END)
 
         self.bubble = Gtk.Label(label="")
         self.bubble.add_css_class("speech-bubble")
         self.bubble.set_wrap(True)
         self.bubble.set_max_width_chars(24)
         self.bubble.set_xalign(0.0)
-        self.bubble.set_halign(Gtk.Align.END)
         self.bubble.set_visible(False)
-        root.append(self.bubble)
+        self.root.append(self.bubble)
 
         self.avatar = Gtk.Picture.new_for_paintable(self.textures["wink"])
         self.avatar.set_can_shrink(True)
         self.avatar.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.avatar.set_size_request(AVATAR_SIZE, AVATAR_SIZE)
-        self.avatar.set_halign(Gtk.Align.END)
         self.avatar.add_css_class("pet-avatar")
-        root.append(self.avatar)
+        self.root.append(self.avatar)
 
-        # Left-button unified gesture: short click = poke, long press (>=300ms) = drag position
+        self._update_bubble_layout()
+        self._build_context_menu()
+
+        # Left-button unified gesture: short click = poke (disabled in stealth), long press = drag
         drag = Gtk.GestureDrag.new()
         drag.set_button(1)
         drag.connect("drag-begin", self.on_drag_begin)
@@ -264,13 +335,13 @@ class HakimiPetApp(Gtk.Application):
         drag.connect("drag-end", self.on_drag_end)
         self.avatar.add_controller(drag)
 
-        # Middle-click dismisses bubble
+        # Middle-click dismisses bubble (normal mode only)
         mid_click = Gtk.GestureClick.new()
         mid_click.set_button(2)
-        mid_click.connect("pressed", lambda *_: self.hide_bubble())
+        mid_click.connect("pressed", lambda *_: None if self.stealth else self.hide_bubble())
         self.avatar.add_controller(mid_click)
 
-        # Right-click toggles stealth / sleepy mode
+        # Right-click: wake from stealth, or open context menu in normal mode
         right_click = Gtk.GestureClick.new()
         right_click.set_button(3)
         right_click.connect("pressed", self.on_right_click)
@@ -281,7 +352,7 @@ class HakimiPetApp(Gtk.Application):
         bubble_click.connect("pressed", lambda *_: self.hide_bubble())
         self.bubble.add_controller(bubble_click)
 
-        self.win.set_child(root)
+        self.win.set_child(self.root)
         self.win.present()
 
         with open(PID_PATH, "w", encoding="utf-8") as f:
@@ -289,8 +360,9 @@ class HakimiPetApp(Gtk.Application):
 
         threading.Thread(target=self.ipc_loop, daemon=True).start()
         GLib.timeout_add_seconds(20, self.hw_poll_tick)
+        GLib.timeout_add_seconds(14, self.idle_tick)
 
-        self.show_message("🐾 9 套动作全装弹完毕！左键长按可以拎我搬家，喵！", mood="paw", duration=6)
+        self.show_message("🐾 2.0 升级完成！右键有菜单，透明模式下只乖乖睡觉哦，喵！", mood="paw", duration=6)
 
     def _cancel_long_press_timer(self):
         if self.long_press_timer_id is not None:
@@ -304,12 +376,17 @@ class HakimiPetApp(Gtk.Application):
         self.dragging = True
         self.drag_wait_frame = False
         self._update_screen_bounds()
-        # Hide bubble while dragging so surface geometry never shifts mid-drag
+        if self.popover:
+            self.popover.popdown()
         if self.hide_timer_id is not None:
             GLib.source_remove(self.hide_timer_id)
             self.hide_timer_id = None
         self.bubble.set_visible(False)
-        self.set_mood("shock")
+        # In stealth mode, stay peacefully asleep while being moved!
+        if self.stealth:
+            self.set_mood("sleepy")
+        else:
+            self.set_mood("shock")
         self.avatar.add_css_class("pet-dragging")
         self.avatar.set_cursor_from_name("grabbing")
         return False
@@ -331,7 +408,6 @@ class HakimiPetApp(Gtk.Application):
         dy = int(round(offset_y))
         if abs(dx) < 1 and abs(dy) < 1:
             return
-        # Gate updates to 1 commit per compositor frame to eliminate Wayland feedback jitter
         self.drag_wait_frame = True
         self.margin_right -= dx
         self.margin_bottom -= dy
@@ -346,13 +422,39 @@ class HakimiPetApp(Gtk.Application):
             self.avatar.remove_css_class("pet-dragging")
             self.avatar.set_cursor_from_name("default")
             save_pos(self.margin_right, self.margin_bottom)
-            self.show_message("就蹲这儿了，视野还挺不错嘛，喵~", mood="peace", duration=4)
+            self._update_bubble_layout()
+            # Stay silently asleep in stealth mode; speak normally otherwise
+            if self.stealth:
+                self.set_mood("sleepy")
+            else:
+                self.last_interaction = time.time()
+                self.show_message("就蹲这儿了，视野还挺不错嘛，喵~", mood="peace", duration=4)
         else:
-            self.on_short_click()
+            # In stealth mode, short left-click does nothing!
+            if not self.stealth:
+                self.on_short_click()
+
+    def enter_stealth(self):
+        self.stealth = True
+        if self.hide_timer_id is not None:
+            GLib.source_remove(self.hide_timer_id)
+            self.hide_timer_id = None
+        self.bubble.set_visible(False)
+        self.set_mood("sleepy")
+        self.avatar.add_css_class("pet-stealth")
+
+    def exit_stealth(self):
+        self.stealth = False
+        self.last_interaction = time.time()
+        self.avatar.remove_css_class("pet-stealth")
+        self.show_message("睡醒啦，继续监工，喵！", mood="paw", duration=3)
 
     def set_mood(self, mood):
+        if self.stealth:
+            mood = "sleepy"
         tex = self.textures.get(mood) or self.textures.get("wink")
         if tex:
+            self.current_mood = mood
             self.avatar.set_paintable(tex)
         self.bubble.remove_css_class("roast")
         self.bubble.remove_css_class("angry")
@@ -362,10 +464,14 @@ class HakimiPetApp(Gtk.Application):
             self.bubble.add_css_class("angry")
 
     def show_message(self, text, mood="wink", duration=6):
+        if self.stealth:
+            return
+        self.last_interaction = time.time()
         if self.hide_timer_id is not None:
             GLib.source_remove(self.hide_timer_id)
             self.hide_timer_id = None
 
+        self._update_bubble_layout()
         self.set_mood(mood)
         self.bubble.set_text(text)
         self.bubble.set_visible(True)
@@ -379,14 +485,24 @@ class HakimiPetApp(Gtk.Application):
         self.set_mood("sleepy" if self.stealth else "wink")
         return False
 
+    def random_pose(self):
+        if self.stealth:
+            return
+        self.last_interaction = time.time()
+        choices = [m for m in MOODS if m != self.current_mood and m != "sleepy"]
+        self.set_mood(random.choice(choices))
+
     def reset_position(self):
         self.margin_right = DEFAULT_MARGIN_RIGHT
         self.margin_bottom = DEFAULT_MARGIN_BOTTOM
         self._apply_margins()
         save_pos(self.margin_right, self.margin_bottom)
-        self.show_message("瞬移回右下角老窝啦，喵！", mood="sparkle", duration=4)
+        self._update_bubble_layout()
+        if not self.stealth:
+            self.show_message("瞬移回右下角老窝啦，喵！", mood="sparkle", duration=4)
 
     def on_short_click(self):
+        self.last_interaction = time.time()
         gpu_temp, ram_pct = get_hw_status()
         status_bits = []
         if gpu_temp is not None:
@@ -403,21 +519,34 @@ class HakimiPetApp(Gtk.Application):
             ("shock", "哇！突然戳我一下吓本猫一跳，耳朵都要竖直了，喵！"),
             ("angry", "再戳本猫就要咬你光标了啊！长按可以拖我去别处，喵！"),
             ("sweat", "Niri 窗口滑这么快，本猫在角落里都要晕车了，喵..."),
-            ("sleepy", f"呼啊…巡检报告：{hw_str}。右键可以让我半透明打盹哦，喵~"),
+            ("sparkle", f"巡检报告：{hw_str}。右键可以开菜单让我透明打盹哦，喵~"),
         ]
         mood, msg = random.choice(quips)
         self.show_message(msg, mood=mood, duration=6)
 
     def on_right_click(self, _gesture, _n_press, _x, _y):
-        self.stealth = not self.stealth
         if self.stealth:
-            self.avatar.add_css_class("pet-stealth")
-            self.show_message("半透明打盹模式，不挡你干活，喵…Zzz", mood="sleepy", duration=3)
-        else:
-            self.avatar.remove_css_class("pet-stealth")
-            self.show_message("本猫满血复活，继续监工，喵！", mood="sparkle", duration=3)
+            self.exit_stealth()
+        elif self.popover:
+            self.popover.popup()
+
+    def idle_tick(self):
+        """Autonomous idle animation: natural pose shifts, drifts to sleepy after 3 min."""
+        if self.stealth or self.dragging or self.bubble.get_visible():
+            return True
+        idle_s = time.time() - self.last_interaction
+        if idle_s >= IDLE_SLEEP_SEC:
+            if self.current_mood != "sleepy":
+                self.set_mood("sleepy")
+        elif idle_s >= 25 and random.random() < 0.45:
+            next_mood = random.choice(AWAKE_IDLE_MOODS)
+            if next_mood != self.current_mood:
+                self.set_mood(next_mood)
+        return True
 
     def hw_poll_tick(self):
+        if self.stealth:
+            return True
         wt_now = is_warthunder_running()
         if wt_now and not self.wt_seen:
             self.show_message("✈️ 检测到战雷启动！HAKIMI-23 挂弹升空检查完毕，比个耶别落地成盒，喵！", mood="peace", duration=7)
