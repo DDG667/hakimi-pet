@@ -13,6 +13,7 @@ Features:
 """
 import ctypes
 import json
+import math
 import os
 import random
 import signal
@@ -113,26 +114,12 @@ button.hakimi-menu-btn:hover {
     background-color: rgba(130, 180, 255, 0.22);
 }
 
-@keyframes hakimi-float {
-    0%   { margin-bottom: 0px; margin-top: 6px; }
-    50%  { margin-bottom: 6px; margin-top: 0px; }
-    100% { margin-bottom: 0px; margin-top: 6px; }
-}
-
 .pet-avatar {
-    animation-name: hakimi-float;
-    animation-duration: 2.8s;
-    animation-timing-function: ease-in-out;
-    animation-iteration-count: infinite;
-}
-
-.pet-dragging {
-    animation: none;
+    background: transparent;
 }
 
 .pet-stealth {
     opacity: 0.36;
-    animation-duration: 4.5s;
 }
 """
 
@@ -212,6 +199,8 @@ class HakimiPetApp(Gtk.Application):
         self.wt_seen = False
         self.last_hot_alert = 0.0
         self.last_interaction = time.time()
+        self.float_phase = 0.0
+        self.last_float_px = -1
         self.margin_right, self.margin_bottom = load_saved_pos()
         self.screen_w = 1600
         self.screen_h = 1000
@@ -361,6 +350,7 @@ class HakimiPetApp(Gtk.Application):
         threading.Thread(target=self.ipc_loop, daemon=True).start()
         GLib.timeout_add_seconds(20, self.hw_poll_tick)
         GLib.timeout_add_seconds(14, self.idle_tick)
+        GLib.timeout_add(16, self.float_tick)
 
         self.show_message("🐾 2.0 升级完成！右键有菜单，透明模式下只乖乖睡觉哦，喵！", mood="paw", duration=6)
 
@@ -529,6 +519,19 @@ class HakimiPetApp(Gtk.Application):
             self.exit_stealth()
         elif self.popover:
             self.popover.popup()
+
+    def float_tick(self):
+        """60Hz-capped gentle float: only updates widget margin when integer pixel actually changes."""
+        if self.dragging or not self.avatar:
+            return True
+        period = 4.5 if self.stealth else 2.8
+        self.float_phase = (self.float_phase + 0.016 / period) % 1.0
+        px = int(round(3.0 * (1.0 - math.cos(2.0 * math.pi * self.float_phase))))
+        if px != self.last_float_px:
+            self.last_float_px = px
+            self.avatar.set_margin_bottom(px)
+            self.avatar.set_margin_top(6 - px)
+        return True
 
     def idle_tick(self):
         """Autonomous idle animation: natural pose shifts, drifts to sleepy after 3 min."""
