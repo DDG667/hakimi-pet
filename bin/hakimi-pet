@@ -88,7 +88,7 @@ case "${1:-toggle}" in
         fi
         ;;
     *)
-        echo "用法: hakimi-pet {start|stop|restart|toggle|status|reset|mood <wink|stare|angry|sweat|sparkle|sleepy>|say <文本> [表情] [秒数]}"
+        echo "用法: hakimi-pet {start|stop|restart|toggle|status|reset|mood <wink|stare|angry|sweat|sparkle|sleepy|peace|shock|paw>|say <文本> [表情] [秒数]}"
         exit 1
         ;;
 esac

@@ -72,7 +72,7 @@ _hakimi_precmd() {
                 "哦？修得还挺利索，勉强夸你一句，喵~"
             )
             local pmsg="${praise_pool[$(( RANDOM % ${#praise_pool[@]} + 1 ))]}"
-            _hakimi_poke_pet "$pmsg" "sparkle" 4
+            local -a pmoods=("peace" "sparkle" "paw"); _hakimi_poke_pet "$pmsg" "${pmoods[$(( RANDOM % 3 + 1 ))]}" 4
         fi
         return
     fi
@@ -128,7 +128,7 @@ _hakimi_precmd() {
 
     # 5. sudo paru / sudo yay（Arch 经典禁忌）
     elif [[ "$w1" == "sudo" && ( "$w2" == "paru" || "$w2" == "yay" ) ]]; then
-        mood="angry"
+        mood="shock"
         msg="别用 sudo 跑 ${w2} 啊！AUR 助手禁止直接 root 构建，去掉 sudo 重来，喵！"
 
     # 6. systemctl 忘加 sudo / --user
@@ -148,7 +148,7 @@ _hakimi_precmd() {
 
     # 8. rm 删目录忘加 -r
     elif [[ "$w1" == "rm" && "$cmd" != *" -r"* && "$cmd" != *" -R"* && "$cmd" != *" -rf"* && -d "${~last_arg}" ]]; then
-        mood="sweat"
+        mood="shock"
         msg="删目录忘加 -r 了吧？不过敲 rm -r 前记得看清路径别删库，喵！"
 
     # 9. Arch 下全局 pip install 撞 PEP 668

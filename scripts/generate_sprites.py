@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """
-Generate 6 crisp, supersampled transparent expression sprites for hakimi-pet:
-  - wink.png    (happy / default / greeting)
+Generate 9 crisp, unified-scale transparent expression/pose sprites for hakimi-pet:
+  - wink.png    (happy wink :3)
   - stare.png   (deadpan judging stare)
   - angry.png   (stare + anime anger vein + warm flush)
   - sweat.png   (stare + anime sweatdrop + gloom lines)
   - sparkle.png (wink + glowing 4-point cosmic stars)
-  - sleepy.png  (wink + twilight tint + floating Zzz)
+  - sleepy.png  (peaceful closed eyes + floating Zzz)
+  - peace.png   (smug V peace sign + tiny fang)
+  - shock.png   (hands on cheeks startled panic)
+  - paw.png     (playful cat-paw nyaa wave)
 """
+from collections import deque
 import math
 import os
+import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -19,6 +24,10 @@ os.makedirs(SPRITE_DIR, exist_ok=True)
 SRC_WINK = "/home/CPlus/Downloads/Gemini_Generated_Image_7cd5ed100f1abba6.png"
 SRC_SLEEPY = "/home/CPlus/Downloads/Gemini_Generated_Image_7cd5ed100f1abba6_1.png"
 SRC_STARE = "/home/CPlus/hakimi_mig23ml_work/decal_wing_v2.png"
+SRC_PEACE = "/home/CPlus/Downloads/Gemini_Generated_Image_d014c859394e9170.png"
+SRC_SHOCK = "/home/CPlus/Downloads/Gemini_Generated_Image_d014c859394e9170_1.png"
+SRC_PAW = "/home/CPlus/Downloads/Gemini_Generated_Image_d014c859394e9170_2.png"
+
 FONT_BOLD = "/usr/share/fonts/gsfonts/NimbusSansNarrow-Bold.otf"
 if not os.path.exists(FONT_BOLD):
     FONT_BOLD = "/usr/share/fonts/TTF/HackNerdFont-Bold.ttf"
@@ -29,9 +38,6 @@ OUT_H = 260
 
 def clean_stare_bg(im):
     """Remove faint dark-brown bookshelf remnants around the border of decal_wing_v2."""
-    import numpy as np
-    from collections import deque
-
     arr = np.array(im)
     h, w = arr.shape[:2]
     r = arr[:, :, 0].astype(np.int32)
@@ -64,21 +70,11 @@ def clean_stare_bg(im):
                 q.append((ny, nx))
 
     arr[visited, 3] = 0
-    # Also clear tiny enclosed pure-white background holes between outer wavy hair locks
-    xs = np.arange(w)[None, :]
-    outer_hair_zone = (xs < int(w * 0.26)) | (xs > int(w * 0.74))
-    ys = np.arange(h)[:, None]
-    above_cuffs = ys < int(h * 0.80)
-    pure_white_hole = (minc > 244) & ((maxc - minc) < 12) & outer_hair_zone & above_cuffs
-    arr[pure_white_hole, 3] = 0
     return Image.fromarray(arr, mode="RGBA")
 
 
 def strip_white_sticker_border(im):
-    """Flood-fill from exterior transparent pixels to remove white die-cut sticker outline."""
-    import numpy as np
-    from collections import deque
-
+    """Remove outer white die-cut sticker rim AND enclosed white holes inside hair curls/buns."""
     arr = np.array(im)
     h, w = arr.shape[:2]
     r = arr[:, :, 0].astype(np.int32)
@@ -88,9 +84,9 @@ def strip_white_sticker_border(im):
 
     minc = np.minimum(np.minimum(r, g), b)
     maxc = np.maximum(np.maximum(r, g), b)
-    # Exterior transparent OR near-white sticker rim (stops at dark anime lineart!)
-    is_rim = (a < 20) | ((minc > 205) & ((maxc - minc) < 42))
+    is_rim = (a < 20) | ((minc > 198) & ((maxc - minc) < 44))
 
+    # 1) Flood-fill exterior white rim
     visited = np.zeros((h, w), dtype=bool)
     q = deque()
     for x in range(w):
@@ -111,12 +107,35 @@ def strip_white_sticker_border(im):
                 visited[ny, nx] = True
                 q.append((ny, nx))
 
-    # Also remove 1px semi-bright anti-aliased fringe adjacent to removed rim
-    arr[visited, 3] = 0
+    # 2) Clear enclosed white background holes inside outer hair curls & twin buns
+    # Keep inner cat-ear fluff (y < 0.27h and 0.25w..0.75w) and white sleeve cuffs (y > 0.78h) untouched!
+    xs = np.arange(w)[None, :]
+    ys = np.arange(h)[:, None]
+    in_ear_fluff = (ys < int(h * 0.28)) & (xs > int(w * 0.23)) & (xs < int(w * 0.77))
+    in_center_body = (xs > int(w * 0.34)) & (xs < int(w * 0.66))
+    in_cuffs = (ys > int(h * 0.77)) & (xs > int(w * 0.16)) & (xs < int(w * 0.84))
+
+    hair_hole_zone = (~in_ear_fluff) & (~in_center_body) & (~in_cuffs)
+    is_white_hole = hair_hole_zone & (minc > 228) & ((maxc - minc) < 16) & (np.abs(r - b) < 12)
+
+    kill_mask = visited | is_white_hole
+
+    # 3) Dilate kill_mask by 2px into light anti-aliased neutral fringe pixels so zero white halo remains
+    dilated = kill_mask.copy()
+    for _ in range(2):
+        up = np.pad(dilated[1:, :], ((0, 1), (0, 0)), constant_values=False)
+        dn = np.pad(dilated[:-1, :], ((1, 0), (0, 0)), constant_values=False)
+        lt = np.pad(dilated[:, 1:], ((0, 0), (0, 1)), constant_values=False)
+        rt = np.pad(dilated[:, :-1], ((0, 0), (1, 0)), constant_values=False)
+        adj = up | dn | lt | rt
+        fringe = adj & (minc > 195) & ((maxc - minc) < 22) & (np.abs(r - b) < 16) & (~in_ear_fluff) & (~in_center_body)
+        dilated = dilated | fringe
+
+    arr[dilated, 3] = 0
     return Image.fromarray(arr, mode="RGBA")
 
 
-def load_cropped(path, target_h=440, clean_bg=False, strip_white=False, crop_bottom_ratio=1.0):
+def load_cropped(path, target_h=445, clean_bg=False, strip_white=False, crop_bottom_ratio=1.0):
     im = Image.open(path).convert("RGBA")
     if clean_bg:
         im = clean_stare_bg(im)
@@ -146,46 +165,36 @@ def draw_4star(draw, cx, cy, r_out, r_in, fill, outline=None):
 
 
 def draw_anger_vein(canvas, cx, cy, size=34):
-    """Crisp anime cross-vein anger mark."""
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    # 4 curved brackets facing outward
     r = size
-    w_out = 12
-    w_in = 6
     offsets = [(-1, -1, 0, 90), (1, -1, 90, 180), (1, 1, 180, 270), (-1, 1, 270, 360)]
     for ox, oy, a0, a1 in offsets:
         bx = cx + ox * int(r * 0.85)
         by = cy + oy * int(r * 0.85)
         box = (bx - r, by - r, bx + r, by + r)
-        d.arc(box, start=a0, end=a1, fill=(255, 255, 255, 245), width=w_out)
-        d.arc(box, start=a0, end=a1, fill=(255, 62, 96, 255), width=w_in)
+        d.arc(box, start=a0, end=a1, fill=(255, 255, 255, 245), width=12)
+        d.arc(box, start=a0, end=a1, fill=(255, 62, 96, 255), width=6)
     return Image.alpha_composite(canvas, layer)
 
 
 def draw_sweatdrop(canvas, cx, cy, scale=1.0):
-    """Crisp anime glossy cyan sweatdrop."""
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    # Teardrop polygon
     pts = []
     h = 68 * scale
     w = 38 * scale
     for i in range(40):
         t = i / 40.0 * 2 * math.pi
-        # Classic teardrop parametric curve
         x = cx + (w * 0.5) * math.sin(t) * (math.sin(t / 2.0) ** 1.1) * 1.45
         y = cy - h * 0.55 * math.cos(t)
         pts.append((x, y))
-    # White outline + cyan body
     d.polygon(pts, fill=(96, 224, 255, 245), outline=(255, 255, 255, 255))
-    # Thicker white border via slight offset
     border = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     bd = ImageDraw.Draw(border)
     bd.polygon(pts, fill=(255, 255, 255, 240))
     border = border.filter(ImageFilter.MaxFilter(7))
     border.alpha_composite(layer)
-    # Inner highlight
     hd = ImageDraw.Draw(border)
     hd.ellipse((cx - 8 * scale, cy + 2 * scale, cx - 1 * scale, cy + 18 * scale), fill=(240, 252, 255, 235))
     return Image.alpha_composite(canvas, border)
@@ -215,21 +224,18 @@ def main():
     base_wink = load_cropped(SRC_WINK, 445, strip_white=True, crop_bottom_ratio=0.82)
     base_sleepy = load_cropped(SRC_SLEEPY, 445, crop_bottom_ratio=0.82)
     base_stare = load_cropped(SRC_STARE, 445, clean_bg=True)
+    base_peace = load_cropped(SRC_PEACE, 445, crop_bottom_ratio=0.82)
+    base_shock = load_cropped(SRC_SHOCK, 445, crop_bottom_ratio=0.82)
+    base_paw = load_cropped(SRC_PAW, 445, crop_bottom_ratio=0.82)
 
-    # 1. wink.png
     im_wink = save_out(base_wink, "wink.png")
-
-    # 2. stare.png
     im_stare = save_out(base_stare, "stare.png")
 
-    # 3. angry.png
     angry = tint_rgba(base_stare, 1.08, 0.94, 0.94, sat=1.15)
     angry = draw_anger_vein(angry, 398, 128, size=34)
     im_angry = save_out(angry, "angry.png")
 
-    # 4. sweat.png
     sweat = tint_rgba(base_stare, 0.94, 0.98, 1.07, sat=0.92)
-    # Subtle anime gloom lines at top-left
     gloom = Image.new("RGBA", sweat.size, (0, 0, 0, 0))
     gd = ImageDraw.Draw(gloom)
     for gx, gy0, gy1 in [(112, 58, 142), (128, 48, 134), (144, 62, 138)]:
@@ -239,7 +245,6 @@ def main():
     sweat = draw_sweatdrop(sweat, 408, 148, scale=0.92)
     im_sweat = save_out(sweat, "sweat.png")
 
-    # 5. sparkle.png
     sparkle = tint_rgba(base_wink, 1.04, 1.04, 1.05, sat=1.12)
     sp = Image.new("RGBA", sparkle.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(sp)
@@ -260,7 +265,6 @@ def main():
     sparkle = Image.alpha_composite(sparkle, sp)
     im_sparkle = save_out(sparkle, "sparkle.png")
 
-    # 6. sleepy.png
     sleepy = tint_rgba(base_sleepy, 0.92, 0.94, 1.06, sat=0.88)
     zl = Image.new("RGBA", sleepy.size, (0, 0, 0, 0))
     zd = ImageDraw.Draw(zl)
@@ -276,12 +280,17 @@ def main():
     sleepy = Image.alpha_composite(sleepy, zl)
     im_sleepy = save_out(sleepy, "sleepy.png")
 
-    # Save contact sheet in /tmp for visual QC
-    sheet = Image.new("RGBA", (OUT_H * 3, OUT_H * 2), (24, 20, 42, 255))
-    for idx, im in enumerate([im_wink, im_stare, im_angry, im_sweat, im_sparkle, im_sleepy]):
+    im_peace = save_out(base_peace, "peace.png")
+    im_shock = save_out(base_shock, "shock.png")
+    im_paw = save_out(base_paw, "paw.png")
+
+    # 3x3 QC contact sheet
+    sheet = Image.new("RGBA", (OUT_H * 3, OUT_H * 3), (24, 20, 42, 255))
+    all_imgs = [im_wink, im_stare, im_angry, im_sweat, im_sparkle, im_sleepy, im_peace, im_shock, im_paw]
+    for idx, im in enumerate(all_imgs):
         sheet.alpha_composite(im, ((idx % 3) * OUT_H, (idx // 3) * OUT_H))
     sheet.save("/tmp/hakimi_sprites_qc.png")
-    print("Saved QC sheet to /tmp/hakimi_sprites_qc.png")
+    print("Saved 3x3 QC sheet to /tmp/hakimi_sprites_qc.png")
 
 
 if __name__ == "__main__":

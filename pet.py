@@ -33,7 +33,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 SPRITE_DIR = os.path.join(REPO_DIR, "sprites")
-MOODS = ("wink", "stare", "angry", "sweat", "sparkle", "sleepy")
+MOODS = ("wink", "stare", "angry", "sweat", "sparkle", "sleepy", "peace", "shock", "paw")
 
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
 POS_PATH = os.path.join(STATE_DIR, "hakimi-pet-pos.json")
@@ -290,7 +290,7 @@ class HakimiPetApp(Gtk.Application):
         threading.Thread(target=self.ipc_loop, daemon=True).start()
         GLib.timeout_add_seconds(20, self.hw_poll_tick)
 
-        self.show_message("✨ 6 套表情已装弹完毕！左键长按可以拎我搬家哦，喵！", mood="sparkle", duration=6)
+        self.show_message("🐾 9 套动作全装弹完毕！左键长按可以拎我搬家，喵！", mood="paw", duration=6)
 
     def _cancel_long_press_timer(self):
         if self.long_press_timer_id is not None:
@@ -309,7 +309,7 @@ class HakimiPetApp(Gtk.Application):
             GLib.source_remove(self.hide_timer_id)
             self.hide_timer_id = None
         self.bubble.set_visible(False)
-        self.set_mood("sweat")
+        self.set_mood("shock")
         self.avatar.add_css_class("pet-dragging")
         self.avatar.set_cursor_from_name("grabbing")
         return False
@@ -346,7 +346,7 @@ class HakimiPetApp(Gtk.Application):
             self.avatar.remove_css_class("pet-dragging")
             self.avatar.set_cursor_from_name("default")
             save_pos(self.margin_right, self.margin_bottom)
-            self.show_message("就蹲这儿了，视野还挺不错嘛，喵~", mood="wink", duration=4)
+            self.show_message("就蹲这儿了，视野还挺不错嘛，喵~", mood="peace", duration=4)
         else:
             self.on_short_click()
 
@@ -356,7 +356,7 @@ class HakimiPetApp(Gtk.Application):
             self.avatar.set_paintable(tex)
         self.bubble.remove_css_class("roast")
         self.bubble.remove_css_class("angry")
-        if mood in ("stare", "sweat"):
+        if mood in ("stare", "sweat", "shock"):
             self.bubble.add_css_class("roast")
         elif mood == "angry":
             self.bubble.add_css_class("angry")
@@ -398,7 +398,9 @@ class HakimiPetApp(Gtk.Application):
         quips = [
             ("wink", f"戳我干嘛？当前 {hw_str}，还挺稳的嘛，喵~"),
             ("stare", "别光顾着戳猫，刚才敲的代码编译过了没，喵？"),
-            ("sparkle", "HAKIMI-23 待命中！等圣诞打折记得接米格-23ML 回家，喵！"),
+            ("peace", "HAKIMI-23 待命中！等圣诞打折记得接米格-23ML 回家，喵！"),
+            ("paw", f"举爪报数！当前 {hw_str}，一切尽在本猫掌握中，喵~"),
+            ("shock", "哇！突然戳我一下吓本猫一跳，耳朵都要竖直了，喵！"),
             ("angry", "再戳本猫就要咬你光标了啊！长按可以拖我去别处，喵！"),
             ("sweat", "Niri 窗口滑这么快，本猫在角落里都要晕车了，喵..."),
             ("sleepy", f"呼啊…巡检报告：{hw_str}。右键可以让我半透明打盹哦，喵~"),
@@ -418,7 +420,7 @@ class HakimiPetApp(Gtk.Application):
     def hw_poll_tick(self):
         wt_now = is_warthunder_running()
         if wt_now and not self.wt_seen:
-            self.show_message("✈️ 检测到战雷启动！HAKIMI-23 挂弹升空检查完毕，别落地成盒，喵！", mood="sparkle", duration=7)
+            self.show_message("✈️ 检测到战雷启动！HAKIMI-23 挂弹升空检查完毕，比个耶别落地成盒，喵！", mood="peace", duration=7)
         self.wt_seen = wt_now
 
         gpu_temp, ram_pct = get_hw_status()
