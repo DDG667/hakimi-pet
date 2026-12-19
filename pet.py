@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""
+HAKIMI-23 Wayland/Niri Desktop Pet (GTK4 + Gtk4LayerShell)
+Features:
+  - 6 expressions: wink, stare, angry, sweat, sparkle, sleepy
+  - Left-click short press: poke Hakimi for live HW stats & random quips
+  - Left-click long press (>= 300ms): drag Hakimi anywhere on screen (position persisted)
+  - Right-click: toggle stealth/sleepy translucent mode
+  - Middle-click / bubble click: dismiss bubble
+  - Unix socket IPC for Zsh terminal fail-roast linkage
+"""
+import ctypes
+import json
+import os
+import random
+import signal
+import socket
+import subprocess
+import threading
+import time
+
+# Must load libgtk4-layer-shell before GTK/Wayland initializes
+try:
+    ctypes.CDLL("libgtk4-layer-shell.so.0")
+except OSError:
+    pass
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell
+
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+SPRITE_DIR = os.path.join(REPO_DIR, "sprites")
+MOODS = ("wink", "stare", "angry", "sweat", "sparkle", "sleepy")
+
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+POS_PATH = os.path.join(STATE_DIR, "hakimi-pet-pos.json")
+SOCK_PATH = f"/tmp/hakimi_pet_{os.getuid()}.sock"
+PID_PATH = f"/tmp/hakimi_pet_{os.getuid()}.pid"
+
+DEFAULT_MARGIN_RIGHT = 16
+DEFAULT_MARGIN_BOTTOM = 12
+AVATAR_SIZE = 136
+LONG_PRESS_MS = 300
+
+CSS = """
+window, window.background {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+}
+
+.pet-root {
+    background-color: transparent;
+    padding: 4px;
+}
+
+.speech-bubble {
+    background-color: rgba(20, 14, 44, 0.91);
+    color: #eef6ff;
+    border: 1.5px solid rgba(130, 226, 255, 0.80);
+    border-radius: 14px;
+    padding: 9px 13px;
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: 0 6px 18px rgba(8, 4, 24, 0.55);
+}
+
+.speech-bubble.roast {
+    border-color: rgba(255, 130, 200, 0.88);
+    background-color: rgba(34, 14, 42, 0.93);
+}
+
+.speech-bubble.angry {
+    border-color: rgba(255, 92, 118, 0.92);
+    background-color: rgba(46, 14, 30, 0.94);
+}
+
+@keyframes hakimi-float {
+    0%   { margin-bottom: 0px; margin-top: 6px; }
+    50%  { margin-bottom: 6px; margin-top: 0px; }
+    100% { margin-bottom: 0px; margin-top: 6px; }
+}
+
+.pet-avatar {
+    animation-name: hakimi-float;
+    animation-duration: 2.8s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+}
+
+.pet-dragging {
+    animation: none;
+    opacity: 0.92;
+}
+
+.pet-stealth {
+    opacity: 0.42;
+}
+"""
+
+
+def get_hw_status():
+    gpu_temp = None
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+            text=True,
+        ).strip()
+        if out:
+            gpu_temp = int(out.splitlines()[0].strip())
+    except Exception:
+        pass
+
+    ram_pct = None
+    try:
+        mem = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    mem[parts[0].rstrip(":")] = int(parts[1])
+        total = mem.get("MemTotal", 0)
+        avail = mem.get("MemAvailable", 0)
+        if total > 0:
+            ram_pct = int(round((total - avail) * 100.0 / total))
+    except Exception:
+        pass
+    return gpu_temp, ram_pct
+
+
+def is_warthunder_running():
+    try:
+        out = subprocess.check_output(["pgrep", "-x", "aces"], stderr=subprocess.DEVNULL, timeout=1.0)
+        return bool(out.strip())
+    except Exception:
+        return False
+
+
+def load_saved_pos():
+    try:
+        with open(POS_PATH, "r", encoding="utf-8") as f:
+            d = json.load(f)
+            return int(d.get("right", DEFAULT_MARGIN_RIGHT)), int(d.get("bottom", DEFAULT_MARGIN_BOTTOM))
+    except Exception:
+        return DEFAULT_MARGIN_RIGHT, DEFAULT_MARGIN_BOTTOM
+
+
+def save_pos(right, bottom):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(POS_PATH, "w", encoding="utf-8") as f:
+            json.dump({"right": int(right), "bottom": int(bottom)}, f)
+    except Exception:
+        pass
+
+
+class HakimiPetApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.cplusarch.hakimi.pet", flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self.win = None
+        self.bubble = None
+        self.avatar = None
+        self.textures = {}
+        self.hide_timer_id = None
+        self.long_press_timer_id = None
+        self.dragging = False
+        self.stealth = False
+        self.wt_seen = False
+        self.last_hot_alert = 0.0
+        self.margin_right, self.margin_bottom = load_saved_pos()
+        self.screen_w = 1600
+        self.screen_h = 1000
+
+    def _update_screen_bounds(self):
+        try:
+            display = Gdk.Display.get_default()
+            monitors = display.get_monitors()
+            if monitors.get_n_items() > 0:
+                geo = monitors.get_item(0).get_geometry()
+                if geo.width > 0 and geo.height > 0:
+                    self.screen_w = geo.width
+                    self.screen_h = geo.height
+        except Exception:
+            pass
+
+    def _apply_margins(self):
+        max_r = max(20, self.screen_w - AVATAR_SIZE - 16)
+        max_b = max(20, self.screen_h - AVATAR_SIZE - 40)
+        self.margin_right = max(0, min(int(self.margin_right), max_r))
+        self.margin_bottom = max(0, min(int(self.margin_bottom), max_b))
+        Gtk4LayerShell.set_margin(self.win, Gtk4LayerShell.Edge.RIGHT, self.margin_right)
+        Gtk4LayerShell.set_margin(self.win, Gtk4LayerShell.Edge.BOTTOM, self.margin_bottom)
+
+    def do_activate(self):
+        provider = Gtk.CssProvider()
+        provider.load_from_string(CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+        for mood in MOODS:
+            path = os.path.join(SPRITE_DIR, f"{mood}.png")
+            if os.path.exists(path):
+                self.textures[mood] = Gdk.Texture.new_from_filename(path)
+
+        self._update_screen_bounds()
+
+        self.win = Gtk.ApplicationWindow(application=self)
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+
+        Gtk4LayerShell.init_for_window(self.win)
+        Gtk4LayerShell.set_namespace(self.win, "hakimi-pet")
+        Gtk4LayerShell.set_layer(self.win, Gtk4LayerShell.Layer.TOP)
+        Gtk4LayerShell.set_keyboard_mode(self.win, Gtk4LayerShell.KeyboardMode.NONE)
+        Gtk4LayerShell.set_anchor(self.win, Gtk4LayerShell.Edge.BOTTOM, True)
+        Gtk4LayerShell.set_anchor(self.win, Gtk4LayerShell.Edge.RIGHT, True)
+        self._apply_margins()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        root.add_css_class("pet-root")
+        root.set_halign(Gtk.Align.END)
+        root.set_valign(Gtk.Align.END)
+
+        self.bubble = Gtk.Label(label="")
+        self.bubble.add_css_class("speech-bubble")
+        self.bubble.set_wrap(True)
+        self.bubble.set_max_width_chars(24)
+        self.bubble.set_xalign(0.0)
+        self.bubble.set_halign(Gtk.Align.END)
+        self.bubble.set_visible(False)
+        root.append(self.bubble)
+
+        self.avatar = Gtk.Picture.new_for_paintable(self.textures["wink"])
+        self.avatar.set_can_shrink(True)
+        self.avatar.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.avatar.set_size_request(AVATAR_SIZE, AVATAR_SIZE)
+        self.avatar.set_halign(Gtk.Align.END)
+        self.avatar.add_css_class("pet-avatar")
+        root.append(self.avatar)
+
+        # Left-button unified gesture: short click = poke, long press (>=300ms) = drag position
+        drag = Gtk.GestureDrag.new()
+        drag.set_button(1)
+        drag.connect("drag-begin", self.on_drag_begin)
+        drag.connect("drag-update", self.on_drag_update)
+        drag.connect("drag-end", self.on_drag_end)
+        self.avatar.add_controller(drag)
+
+        # Middle-click dismisses bubble
+        mid_click = Gtk.GestureClick.new()
+        mid_click.set_button(2)
+        mid_click.connect("pressed", lambda *_: self.hide_bubble())
+        self.avatar.add_controller(mid_click)
+
+        # Right-click toggles stealth / sleepy mode
+        right_click = Gtk.GestureClick.new()
+        right_click.set_button(3)
+        right_click.connect("pressed", self.on_right_click)
+        self.avatar.add_controller(right_click)
+
+        # Clicking bubble dismisses it
+        bubble_click = Gtk.GestureClick.new()
+        bubble_click.connect("pressed", lambda *_: self.hide_bubble())
+        self.bubble.add_controller(bubble_click)
+
+        self.win.set_child(root)
+        self.win.present()
+
+        with open(PID_PATH, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+
+        threading.Thread(target=self.ipc_loop, daemon=True).start()
+        GLib.timeout_add_seconds(20, self.hw_poll_tick)
+
+        self.show_message("✨ 6 套表情已装弹完毕！左键长按可以拎我搬家哦，喵！", mood="sparkle", duration=6)
+
+    def _cancel_long_press_timer(self):
+        if self.long_press_timer_id is not None:
+            GLib.source_remove(self.long_press_timer_id)
+            self.long_press_timer_id = None
+
+    def _enter_drag_mode(self):
+        self.long_press_timer_id = None
+        if self.dragging:
+            return False
+        self.dragging = True
+        self._update_screen_bounds()
+        self.avatar.add_css_class("pet-dragging")
+        self.avatar.set_cursor_from_name("grabbing")
+        self.show_message("哎呀别拎我后颈皮！要搬去哪儿啊，喵？", mood="sweat", duration=10)
+        return False
+
+    def on_drag_begin(self, _gesture, _start_x, _start_y):
+        self.dragging = False
+        self._cancel_long_press_timer()
+        self.long_press_timer_id = GLib.timeout_add(LONG_PRESS_MS, self._enter_drag_mode)
+
+    def on_drag_update(self, _gesture, offset_x, offset_y):
+        if not self.dragging:
+            return
+        dx = int(round(offset_x))
+        dy = int(round(offset_y))
+        if dx == 0 and dy == 0:
+            return
+        # Window is anchored BOTTOM + RIGHT: moving pointer right/down reduces right/bottom margins
+        self.margin_right -= dx
+        self.margin_bottom -= dy
+        self._apply_margins()
+
+    def on_drag_end(self, _gesture, _offset_x, _offset_y):
+        self._cancel_long_press_timer()
+        if self.dragging:
+            self.dragging = False
+            self.avatar.remove_css_class("pet-dragging")
+            self.avatar.set_cursor_from_name("default")
+            save_pos(self.margin_right, self.margin_bottom)
+            self.show_message("就蹲这儿了，视野还挺不错嘛，喵~", mood="wink", duration=4)
+        else:
+            self.on_short_click()
+
+    def set_mood(self, mood):
+        tex = self.textures.get(mood) or self.textures.get("wink")
+        if tex:
+            self.avatar.set_paintable(tex)
+        self.bubble.remove_css_class("roast")
+        self.bubble.remove_css_class("angry")
+        if mood in ("stare", "sweat"):
+            self.bubble.add_css_class("roast")
+        elif mood == "angry":
+            self.bubble.add_css_class("angry")
+
+    def show_message(self, text, mood="wink", duration=6):
+        if self.hide_timer_id is not None:
+            GLib.source_remove(self.hide_timer_id)
+            self.hide_timer_id = None
+
+        self.set_mood(mood)
+        self.bubble.set_text(text)
+        self.bubble.set_visible(True)
+        self.hide_timer_id = GLib.timeout_add_seconds(max(2, int(duration)), self.hide_bubble)
+
+    def hide_bubble(self):
+        if self.hide_timer_id is not None:
+            GLib.source_remove(self.hide_timer_id)
+            self.hide_timer_id = None
+        self.bubble.set_visible(False)
+        self.set_mood("sleepy" if self.stealth else "wink")
+        return False
+
+    def reset_position(self):
+        self.margin_right = DEFAULT_MARGIN_RIGHT
+        self.margin_bottom = DEFAULT_MARGIN_BOTTOM
+        self._apply_margins()
+        save_pos(self.margin_right, self.margin_bottom)
+        self.show_message("瞬移回右下角老窝啦，喵！", mood="sparkle", duration=4)
+
+    def on_short_click(self):
+        gpu_temp, ram_pct = get_hw_status()
+        status_bits = []
+        if gpu_temp is not None:
+            status_bits.append(f"GPU {gpu_temp}°C")
+        if ram_pct is not None:
+            status_bits.append(f"内存 {ram_pct}%")
+        hw_str = " · ".join(status_bits) if status_bits else "系统运行中"
+
+        quips = [
+            ("wink", f"戳我干嘛？当前 {hw_str}，还挺稳的嘛，喵~"),
+            ("stare", "别光顾着戳猫，刚才敲的代码编译过了没，喵？"),
+            ("sparkle", "HAKIMI-23 待命中！等圣诞打折记得接米格-23ML 回家，喵！"),
+            ("angry", "再戳本猫就要咬你光标了啊！长按可以拖我去别处，喵！"),
+            ("sweat", "Niri 窗口滑这么快，本猫在角落里都要晕车了，喵..."),
+            ("sleepy", f"呼啊…巡检报告：{hw_str}。右键可以让我半透明打盹哦，喵~"),
+        ]
+        mood, msg = random.choice(quips)
+        self.show_message(msg, mood=mood, duration=6)
+
+    def on_right_click(self, _gesture, _n_press, _x, _y):
+        self.stealth = not self.stealth
+        if self.stealth:
+            self.avatar.add_css_class("pet-stealth")
+            self.show_message("半透明打盹模式，不挡你干活，喵…Zzz", mood="sleepy", duration=3)
+        else:
+            self.avatar.remove_css_class("pet-stealth")
+            self.show_message("本猫满血复活，继续监工，喵！", mood="sparkle", duration=3)
+
+    def hw_poll_tick(self):
+        wt_now = is_warthunder_running()
+        if wt_now and not self.wt_seen:
+            self.show_message("✈️ 检测到战雷启动！HAKIMI-23 挂弹升空检查完毕，别落地成盒，喵！", mood="sparkle", duration=7)
+        self.wt_seen = wt_now
+
+        gpu_temp, ram_pct = get_hw_status()
+        now = time.time()
+        if gpu_temp is not None and gpu_temp >= 80 and (now - self.last_hot_alert) > 600:
+            self.last_hot_alert = now
+            self.show_message(f"🔥 显卡都飙到 {gpu_temp}°C 了，机箱马上能煎猫粮了，喵！", mood="angry", duration=7)
+        elif ram_pct is not None and ram_pct >= 90 and (now - self.last_hot_alert) > 600:
+            self.last_hot_alert = now
+            self.show_message(f"⚠️ 内存吃到 {ram_pct}% 了，浏览器标签页该清清了吧，喵！", mood="sweat", duration=7)
+        return True
+
+    def ipc_loop(self):
+        try:
+            if os.path.exists(SOCK_PATH):
+                os.unlink(SOCK_PATH)
+        except OSError:
+            pass
+
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(SOCK_PATH)
+        os.chmod(SOCK_PATH, 0o600)
+        srv.listen(8)
+
+        while True:
+            try:
+                conn, _ = srv.accept()
+                with conn:
+                    raw = conn.recv(4096).decode("utf-8", errors="ignore").strip()
+                    if not raw:
+                        continue
+                    data = json.loads(raw)
+                    cmd = data.get("cmd")
+                    if cmd == "quit":
+                        GLib.idle_add(self.quit)
+                        break
+                    if cmd == "reset_pos":
+                        GLib.idle_add(self.reset_position)
+                        continue
+                    if cmd == "mood":
+                        mood = str(data.get("mood", "wink"))
+                        GLib.idle_add(self.set_mood, mood)
+                        continue
+                    text = str(data.get("text", "")).strip()
+                    if text:
+                        mood = data.get("mood", "wink")
+                        duration = int(data.get("duration", 6))
+                        GLib.idle_add(self.show_message, text, mood, duration)
+            except Exception:
+                continue
+
+    def cleanup(self):
+        for p in (SOCK_PATH, PID_PATH):
+            try:
+                if os.path.exists(p):
+                    os.unlink(p)
+            except OSError:
+                pass
+
+
+def main():
+    app = HakimiPetApp()
+
+    def handle_sig(*_):
+        GLib.idle_add(app.quit)
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+    try:
+        app.run(None)
+    finally:
+        app.cleanup()
+
+
+if __name__ == "__main__":
+    main()
