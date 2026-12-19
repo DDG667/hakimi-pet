@@ -1,0 +1,281 @@
+pub mod sprites;
+pub mod text;
+pub mod theme;
+
+use crate::core::pet::{PetState, SurfaceLayout};
+use crate::render::sprites::SpriteStore;
+use crate::render::text::{MenuHitTarget, MenuRenderInput, TextRenderer};
+use tiny_skia::{Color, FilterQuality, Pixmap, PixmapPaint, Transform};
+
+pub struct FrameLayout {
+    pub layout: SurfaceLayout,
+    pub menu_targets: Vec<MenuHitTarget>,
+    pub phys_w: u32,
+    pub phys_h: u32,
+}
+
+pub struct Renderer {
+    sprites: SpriteStore,
+    text: TextRenderer,
+    canvas: Pixmap,
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Self {
+            sprites: SpriteStore::load(),
+            text: TextRenderer::new(),
+            canvas: Pixmap::new(256, 256).unwrap(),
+        }
+    }
+
+    pub fn compute_frame_layout(&mut self, pet: &PetState, monitor_scale: f64) -> FrameLayout {
+        if pet.is_hidden() {
+            let layout = pet.compute_layout(None, None);
+            return FrameLayout {
+                layout,
+                menu_targets: Vec::new(),
+                phys_w: 1,
+                phys_h: 1,
+            };
+        }
+
+        let av = pet.avatar_size();
+        self.sprites.ensure_scale(av, monitor_scale);
+
+        let bubble_size = pet
+            .bubble
+            .as_ref()
+            .map(|b| self.text.measure_bubble_size(&b.text, monitor_scale));
+
+        let (menu_size, menu_targets) = if pet.menu_open {
+            let input = MenuRenderInput {
+                lang: pet.lang(),
+                page: pet.menu_page,
+                roast_disabled: pet.roast_disabled,
+                config: &pet.config,
+                hw: &pet.hw_status,
+                media_playing: pet.media_playing,
+                pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
+                hovered_idx: pet.menu_hover,
+            };
+            let m = self.text.get_menu(&input, monitor_scale);
+            (
+                Some((m.graphic.logical_w, m.graphic.logical_h)),
+                m.targets.clone(),
+            )
+        } else {
+            (None, Vec::new())
+        };
+
+        let layout = pet.compute_layout(bubble_size, menu_size);
+        let phys_w = ((layout.surf_w as f64) * monitor_scale)
+            .round()
+            .max(1.0) as u32;
+        let phys_h = ((layout.surf_h as f64) * monitor_scale)
+            .round()
+            .max(1.0) as u32;
+
+        FrameLayout {
+            layout,
+            menu_targets,
+            phys_w,
+            phys_h,
+        }
+    }
+
+    pub fn render_frame(
+        &mut self,
+        pet: &PetState,
+        frame: &FrameLayout,
+        monitor_scale: f64,
+        float_px: i32,
+    ) -> &[u8] {
+        if self.canvas.width() != frame.phys_w || self.canvas.height() != frame.phys_h {
+            self.canvas = Pixmap::new(frame.phys_w.max(1), frame.phys_h.max(1))
+                .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+        }
+        self.canvas.fill(Color::TRANSPARENT);
+
+        if pet.is_hidden() {
+            return self.canvas.data();
+        }
+
+        // 1. Speech bubble with pointer tail & fade-in/out alpha
+        if let (Some(b), Some(rect)) = (&pet.bubble, frame.layout.bubble_rect) {
+            let alpha = pet.bubble_alpha();
+            if alpha > 0.01 {
+                let g = self.text.get_bubble(
+                    &b.text,
+                    b.style,
+                    frame.layout.bubble_above,
+                    frame.layout.bubble_tail_x_in_bubble,
+                    monitor_scale,
+                );
+                let px = ((rect.x as f64) * monitor_scale).round() as i32;
+                let py = ((rect.y as f64) * monitor_scale).round() as i32;
+                let paint = PixmapPaint {
+                    opacity: alpha,
+                    ..PixmapPaint::default()
+                };
+                self.canvas
+                    .draw_pixmap(px, py, g.pixmap.as_ref(), &paint, Transform::identity(), None);
+            }
+        }
+
+        // 2. Avatar sprite with squash-and-stretch + drag/music tilt
+        if let Some(sprite) = self.sprites.get(pet.current_mood) {
+            let av = pet.avatar_size();
+            let float_headroom = frame.layout.avatar_rect.h - av;
+            let ax = ((frame.layout.avatar_visual_x as f64) * monitor_scale) as f32;
+            let ay = (((frame.layout.avatar_rect.y + float_headroom - float_px) as f64)
+                * monitor_scale) as f32;
+
+            let (sx, sy, angle_rad) = pet.avatar_transform_params();
+            let opacity = if pet.stealth {
+                pet.config.stealth_opacity
+            } else {
+                pet.config.normal_opacity
+            };
+
+            let is_identity = (sx - 1.0).abs() < 0.001
+                && (sy - 1.0).abs() < 0.001
+                && angle_rad.abs() < 0.001;
+
+            if is_identity {
+                let paint = PixmapPaint {
+                    opacity,
+                    ..PixmapPaint::default()
+                };
+                self.canvas.draw_pixmap(
+                    ax.round() as i32,
+                    ay.round() as i32,
+                    sprite.as_ref(),
+                    &paint,
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                let w = sprite.width() as f32;
+                let h = sprite.height() as f32;
+                let pivot_x = ax + w * 0.5;
+                let pivot_y = ay + h * 0.78;
+                let tr = Transform::from_translate(-w * 0.5, -h * 0.78)
+                    .post_scale(sx, sy)
+                    .post_rotate(angle_rad.to_degrees())
+                    .post_translate(pivot_x, pivot_y);
+                let paint = PixmapPaint {
+                    opacity,
+                    quality: FilterQuality::Bilinear,
+                    ..PixmapPaint::default()
+                };
+                self.canvas
+                    .draw_pixmap(0, 0, sprite.as_ref(), &paint, tr, None);
+            }
+        }
+
+        // 3. Material 3 Context / Settings Card
+        if pet.menu_open {
+            if let Some(rect) = frame.layout.menu_rect {
+                let input = MenuRenderInput {
+                    lang: pet.lang(),
+                    page: pet.menu_page,
+                    roast_disabled: pet.roast_disabled,
+                    config: &pet.config,
+                    hw: &pet.hw_status,
+                    media_playing: pet.media_playing,
+                    pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
+                    hovered_idx: pet.menu_hover,
+                };
+                let m = self.text.get_menu(&input, monitor_scale);
+                let px = ((rect.x as f64) * monitor_scale).round() as i32;
+                let py = ((rect.y as f64) * monitor_scale).round() as i32;
+                self.canvas.draw_pixmap(
+                    px,
+                    py,
+                    m.graphic.pixmap.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+
+        self.canvas.data()
+    }
+}
+
+/// Converts premultiplied RGBA8888 (`tiny_skia::Pixmap::data()`) into premultiplied BGRA8888
+/// expected by Wayland `wl_shm::Format::Argb8888` (LE) and Win32 `UpdateLayeredWindow`.
+#[inline]
+pub fn copy_rgba_to_bgra(src_rgba: &[u8], dst_bgra: &mut [u8]) {
+    debug_assert_eq!(src_rgba.len(), dst_bgra.len());
+    for (src, dst) in src_rgba.chunks_exact(4).zip(dst_bgra.chunks_exact_mut(4)) {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = src[3];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::AppConfig;
+    use crate::core::mood::Mood;
+    use crate::core::pet::MenuPage;
+
+    #[test]
+    fn renders_cjk_and_color_emoji_bubble_with_avatar_and_menu() {
+        let mut renderer = Renderer::new();
+        let mut pet = PetState::new(16, 12, false, AppConfig::default());
+        pet.show_message("🔥 显卡 80°C · 内存 45%，喵~", Mood::Angry, 6);
+        pet.menu_open = true;
+        pet.menu_page = MenuPage::QuickActions;
+        pet.menu_hover = Some(1);
+
+        let frame = renderer.compute_frame_layout(&pet, 1.6);
+        assert!(frame.phys_w > 200);
+        assert!(frame.phys_h > 200);
+        assert_eq!(frame.menu_targets.len(), 7);
+
+        if let Some(b) = &mut pet.bubble {
+            b.shown_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        }
+        let rgba = renderer.render_frame(&pet, &frame, 1.6, 3);
+        assert_eq!(rgba.len(), (frame.phys_w * frame.phys_h * 4) as usize);
+
+        let opaque_count = rgba.chunks_exact(4).filter(|p| p[3] > 200).count();
+        assert!(opaque_count > 5000, "too few opaque pixels: {opaque_count}");
+
+        let b_rect = frame.layout.bubble_rect.expect("bubble rect missing");
+        let bx0 = ((b_rect.x as f64) * 1.6) as usize;
+        let by0 = ((b_rect.y as f64) * 1.6) as usize;
+        let bw = ((b_rect.w as f64) * 1.6) as usize;
+        let bh = ((b_rect.h as f64) * 1.6) as usize;
+        let mut warm_color_pixels = 0usize;
+        for y in by0..(by0 + bh).min(frame.phys_h as usize) {
+            for x in bx0..(bx0 + bw).min(frame.phys_w as usize) {
+                let i = (y * frame.phys_w as usize + x) * 4;
+                let (r, g, b, a) = (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
+                if a > 180 && r > 180 && r > b.saturating_add(40) && g < 200 {
+                    warm_color_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            warm_color_pixels > 20,
+            "expected colored border/emoji pixels in bubble, found {warm_color_pixels}"
+        );
+
+        // Also verify Settings page renders cleanly across all 4 languages with 10 targets
+        for lang_code in ["zh-CN", "zh-TW", "en", "ja"] {
+            pet.config.language = lang_code.to_string();
+            pet.menu_page = MenuPage::Settings;
+            let settings_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(settings_frame.menu_targets.len(), 10);
+            let s_rgba = renderer.render_frame(&pet, &settings_frame, 1.6, 0);
+            assert_eq!(s_rgba.len(), (settings_frame.phys_w * settings_frame.phys_h * 4) as usize);
+        }
+    }
+}

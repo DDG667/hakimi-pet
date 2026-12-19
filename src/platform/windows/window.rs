@@ -1,0 +1,706 @@
+use crate::core::config::{
+    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, is_roast_disabled, load_config, load_saved_pos,
+    save_config, save_pos, toggle_roast_disabled,
+};
+use crate::core::i18n::{msg_roast_toggled, msg_tray_tip, msg_welcome};
+use crate::core::mood::Mood;
+use crate::core::pet::{MenuAction, PetState, Rect, SliderKind, StateOutcome};
+use crate::platform::TrackInfo;
+use crate::platform::windows::ipc::{IpcEvent, SingleInstanceGuard, spawn_ipc_server};
+use crate::platform::windows::media::spawn_media_listener;
+use crate::platform::windows::sysmon::query_hw_status;
+use crate::render::text::MenuHitTarget;
+use crate::render::{Renderer, copy_rgba_to_bgra};
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
+    ReleaseDC, SelectObject, UpdateLayeredWindow, ULW_ALPHA,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows_sys::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetCursorPos, GetMessageW, IDC_ARROW, IDC_HAND, IDC_SIZEALL, KillTimer, LoadCursorW,
+    LoadIconW, MK_CONTROL, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOWNOACTIVATE, SetCursor, SetTimer, ShowWindow, SystemParametersInfoW,
+    SPI_GETWORKAREA, TranslateMessage, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, IDI_APPLICATION,
+};
+
+const TIMER_ANIM: usize = 1;
+const TIMER_IDLE: usize = 2;
+const TIMER_LONG_PRESS: usize = 3;
+const TIMER_BUBBLE: usize = 4;
+const TIMER_HW: usize = 5;
+const TIMER_POMODORO: usize = 6;
+const WM_APP_IPC: u32 = WM_APP + 1;
+const WM_APP_TRAY: u32 = WM_APP + 2;
+
+enum WinMsg {
+    Ipc(IpcEvent),
+    Media(bool, Option<TrackInfo>),
+}
+
+struct WinApp {
+    hwnd: HWND,
+    pet: PetState,
+    renderer: Renderer,
+    scale: f64,
+    work_area: RECT,
+    rx: Receiver<WinMsg>,
+    last_menu_targets: Vec<MenuHitTarget>,
+    last_avatar_rect: Rect,
+    last_bubble_rect: Option<Rect>,
+    last_menu_rect: Option<Rect>,
+    left_pressed: bool,
+    press_screen: POINT,
+    prev_drag_screen: POINT,
+    drag_start_margins: (i32, i32),
+    moved_too_far: bool,
+    hover_cursor: bool,
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn get_work_area() -> RECT {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    unsafe {
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut _ as *mut _, 0) == 0 {
+            rc.right = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(SM_CXSCREEN);
+            rc.bottom = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(SM_CYSCREEN);
+        }
+    }
+    rc
+}
+
+fn add_tray_icon(hwnd: HWND, tip_text: &str) {
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_APP_TRAY;
+        nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+        let tip = to_wide(tip_text);
+        let n = tip.len().min(nid.szTip.len());
+        nid.szTip[..n].copy_from_slice(&tip[..n]);
+        Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn remove_tray_icon(hwnd: HWND) {
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+pub fn run_daemon() -> Result<(), String> {
+    let _guard = SingleInstanceGuard::acquire()?;
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    let hwnd_slot = Arc::new(AtomicIsize::new(0));
+    let (tx, rx) = mpsc::channel::<WinMsg>();
+
+    let ipc_tx = tx.clone();
+    let ipc_hwnd = hwnd_slot.clone();
+    spawn_ipc_server(move |ev| {
+        let _ = ipc_tx.send(WinMsg::Ipc(ev));
+        let h = ipc_hwnd.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe {
+                PostMessageW(h as HWND, WM_APP_IPC, 0, 0);
+            }
+        }
+    })?;
+
+    let media_tx = tx;
+    let media_hwnd = hwnd_slot.clone();
+    spawn_media_listener(move |playing, track| {
+        let _ = media_tx.send(WinMsg::Media(playing, track));
+        let h = media_hwnd.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe {
+                PostMessageW(h as HWND, WM_APP_IPC, 0, 0);
+            }
+        }
+    });
+
+    let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let class_name = to_wide("HakimiPetWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+        hIconSm: std::ptr::null_mut(),
+    };
+    unsafe { RegisterClassExW(&wc) };
+
+    let saved = load_saved_pos();
+    let config = load_config();
+    let work_area = get_work_area();
+    let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
+    pet.hw_status = query_hw_status();
+    let lang = pet.lang();
+    pet.show_message(msg_welcome(lang), Mood::Paw, 6);
+
+    let mut app = Box::new(WinApp {
+        hwnd: std::ptr::null_mut(),
+        pet,
+        renderer: Renderer::new(),
+        scale: 1.0,
+        work_area,
+        rx,
+        last_menu_targets: Vec::new(),
+        last_avatar_rect: Rect::new(0, 0, 160, 142),
+        last_bubble_rect: None,
+        last_menu_rect: None,
+        left_pressed: false,
+        press_screen: POINT { x: 0, y: 0 },
+        prev_drag_screen: POINT { x: 0, y: 0 },
+        drag_start_margins: (saved.right, saved.bottom),
+        moved_too_far: false,
+        hover_cursor: false,
+    });
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name.as_ptr(),
+            to_wide("HakimiPet").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            200,
+            200,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            &mut *app as *mut WinApp as *mut _,
+        )
+    };
+    if hwnd.is_null() {
+        return Err("CreateWindowExW failed".to_string());
+    }
+    app.hwnd = hwnd;
+    hwnd_slot.store(hwnd as isize, Ordering::SeqCst);
+    add_tray_icon(hwnd, msg_tray_tip(app.pet.lang()));
+
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        app.scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
+        app.sync_work_area();
+        app.render_layered();
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(
+            hwnd,
+            TIMER_ANIM,
+            app.pet.next_animation_delay().as_millis() as u32,
+            None,
+        );
+        SetTimer(hwnd, TIMER_IDLE, 14_000, None);
+        SetTimer(hwnd, TIMER_HW, 20_000, None);
+        SetTimer(hwnd, TIMER_POMODORO, 5_000, None);
+        SetTimer(hwnd, TIMER_BUBBLE, 6_000, None);
+    }
+
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    unsafe {
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    remove_tray_icon(hwnd);
+    hwnd_slot.store(0, Ordering::SeqCst);
+    drop(app);
+    Ok(())
+}
+
+impl WinApp {
+    fn sync_work_area(&mut self) {
+        self.work_area = get_work_area();
+        let w = ((self.work_area.right - self.work_area.left) as f64 / self.scale).round() as i32;
+        let h = ((self.work_area.bottom - self.work_area.top) as f64 / self.scale).round() as i32;
+        self.pet.update_screen_bounds(w, h);
+    }
+
+    fn apply_outcome(&mut self, out: StateOutcome) {
+        if out.quit {
+            unsafe { DestroyWindow(self.hwnd) };
+            return;
+        }
+        if let Some((r, b)) = out.save_pos {
+            save_pos(r, b);
+        }
+        if out.save_config {
+            save_config(&self.pet.config);
+        }
+        if out.toggle_roast {
+            self.pet.roast_disabled = toggle_roast_disabled();
+            let msg = msg_roast_toggled(self.pet.lang(), self.pet.roast_disabled);
+            let mood = if self.pet.roast_disabled {
+                Mood::Sleepy
+            } else {
+                Mood::Sparkle
+            };
+            let msg_out = self.pet.show_message(msg, mood, 4);
+            self.apply_outcome(msg_out);
+        }
+        if out.cancel_bubble_timer {
+            unsafe { KillTimer(self.hwnd, TIMER_BUBBLE) };
+        }
+        if let Some(dur) = out.bubble_timeout {
+            unsafe { SetTimer(self.hwnd, TIMER_BUBBLE, dur.as_millis() as u32, None) };
+        }
+        if out.needs_redraw {
+            self.render_layered();
+            unsafe {
+                SetTimer(
+                    self.hwnd,
+                    TIMER_ANIM,
+                    self.pet.next_animation_delay().as_millis() as u32,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn hit_menu_target(&self, lx: f64, ly: f64) -> Option<(usize, &MenuHitTarget, f32)> {
+        let mr = self.last_menu_rect?;
+        if !mr.contains(lx, ly) {
+            return None;
+        }
+        let mx = lx - mr.x as f64;
+        let my = ly - mr.y as f64;
+        for (idx, t) in self.last_menu_targets.iter().enumerate() {
+            match t {
+                MenuHitTarget::Click { rect, .. } if rect.contains(mx, my) => {
+                    return Some((idx, t, 0.0));
+                }
+                MenuHitTarget::Slider {
+                    rect, track_rect, ..
+                } if rect.contains(mx, my) => {
+                    let ratio = ((mx - track_rect.x as f64) / track_rect.w.max(1) as f64)
+                        .clamp(0.0, 1.0) as f32;
+                    return Some((idx, t, ratio));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn render_layered(&mut self) {
+        let frame = self.renderer.compute_frame_layout(&self.pet, self.scale);
+        let float_px = self.pet.current_float_px();
+        let rgba = self
+            .renderer
+            .render_frame(&self.pet, &frame, self.scale, float_px);
+
+        let w = frame.phys_w as i32;
+        let h = frame.phys_h as i32;
+
+        let win_x = self.work_area.right
+            - ((frame.layout.eff_margin_right as f64) * self.scale).round() as i32
+            - w;
+        let win_y = self.work_area.bottom
+            - ((frame.layout.eff_margin_bottom as f64) * self.scale).round() as i32
+            - h;
+
+        unsafe {
+            let screen_dc = GetDC(std::ptr::null_mut());
+            let mem_dc = CreateCompatibleDC(screen_dc);
+
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [std::mem::zeroed(); 1],
+            };
+
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let hbmp =
+                CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if !hbmp.is_null() && !bits.is_null() {
+                let dst = std::slice::from_raw_parts_mut(bits as *mut u8, rgba.len());
+                copy_rgba_to_bgra(rgba, dst);
+
+                let old = SelectObject(mem_dc, hbmp as _);
+                let pt_dst = POINT { x: win_x, y: win_y };
+                let pt_src = POINT { x: 0, y: 0 };
+                let sz = SIZE { cx: w, cy: h };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                UpdateLayeredWindow(
+                    self.hwnd,
+                    screen_dc,
+                    &pt_dst,
+                    &sz,
+                    mem_dc,
+                    &pt_src,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                );
+                SelectObject(mem_dc, old);
+                DeleteObject(hbmp as _);
+            }
+            DeleteDC(mem_dc);
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+        }
+
+        self.last_menu_targets = frame.menu_targets;
+        self.last_avatar_rect = frame.layout.avatar_rect;
+        self.last_bubble_rect = frame.layout.bubble_rect;
+        self.last_menu_rect = frame.layout.menu_rect;
+    }
+
+    fn drain_channel(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                WinMsg::Ipc(IpcEvent::Request { req, reply_tx }) => {
+                    let (out, reply) = self.pet.handle_ipc(req);
+                    if let (Some(tx), Some(body)) = (reply_tx, reply) {
+                        let _ = tx.send(body);
+                    }
+                    self.apply_outcome(out);
+                }
+                WinMsg::Media(playing, track) => {
+                    let out = self.pet.on_media_state(playing, track);
+                    self.apply_outcome(out);
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCCREATE {
+        let cs = &*(lparam as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
+        windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+            hwnd,
+            windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+            cs.lpCreateParams as isize,
+        );
+        return 1;
+    }
+
+    let ptr = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+        hwnd,
+        windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+    ) as *mut WinApp;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let app = &mut *ptr;
+    app.drain_channel();
+
+    let lx = ((lparam & 0xffff) as i16 as f64) / app.scale;
+    let ly = (((lparam >> 16) & 0xffff) as i16 as f64) / app.scale;
+
+    match msg {
+        WM_TIMER => match wparam {
+            TIMER_ANIM => {
+                if app.pet.advance_animation() && !app.pet.dragging {
+                    app.render_layered();
+                }
+                SetTimer(
+                    hwnd,
+                    TIMER_ANIM,
+                    app.pet.next_animation_delay().as_millis() as u32,
+                    None,
+                );
+                0
+            }
+            TIMER_IDLE => {
+                let out = app.pet.on_idle_tick();
+                app.apply_outcome(out);
+                0
+            }
+            TIMER_HW => {
+                let hw = query_hw_status();
+                let out = app.pet.on_hw_updated(hw);
+                app.apply_outcome(out);
+                0
+            }
+            TIMER_POMODORO => {
+                let out = app.pet.check_timers_tick();
+                app.apply_outcome(out);
+                if app.pet.menu_open && app.pet.pomodoro_remaining_secs().is_some() {
+                    app.render_layered();
+                }
+                let next_ms = if app.pet.pomodoro_end.is_some() {
+                    1_000
+                } else {
+                    15_000
+                };
+                SetTimer(hwnd, TIMER_POMODORO, next_ms, None);
+                0
+            }
+            TIMER_BUBBLE => {
+                KillTimer(hwnd, TIMER_BUBBLE);
+                let out = app.pet.on_bubble_timeout();
+                app.apply_outcome(out);
+                0
+            }
+            TIMER_LONG_PRESS => {
+                KillTimer(hwnd, TIMER_LONG_PRESS);
+                if app.left_pressed && !app.pet.dragging {
+                    let out = app.pet.enter_drag();
+                    app.apply_outcome(out);
+                }
+                0
+            }
+            _ => 0,
+        },
+        WM_SETCURSOR => {
+            let cursor_id = if app.pet.dragging {
+                IDC_SIZEALL
+            } else if app.hover_cursor {
+                IDC_HAND
+            } else {
+                IDC_ARROW
+            };
+            SetCursor(LoadCursorW(std::ptr::null_mut(), cursor_id));
+            1
+        }
+        WM_LBUTTONDOWN => {
+            if app.pet.menu_open {
+                enum WinHit {
+                    Action(MenuAction),
+                    Slider(SliderKind, f32),
+                    Outside,
+                }
+                let hit = match app.hit_menu_target(lx, ly) {
+                    Some((_, MenuHitTarget::Click { action, .. }, _)) => WinHit::Action(*action),
+                    Some((_, MenuHitTarget::Slider { kind, .. }, ratio)) => {
+                        WinHit::Slider(*kind, ratio)
+                    }
+                    None => WinHit::Outside,
+                };
+                match hit {
+                    WinHit::Action(act) => {
+                        let out = app.pet.execute_menu_action(act);
+                        app.apply_outcome(out);
+                    }
+                    WinHit::Slider(kind, ratio) => {
+                        app.pet.active_slider = Some(kind);
+                        SetCapture(hwnd);
+                        let out = app.pet.apply_slider_value(kind, ratio);
+                        app.apply_outcome(out);
+                    }
+                    WinHit::Outside => {
+                        let out = app.pet.dismiss_menu();
+                        app.apply_outcome(out);
+                    }
+                }
+                return 0;
+            }
+            if let Some(br) = app.last_bubble_rect {
+                if br.contains(lx, ly) {
+                    let out = app.pet.hide_bubble();
+                    app.apply_outcome(out);
+                    return 0;
+                }
+            }
+            if app.last_avatar_rect.contains(lx, ly) {
+                app.left_pressed = true;
+                app.moved_too_far = false;
+                GetCursorPos(&mut app.press_screen);
+                app.prev_drag_screen = app.press_screen;
+                app.drag_start_margins = (app.pet.margin_right, app.pet.margin_bottom);
+                SetCapture(hwnd);
+                SetTimer(hwnd, TIMER_LONG_PRESS, LONG_PRESS_MS as u32, None);
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            if let Some(kind) = app.pet.active_slider {
+                if let Some(mr) = app.last_menu_rect {
+                    for t in &app.last_menu_targets {
+                        if let MenuHitTarget::Slider {
+                            track_rect,
+                            kind: k,
+                            ..
+                        } = t
+                        {
+                            if *k == kind {
+                                let mx = lx - mr.x as f64;
+                                let ratio = ((mx - track_rect.x as f64)
+                                    / track_rect.w.max(1) as f64)
+                                    .clamp(0.0, 1.0) as f32;
+                                let out = app.pet.apply_slider_value(kind, ratio);
+                                app.apply_outcome(out);
+                                break;
+                            }
+                        }
+                    }
+                }
+                return 0;
+            }
+
+            if app.pet.dragging {
+                let mut cur = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut cur);
+                let total_dx = ((cur.x - app.press_screen.x) as f64 / app.scale).round() as i32;
+                let total_dy = ((cur.y - app.press_screen.y) as f64 / app.scale).round() as i32;
+                let step_dx = (cur.x - app.prev_drag_screen.x) as f64 / app.scale;
+                app.prev_drag_screen = cur;
+                app.pet.margin_right = app.drag_start_margins.0 - total_dx;
+                app.pet.margin_bottom = app.drag_start_margins.1 - total_dy;
+                app.pet.clamp_margins();
+                app.pet.update_drag_tilt(step_dx);
+                app.render_layered();
+            } else if app.left_pressed {
+                let mut cur = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut cur);
+                let dist = (((cur.x - app.press_screen.x) as f64 / app.scale).powi(2)
+                    + ((cur.y - app.press_screen.y) as f64 / app.scale).powi(2))
+                .sqrt();
+                if dist > DRAG_CANCEL_DIST_PX {
+                    app.moved_too_far = true;
+                }
+            } else if app.pet.menu_open {
+                let hit = app.hit_menu_target(lx, ly).map(|(i, _, _)| i);
+                app.hover_cursor = hit.is_some();
+                if hit != app.pet.menu_hover {
+                    app.pet.menu_hover = hit;
+                    app.render_layered();
+                }
+            } else {
+                app.hover_cursor = false;
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if app.pet.active_slider.take().is_some() {
+                ReleaseCapture();
+                save_config(&app.pet.config);
+                return 0;
+            }
+            KillTimer(hwnd, TIMER_LONG_PRESS);
+            let was_pressed = app.left_pressed;
+            app.left_pressed = false;
+            ReleaseCapture();
+            if app.pet.dragging {
+                let out = app.pet.end_drag();
+                app.apply_outcome(out);
+            } else if was_pressed && !app.moved_too_far && !app.pet.stealth {
+                app.pet.hw_status = query_hw_status();
+                let out = app.pet.short_click();
+                app.apply_outcome(out);
+            }
+            0
+        }
+        WM_RBUTTONDOWN => {
+            let out = app.pet.right_click();
+            app.apply_outcome(out);
+            0
+        }
+        WM_MBUTTONDOWN => {
+            if !app.pet.stealth {
+                let out = app.pet.hide_bubble();
+                app.apply_outcome(out);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let keys = (wparam & 0xffff) as u32;
+            if (keys & MK_CONTROL) != 0 {
+                let wheel_delta = ((wparam >> 16) as i16) as f32;
+                let step = if wheel_delta > 0.0 { 0.05 } else { -0.05 };
+                let out = app.pet.adjust_scale(step);
+                app.apply_outcome(out);
+            }
+            0
+        }
+        WM_APP_TRAY => {
+            let sub_msg = lparam as u32;
+            if sub_msg == WM_RBUTTONUP_CODE || sub_msg == WM_LBUTTONUP {
+                let out = app.pet.right_click();
+                app.apply_outcome(out);
+            }
+            0
+        }
+        WM_DPICHANGED => {
+            let dpi = (wparam & 0xffff) as f64;
+            if dpi > 0.0 {
+                app.scale = dpi / 96.0;
+            }
+            app.sync_work_area();
+            app.render_layered();
+            0
+        }
+        WM_DISPLAYCHANGE => {
+            app.sync_work_area();
+            app.render_layered();
+            0
+        }
+        WM_APP_IPC => {
+            app.drain_channel();
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+const WM_RBUTTONUP_CODE: u32 = 0x0205;

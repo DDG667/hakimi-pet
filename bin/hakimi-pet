@@ -1,94 +1,12 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 SCRIPT_REAL="$(readlink -f "$0")"
 REPO_DIR="$(cd "$(dirname "$SCRIPT_REAL")/.." && pwd)"
-PET_SCRIPT="${REPO_DIR}/pet.py"
-PID_FILE="/tmp/hakimi_pet_${UID}.pid"
-SOCK_FILE="/tmp/hakimi_pet_${UID}.sock"
-LOG_FILE="/tmp/hakimi_pet_${UID}.log"
+BIN="${REPO_DIR}/target/release/hakimi-pet"
 
-is_running() {
-    [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null
-}
+if [ ! -x "$BIN" ]; then
+    cargo build --release --manifest-path "${REPO_DIR}/Cargo.toml" >&2
+fi
 
-send_ipc() {
-    local payload="$1"
-    [[ -S "$SOCK_FILE" ]] || return 0
-    python3 - "$SOCK_FILE" "$payload" << 'EOF' 2>/dev/null || true
-import socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(0.4)
-s.connect(sys.argv[1])
-s.sendall(sys.argv[2].encode("utf-8"))
-s.close()
-EOF
-}
-
-start_pet() {
-    if is_running; then
-        echo "哈基米桌宠已经在运行了 (PID $(cat "$PID_FILE"))，喵。"
-        return 0
-    fi
-    nohup env LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so.0 python3 "$PET_SCRIPT" >"$LOG_FILE" 2>&1 </dev/null &
-    disown
-    sleep 0.6
-    if is_running; then
-        echo "🐾 哈基米桌宠已启动 (PID $(cat "$PID_FILE"))，喵！"
-    else
-        echo "启动失败，请查看日志: $LOG_FILE" >&2
-        tail -n 20 "$LOG_FILE" >&2 || true
-        return 1
-    fi
-}
-
-stop_pet() {
-    if ! is_running; then
-        rm -f "$PID_FILE" "$SOCK_FILE"
-        echo "哈基米桌宠本来就没在运行，喵。"
-        return 0
-    fi
-    send_ipc '{"cmd":"quit"}'
-    sleep 0.3
-    if is_running; then
-        kill "$(cat "$PID_FILE")" 2>/dev/null || true
-    fi
-    rm -f "$PID_FILE" "$SOCK_FILE"
-    echo "🐾 哈基米桌宠已收工下班，喵。"
-}
-
-say_pet() {
-    local msg="${1:-喵？}"
-    local mood="${2:-wink}"
-    local dur="${3:-6}"
-    [[ -S "$SOCK_FILE" ]] || return 0
-    python3 - "$SOCK_FILE" "$msg" "$mood" "$dur" << 'EOF' 2>/dev/null || true
-import json, socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(0.3)
-s.connect(sys.argv[1])
-s.sendall(json.dumps({"text": sys.argv[2], "mood": sys.argv[3], "duration": int(sys.argv[4])}).encode("utf-8"))
-s.close()
-EOF
-}
-
-case "${1:-toggle}" in
-    start)   start_pet ;;
-    stop)    stop_pet ;;
-    restart) stop_pet; start_pet ;;
-    toggle)  if is_running; then stop_pet; else start_pet; fi ;;
-    reset)   send_ipc '{"cmd":"reset_pos"}' ;;
-    mood)    send_ipc "{\"cmd\":\"mood\",\"mood\":\"${2:-wink}\"}" ;;
-    say)     shift; say_pet "${1:-喵？}" "${2:-wink}" "${3:-6}" ;;
-    status)
-        if is_running; then
-            echo "运行中 (PID $(cat "$PID_FILE"))"
-        else
-            echo "未运行"
-        fi
-        ;;
-    *)
-        echo "用法: hakimi-pet {start|stop|restart|toggle|status|reset|mood <wink|stare|angry|sweat|sparkle|sleepy|peace|shock|paw|drag|laugh|music>|say <文本> [表情] [秒数]}"
-        exit 1
-        ;;
-esac
+exec "$BIN" "$@"

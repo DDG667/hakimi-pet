@@ -1,0 +1,19 @@
+use crate::core::config::AppConfig;
+use crate::core::i18n::{Language, pick_localized_quip};
+use crate::core::mood::Mood;
+use crate::platform::{HwStatus, TrackInfo};
+
+pub fn pick_short_click_quip(
+    hw: &HwStatus,
+    cfg: &AppConfig,
+    poke_streak: u32,
+    daily_pokes: u32,
+    track: Option<&TrackInfo>,
+) -> (Mood, String) {
+    let lang: Language = cfg.resolved_language();
+    if poke_streak < 3 && !cfg.custom_quips.is_empty() && fastrand::f64() < 0.25 {
+        let idx = fastrand::usize(..cfg.custom_quips.len());
+        return (Mood::Sparkle, cfg.custom_quips[idx].clone());
+    }
+    pick_localized_quip(lang, hw, poke_streak, daily_pokes, track)
+}

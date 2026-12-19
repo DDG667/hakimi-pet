@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Generate 9 crisp, unified-scale transparent expression/pose sprites for hakimi-pet:
+Generate 12 crisp, unified-scale transparent expression/pose sprites for hakimi-pet:
   - wink.png    (happy wink :3)
   - stare.png   (deadpan judging stare)
-  - angry.png   (stare + anime anger vein + warm flush)
+  - angry.png   (fierce cat-eared anger)
   - sweat.png   (stare + anime sweatdrop + gloom lines)
   - sparkle.png (wink + glowing 4-point cosmic stars)
   - sleepy.png  (peaceful closed eyes + floating Zzz)
   - peace.png   (smug V peace sign + tiny fang)
   - shock.png   (hands on cheeks startled panic)
   - paw.png     (playful cat-paw nyaa wave)
+  - drag.png    (dangling scruff-dragged pose)
+  - laugh.png   (teasing giggle)
+  - music.png   (vibing with headphones)
 """
 from collections import deque
 import math

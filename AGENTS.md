@@ -1,35 +1,32 @@
 # AGENTS.md — hakimi-pet
 
-Project brief and context for AI agents working on or refactoring `hakimi-pet` (`~/code/hakimi-pet/`). Refactor freely (module structure, language/toolkit, or IPC mechanism)—just preserve the core user experience and environment compatibility below.
+Project brief and context for AI agents working on `hakimi-pet` (`~/code/hakimi-pet/`). Keep the core user experience, stealth invariants, and cross-platform architecture intact.
 
 ## 1. Project Goals & UX Expectations
 
-- **Wayland / Niri Transparent Desktop Pet**: Floating, borderless, truly transparent character overlay that never steals keyboard focus from active windows or fullscreen apps.
-- **12 Unified-Style Poses (`sprites/`)**: `wink`, `stare`, `angry`, `sweat`, `sparkle`, `sleepy`, `peace`, `shock`, `paw`, `drag`, `laugh`, `music`. Keep consistent cel-shaded anime art style, clean transparent edges (no white die-cut rim), and uniform head/bust scale across poses.
-- **Interactions**:
-  - **Left short-click**: Random playful Hakimi quip + live GPU temp / RAM summary.
-  - **Left long-press drag**: Smooth drag anywhere on screen with persisted position; uses `drag` pose while moving in normal mode.
-  - **Right-click (normal mode)**: Translucent context menu (transparent sleep mode, random pose, reset position, quit).
-  - **Transparent sleep mode (~0.36 opacity)**: Locked to `sleepy` pose, completely silent (no bubbles, no open-eye wakeups from clicks/IPC/idle/media). Only supports long-press drag (staying `sleepy` without text) and right-click to wake back to normal mode.
-  - **Edge-aware bubbles**: Avoid clipping against Waybar/top edge or left screen edge.
-  - **Autonomous behavior**: Gentle low-CPU idle motion, natural pose variation, drifts to `sleepy` after a few minutes idle, and automatically switches to `music` pose when media is playing (MPRIS / `playerctl`).
-- **Zsh Terminal Fail-Roast Linkage**: Lightweight, zero-latency Zsh hook that gives context-aware roasts on failed commands (ignoring Ctrl-C / Ctrl-Z / SIGPIPE), syncs expression + bubble to the pet if running, and praises on subsequent fix.
+- **Transparent Desktop Pet (Linux Wayland/Niri & Windows Win32)**: Floating, borderless, truly transparent character overlay that never steals keyboard focus from active windows or fullscreen apps, with click-through outside visible elements.
+- **12 Unified-Style Poses (`sprites/`)**: `wink`, `stare`, `angry`, `sweat`, `sparkle`, `sleepy`, `peace`, `shock`, `paw`, `drag`, `laugh`, `music` (embedded into binary via `include_bytes!`, with runtime override if `sprites/*.png` exists next to the executable/repo).
+- **Interactions & Material 3 Settings UI**:
+  - **Left short-click**: Escalating poke combo + live GPU/CPU temp, RAM summary, or active track/custom quips.
+  - **Left long-press drag (`>= 220ms`)**: Relative-pointer (`zwp_relative_pointer_v1`) frame-synced smooth drag with velocity tilt (`drag` pose in normal mode) and atomic persisted position.
+  - **Right-click (normal mode)**: Tokyo Night Storm + Android 15 Material 3 two-page card (`QuickActions`: stealth / random pose / Pomodoro / Settings / roast switch / reset / quit; `Settings`: language switcher (`zh-CN`/`zh-TW`/`en`/`ja`), live sliders for scale, normal opacity, stealth opacity + toggles for fullscreen auto-hide, track toast, late-night care, animations, persisted to `config.toml`).
+  - **Transparent sleep mode**: Locked to `sleepy` pose at `config.stealth_opacity`, completely silent (ignores clicks/IPC/idle/media/timers). Only supports long-press drag (staying `sleepy` without text) and right-click to wake.
+  - **Fullscreen auto-hide**: Detects active fullscreen windows (`zwlr_foreign_toplevel_manager_v1` on Wayland) and hides completely without altering stealth state.
+  - **Autonomous behavior**: Dynamic-wakeup float + squash-and-stretch + music sway; combined MPRIS + PipeWire/PulseAudio (`pactl subscribe` / `pw-dump`) on Linux and SMTC + WASAPI on Windows so `mpv` and non-MPRIS/SMTC players also trigger `music` pose; Pomodoro timer; late-night care (`00:30–05:00`); drifts to `sleepy` after `config.idle_sleep_sec`.
+- **Terminal Fail-Roast & Long-Command Linkage**: `zsh/hakimi-roast.zsh` and `powershell/hakimi-roast.ps1` roast failed commands, notify on `>= 15s` non-interactive command completion, and praise subsequent fixes.
 
 ## 2. Current Layout & Integration Points
 
-- `pet.py`: Current Python + GTK4 + `Gtk4LayerShell` implementation.
-- `bin/hakimi-pet`: CLI entrypoint (`start|stop|restart|toggle|status|reset|mood|say`), symlinked at `~/.local/bin/hakimi-pet`.
-- `zsh/hakimi-roast.zsh`: Zsh hook, symlinked at `~/.config/zsh/functions/hakimi-roast.zsh` (auto-loaded via `ZDOTDIR=~/.config/zsh`).
-- `scripts/generate_sprites.py`: Rebuilds `sprites/*.png` from locally archived high-res sources in `assets/raw/` (gitignored).
-- Runtime state: `/tmp/hakimi_pet_${UID}.{pid,sock,log}`, `~/.local/state/hakimi-pet-pos.json`, `~/.local/state/hakimi-roast.off`.
+- `src/main.rs`: Unified Rust binary serving daemon (`run`) and CLI (`start|stop|restart|toggle|status|reset|mood|say|stealth|pomodoro|autostart|config`).
+- `src/core/`: OS-independent state machine & layout (`pet.rs`), `i18n.rs` (`zh-CN`/`zh-TW`/`en`/`ja`/`auto`), `mood.rs`, `config.rs` (`config.toml`), `ipc.rs`, `quips.rs`.
+- `src/render/`: Cross-platform 2D software renderer (`tiny-skia` + minimal-fontdb `cosmic-text`) with `theme.rs` (Tokyo Night Storm / Material 3), `sprites.rs`, `text.rs`.
+- `src/platform/linux/`: Wayland Layer-Shell (`smithay-client-toolkit` + `calloop` + `wp_fractional_scale_v1` + `wp_viewporter` + `zwp_relative_pointer_v1` + `zwlr_foreign_toplevel_manager_v1`), event-driven MPRIS + metadata (`zbus`), NVML/hwmon/procfs (`libloading`), Unix socket + `flock` IPC + systemd user unit autostart.
+- `src/platform/windows/`: Win32 `UpdateLayeredWindow` (`WS_EX_NOACTIVATE`), tray icon, Named Pipe IPC, `GlobalMemoryStatusEx` + `nvml.dll`, WinRT SMTC (`windows::Media::Control`), Registry autostart.
+- `.github/workflows/ci.yml`: Linux + Windows CI checks.
 
-*(If you refactor the entrypoint, socket/IPC, or shell hook paths, update the two symlinks above accordingly.)*
+## 3. Environment Notes & Known Pitfalls
 
-## 3. Environment Notes & Known Pitfalls (Arch / Niri)
-
-- **Host environment**: Arch Linux (CachyOS), `niri` Wayland compositor, `2560x1600 @ 180Hz` (scale `1.6`), NVIDIA RTX 5060 Laptop GPU, `playerctl` available for MPRIS.
-- **GTK4 Layer-Shell preload**: If staying on GTK4 + `libgtk4-layer-shell.so.0`, preload it before GTK/Wayland init (`LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so.0`).
-- **GTK4 theme background override**: `~/.config/gtk-4.0/gtk.css` defines `#24283b` at user priority (`800`); any GTK4 window needs higher-priority transparent CSS so an opaque box doesn't appear behind the sprite.
-- **180Hz CPU cost**: Continuous CSS `@keyframes` repaints at 180Hz (~3% CPU). Throttling/gating repaints keeps steady-state CPU under `0.5%`.
-- **Wayland Layer-Shell dragging**: Updating margins without syncing to compositor frames causes pointer-offset feedback jitter; hiding bubbles during drag prevents surface-height jumps.
-- **Zsh TTY safety**: Avoid wrapping/piping arbitrary user commands' stdout/stderr so interactive tools and TTY colors remain intact.
+- **Host environment**: Arch Linux (CachyOS), `niri` Wayland compositor, `2560x1600 @ 180Hz` (scale `1.6`), AMD iGPU + NVIDIA RTX 5060 Laptop dGPU, D-Bus MPRIS.
+- **Hybrid GPU power saving**: Always check `/sys/bus/pci/devices/*/power/runtime_status` before calling NVML so a runtime-suspended NVIDIA dGPU is not woken up.
+- **Wayland `wp_viewporter` & `zwp_relative_pointer_v1`**: Keep `wl_surface.set_buffer_scale(1)` when using `wp_viewport.set_destination`, report `damage_buffer` in physical coordinates, and accumulate `zwp_relative_pointer_v1` deltas in `f64` across `wl_surface::frame()` boundaries so moving the surface never creates coordinate feedback jitter.
+- **Zsh TTY & escape safety**: Never wrap/pipe user commands' stdout/stderr; escape `%` before `print -Pr`, and never use `${~...}` glob expansion on raw command arguments.
