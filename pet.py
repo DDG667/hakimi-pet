@@ -46,15 +46,22 @@ AVATAR_SIZE = 136
 LONG_PRESS_MS = 300
 
 CSS = """
-window, window.background {
+@define-color window_bg_color rgba(0, 0, 0, 0);
+
+window.hakimi-window,
+window.hakimi-window.background,
+window.hakimi-window.csd,
+.hakimi-window,
+.hakimi-window > box,
+.pet-root {
     background-color: transparent;
+    background: none;
     background-image: none;
     box-shadow: none;
     border: none;
 }
 
 .pet-root {
-    background-color: transparent;
     padding: 4px;
 }
 
@@ -203,7 +210,7 @@ class HakimiPetApp(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(),
             provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            Gtk.STYLE_PROVIDER_PRIORITY_USER + 10,
         )
 
         for mood in MOODS:
@@ -214,6 +221,7 @@ class HakimiPetApp(Gtk.Application):
         self._update_screen_bounds()
 
         self.win = Gtk.ApplicationWindow(application=self)
+        self.win.add_css_class("hakimi-window")
         self.win.set_decorated(False)
         self.win.set_resizable(False)
 

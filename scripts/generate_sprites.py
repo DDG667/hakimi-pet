@@ -64,13 +64,64 @@ def clean_stare_bg(im):
                 q.append((ny, nx))
 
     arr[visited, 3] = 0
+    # Also clear tiny enclosed pure-white background holes between outer wavy hair locks
+    xs = np.arange(w)[None, :]
+    outer_hair_zone = (xs < int(w * 0.26)) | (xs > int(w * 0.74))
+    ys = np.arange(h)[:, None]
+    above_cuffs = ys < int(h * 0.80)
+    pure_white_hole = (minc > 244) & ((maxc - minc) < 12) & outer_hair_zone & above_cuffs
+    arr[pure_white_hole, 3] = 0
     return Image.fromarray(arr, mode="RGBA")
 
 
-def load_cropped(path, target_h=440, clean_bg=False):
+def strip_white_sticker_border(im):
+    """Flood-fill from exterior transparent pixels to remove white die-cut sticker outline."""
+    import numpy as np
+    from collections import deque
+
+    arr = np.array(im)
+    h, w = arr.shape[:2]
+    r = arr[:, :, 0].astype(np.int32)
+    g = arr[:, :, 1].astype(np.int32)
+    b = arr[:, :, 2].astype(np.int32)
+    a = arr[:, :, 3]
+
+    minc = np.minimum(np.minimum(r, g), b)
+    maxc = np.maximum(np.maximum(r, g), b)
+    # Exterior transparent OR near-white sticker rim (stops at dark anime lineart!)
+    is_rim = (a < 20) | ((minc > 205) & ((maxc - minc) < 42))
+
+    visited = np.zeros((h, w), dtype=bool)
+    q = deque()
+    for x in range(w):
+        for y in (0, h - 1):
+            if is_rim[y, x] and not visited[y, x]:
+                visited[y, x] = True
+                q.append((y, x))
+    for y in range(h):
+        for x in (0, w - 1):
+            if is_rim[y, x] and not visited[y, x]:
+                visited[y, x] = True
+                q.append((y, x))
+
+    while q:
+        cy, cx = q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and is_rim[ny, nx]:
+                visited[ny, nx] = True
+                q.append((ny, nx))
+
+    # Also remove 1px semi-bright anti-aliased fringe adjacent to removed rim
+    arr[visited, 3] = 0
+    return Image.fromarray(arr, mode="RGBA")
+
+
+def load_cropped(path, target_h=440, clean_bg=False, strip_white=False):
     im = Image.open(path).convert("RGBA")
     if clean_bg:
         im = clean_stare_bg(im)
+    if strip_white:
+        im = strip_white_sticker_border(im)
     bbox = im.getbbox()
     if bbox:
         im = im.crop(bbox)
@@ -159,7 +210,7 @@ def save_out(im, name):
 
 
 def main():
-    base_wink = load_cropped(SRC_WINK, 445)
+    base_wink = load_cropped(SRC_WINK, 445, strip_white=True)
     base_sleepy = load_cropped(SRC_SLEEPY, 445)
     base_stare = load_cropped(SRC_STARE, 445, clean_bg=True)
 
