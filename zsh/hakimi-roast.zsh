@@ -1,5 +1,5 @@
 # ~/code/hakimi-pet/zsh/hakimi-roast.zsh
-# 哈基米终端翻车嘲讽钩子（与桌面宠实时联动）
+# 哈基米智能终端翻车嘲讽钩子（结合命令语义 + 真实系统状态，与桌宠实时联动）
 # 关闭方式: hakimi-roast off   |   彻底移除: 删除 ~/.config/zsh/functions/hakimi-roast.zsh 软链即可
 
 typeset -g _HAKIMI_ROAST_FLAG="${XDG_STATE_HOME:-$HOME/.local/state}/hakimi-roast.off"
@@ -15,13 +15,13 @@ hakimi-roast() {
             ;;
         on|enable)
             rm -f "$_HAKIMI_ROAST_FLAG"
-            print -P "%F{141}🐾 [哈基米]%f 嘲讽模块重新上线，敲错命令等着挨骂吧，喵！"
+            print -P "%F{141}🐾 [哈基米]%f 智能嘲讽模块重新上线，敲错命令等着精准挨骂吧，喵！"
             ;;
         status|"")
             if [[ -f "$_HAKIMI_ROAST_FLAG" ]]; then
                 print -P "%F{141}🐾 [哈基米]%f 终端翻车嘲讽：已暂停（输入 hakimi-roast on 开启）"
             else
-                print -P "%F{141}🐾 [哈基米]%f 终端翻车嘲讽：监工中（输入 hakimi-roast off 暂停）"
+                print -P "%F{141}🐾 [哈基米]%f 终端翻车嘲讽：智能监工中（输入 hakimi-roast off 暂停）"
             fi
             ;;
         *)
@@ -69,7 +69,7 @@ _hakimi_precmd() {
             local -a praise_pool=(
                 "总算跑通了，算你手没抖，喵~"
                 "勉强及格，这次不笑你了，喵。"
-                "哦？居然修好了，挺能耐嘛，喵~"
+                "哦？修得还挺利索，勉强夸你一句，喵~"
             )
             local pmsg="${praise_pool[$(( RANDOM % ${#praise_pool[@]} + 1 ))]}"
             _hakimi_poke_pet "$pmsg" "sparkle" 4
@@ -81,58 +81,119 @@ _hakimi_precmd() {
     (( exit_code == 130 || exit_code == 148 || exit_code == 141 )) && return
     (( _HAKIMI_FAIL_STREAK++ ))
 
-    local first_word="${cmd%% *}"
+    # 拆分命令行词元（zsh 原生词法拆分，0 外部开销）
+    local -a words
+    words=(${(z)cmd})
+    local w1="${words[1]}"
+    local w2="${words[2]}"
+    local last_arg="${words[-1]}"
     local mood="stare"
-    local -a pool
+    local msg=""
 
-    if (( _HAKIMI_FAIL_STREAK >= 3 )); then
-        mood="angry"
-        pool=(
-            "连着翻车 ${_HAKIMI_FAIL_STREAK} 次了啊喂！先把报错读完再敲行不行，喵！"
-            "三连炸了！本猫头上都要冒青筋了，冷静点看日志啊，喵！"
-        )
-    elif (( exit_code == 127 )); then
+    # 1. 命令不存在 (exit 127)
+    if (( exit_code == 127 )); then
         mood="sweat"
-        pool=(
-            "「${first_word}」是啥？你键盘上是长猫爪了吗，拼错了吧，喵？"
-            "exit 127：命令压根不存在，Arch 仓库里都没这玩意儿，喵。"
-            "手滑打错字还这么理直气壮，${first_word} 找不到啦，喵！"
+        local -a p127=(
+            "「${w1}」压根不存在啊，键盘上是长猫爪拼错了吗，喵？"
+            "exit 127：系统里没装「${w1}」，先确认拼写或者装一下包吧，喵。"
         )
+        msg="${p127[$(( RANDOM % ${#p127[@]} + 1 ))]}"
+
+    # 2. 权限拒绝 (exit 126 / 13)
     elif (( exit_code == 126 || exit_code == 13 )); then
         mood="angry"
-        pool=(
-            "权限不够啊大佬，忘加 sudo 还是忘 chmod +x 了，喵？"
-            "被系统拒之门外了呢，要不要本猫帮你敲个 sudo，喵？"
-        )
-    elif [[ "$first_word" == "git" ]]; then
+        msg="权限不够啊大佬（exit ${exit_code}），忘加 sudo 还是忘 chmod +x 了，喵？"
+
+    # 3. pacman 没加 sudo 直接写操作
+    elif [[ "$w1" == "pacman" && "$cmd" != *" -Q"* && "$cmd" != *" -Ss"* && "$cmd" != *" -Si"* && "$cmd" != *" -V"* && "$cmd" != *" --help"* ]]; then
         mood="sweat"
-        pool=(
-            "Git 又炸了？先别慌，千万别随手 force push 啊，喵！"
-            "git 报错了，是不是又在神奇分支上写冲突了，喵？"
-        )
-    elif [[ "$first_word" == (pacman|paru|yay|sudo) ]]; then
+        if [[ "$cmd" == *" yay"* || "$cmd" == *" paru"* ]]; then
+            msg="没加 sudo 就算了，yay/paru 在 AUR 里，pacman 官方源压根没有啊，喵！"
+        else
+            msg="忘加 sudo 啦！直接敲 pacman 改系统，Arch 可不认你不是 root，喵。"
+        fi
+
+    # 4. sudo pacman 报错：按真实锁文件 / AUR 包名区分
+    elif [[ "$w1" == "sudo" && "$w2" == "pacman" ]]; then
+        if [[ -f /var/lib/pacman/db.lck ]]; then
+            mood="sweat"
+            msg="真被 /var/lib/pacman/db.lck 锁住了，检查下后台是不是还有 pacman 在跑，喵。"
+        elif [[ "$cmd" == *" yay"* || "$cmd" == *" paru"* ]]; then
+            mood="sweat"
+            msg="官方源里没有 yay/paru 啦，AUR 助手得走 AUR 或者用已装的 paru，喵！"
+        else
+            mood="stare"
+            msg="pacman 报错了（exit ${exit_code}），瞅瞅是包名拼错、依赖冲突还是源超时了，喵。"
+        fi
+
+    # 5. sudo paru / sudo yay（Arch 经典禁忌）
+    elif [[ "$w1" == "sudo" && ( "$w2" == "paru" || "$w2" == "yay" ) ]]; then
+        mood="angry"
+        msg="别用 sudo 跑 ${w2} 啊！AUR 助手禁止直接 root 构建，去掉 sudo 重来，喵！"
+
+    # 6. systemctl 忘加 sudo / --user
+    elif [[ "$w1" == "systemctl" && "$cmd" != *"--user"* && "$w2" == (start|stop|restart|reload|enable|disable|mask|unmask) ]]; then
         mood="sweat"
-        pool=(
-            "滚挂警告？包管理报错了，先看清楚输出别乱按 Y 啊，喵！"
-            "Arch 滚车翻了？仔细瞅瞅是不是代理或者锁文件卡住了，喵。"
-        )
-    elif [[ "$first_word" == (python|python3|cargo|gcc|g++|make|cmake|rustc) ]]; then
+        msg="改系统服务忘加 sudo 了吧？要是改用户服务记得带 --user，喵。"
+
+    # 7. cd 失败：精准区分文件 vs 目录不存在
+    elif [[ "$w1" == "cd" && -n "$w2" ]]; then
+        mood="sweat"
+        local target="${~w2}"
+        if [[ -f "$target" ]]; then
+            msg="「${w2}」是个文件不是目录，cd 钻不进去啊，喵！"
+        else
+            msg="目录「${w2}」压根不存在，路径拼错或者还没建吧，喵？"
+        fi
+
+    # 8. rm 删目录忘加 -r
+    elif [[ "$w1" == "rm" && "$cmd" != *" -r"* && "$cmd" != *" -R"* && "$cmd" != *" -rf"* && -d "${~last_arg}" ]]; then
+        mood="sweat"
+        msg="删目录忘加 -r 了吧？不过敲 rm -r 前记得看清路径别删库，喵！"
+
+    # 9. Arch 下全局 pip install 撞 PEP 668
+    elif [[ ( "$w1" == "pip" || "$w1" == "pip3" ) && "$w2" == "install" && -z "$VIRTUAL_ENV" && -z "$CONDA_DEFAULT_ENV" && "$cmd" != *"--break-system-packages"* ]]; then
+        mood="sweat"
+        msg="Arch 系统 Python 有 PEP 668 保护，别直接裸 pip install，切个 conda/venv 吧，喵！"
+
+    # 10. git 精准诊断
+    elif [[ "$w1" == "git" ]]; then
+        if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            mood="sweat"
+            msg="这目录压根不是 Git 仓库啊，跑错文件夹了吧，喵？"
+        elif [[ "$w2" == "push" ]]; then
+            mood="sweat"
+            msg="git push 被拒了？先 pull 同步一下，可别随手 force push 啊，喵！"
+        elif [[ "$w2" == "commit" ]]; then
+            mood="stare"
+            msg="git commit 没成，是不是忘了 git add 或者没改动可提交，喵？"
+        else
+            mood="sweat"
+            msg="git ${w2} 报错了（exit ${exit_code}），先看清提示再操作，喵。"
+        fi
+
+    # 11. 编译/脚本运行报错
+    elif [[ "$w1" == (python|python3|cargo|gcc|g++|make|cmake|rustc|node|pnpm|npm) ]]; then
         mood="stare"
-        pool=(
-            "编译/运行直接躺平了（exit ${exit_code}），快去抓 Bug 吧，喵~"
-            "代码炸得挺干脆啊，本猫在屏幕角落看着你修，喵！"
-        )
+        msg="${w1} 直接躺平退出了（exit ${exit_code}），快顺着报错栈抓 Bug 吧，喵~"
+
+    # 12. 兜底吐槽
     else
         mood="stare"
-        pool=(
-            "命令翻车了（exit ${exit_code}），要不要再检查一遍参数，喵？"
-            "哦豁，${first_word} 直接摆烂退出了，本猫先笑一声，喵！"
+        local -a fallback=(
+            "「${w1}」翻车了（exit ${exit_code}），检查下参数和报错输出吧，喵？"
+            "哦豁，${w1} 摆烂退出了（exit ${exit_code}），本猫先在角落盯你一眼，喵！"
             "翻车现场喜加一（exit ${exit_code}），手速太快脑子没跟上吧，喵？"
-            "报错啦！盯——（exit ${exit_code}），赶紧修好给本猫看，喵。"
         )
+        msg="${fallback[$(( RANDOM % ${#fallback[@]} + 1 ))]}"
     fi
 
-    local msg="${pool[$(( RANDOM % ${#pool[@]} + 1 ))]}"
+    # 连续翻车 >= 3 次升级为暴怒表情
+    if (( _HAKIMI_FAIL_STREAK >= 3 )); then
+        mood="angry"
+        msg="连着翻车 ${_HAKIMI_FAIL_STREAK} 次了！${msg}"
+    fi
+
     print -P "%F{213}🐾 [哈基米]%f %F{159}${msg}%f"
     _hakimi_poke_pet "终端翻车：${msg}" "$mood" 7
 }
