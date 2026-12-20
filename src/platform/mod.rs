@@ -62,3 +62,84 @@ pub use windows::{
 pub fn send_ipc_or_ignore(req: &IpcRequest) -> Result<Option<String>, String> {
     send_ipc(req)
 }
+
+#[cfg(target_os = "linux")]
+pub fn read_clipboard_text() -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-paste", &["--no-newline", "--type", "text"]),
+        ("wl-paste", &["--no-newline"]),
+        ("xclip", &["-o", "-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--output"]),
+    ];
+    for (bin, args) in candidates {
+        let Ok(out) = Command::new(bin)
+            .args(*args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !text.is_empty() {
+                return Ok(text);
+            }
+        }
+    }
+    Err("clipboard empty or wl-paste/xclip unavailable".to_string())
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_clipboard_text() -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("clipboard read failed: {e}"))?;
+    if !out.status.success() {
+        return Err("clipboard read failed".to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        Err("clipboard empty".to_string())
+    } else {
+        Ok(text)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_config_file(path: &std::path::Path) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    Command::new("xdg-open")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("xdg-open failed: {e}"))
+}
+
+#[cfg(target_os = "windows")]
+pub fn open_config_file(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("open config failed: {e}"))
+}

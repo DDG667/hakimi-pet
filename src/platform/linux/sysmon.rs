@@ -2,7 +2,7 @@ use crate::platform::HwStatus;
 use libloading::Library;
 use std::ffi::c_void;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const NVML_TEMPERATURE_GPU: u32 = 0;
 
@@ -77,14 +77,14 @@ impl Drop for NvmlApi {
 
 pub struct LinuxSysMon {
     nvml: Option<NvmlApi>,
-    has_nvidia_pci: bool,
+    nvidia_power_paths: Vec<PathBuf>,
 }
 
 impl LinuxSysMon {
     pub fn new() -> Self {
         Self {
             nvml: None,
-            has_nvidia_pci: has_nvidia_pci_device(),
+            nvidia_power_paths: find_nvidia_power_status_paths(),
         }
     }
 
@@ -95,8 +95,11 @@ impl LinuxSysMon {
         let mut gpu_temp = hwmon_gpu;
         let mut dgpu_asleep = false;
 
-        if self.has_nvidia_pci {
-            if is_nvidia_dgpu_suspended() {
+        if !self.nvidia_power_paths.is_empty() {
+            let all_suspended = self.nvidia_power_paths.iter().all(|p| {
+                fs::read_to_string(p).is_ok_and(|s| s.trim() == "suspended")
+            });
+            if all_suspended {
                 // Keep hybrid laptop dGPU in D3cold/runtime-suspended without waking it!
                 dgpu_asleep = true;
             } else {
@@ -142,27 +145,11 @@ pub fn read_ram_pct() -> Option<u8> {
     Some(pct)
 }
 
-fn has_nvidia_pci_device() -> bool {
+fn find_nvidia_power_status_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     let Ok(entries) = fs::read_dir("/sys/bus/pci/devices") else {
-        return false;
+        return paths;
     };
-    for entry in entries.flatten() {
-        let vendor = entry.path().join("vendor");
-        if let Ok(v) = fs::read_to_string(vendor) {
-            if v.trim().eq_ignore_ascii_case("0x10de") {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn is_nvidia_dgpu_suspended() -> bool {
-    let Ok(entries) = fs::read_dir("/sys/bus/pci/devices") else {
-        return false;
-    };
-    let mut found_nvidia = false;
-    let mut all_suspended = true;
     for entry in entries.flatten() {
         let p = entry.path();
         let Ok(v) = fs::read_to_string(p.join("vendor")) else {
@@ -177,16 +164,9 @@ fn is_nvidia_dgpu_suspended() -> bool {
                 continue;
             }
         }
-        found_nvidia = true;
-        let status = fs::read_to_string(p.join("power/runtime_status"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        if status != "suspended" {
-            all_suspended = false;
-        }
+        paths.push(p.join("power/runtime_status"));
     }
-    found_nvidia && all_suspended
+    paths
 }
 
 fn read_hwmon_temps() -> (Option<i32>, Option<i32>) {

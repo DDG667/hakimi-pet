@@ -123,6 +123,33 @@ pub struct UiStrings {
     pub sw_media_toast: &'static str,
     pub sw_late_night: &'static str,
     pub sw_animations: &'static str,
+    pub sw_ai: &'static str,
+    pub ai_settings_title: &'static str,
+    pub btn_test: &'static str,
+    pub ai_row_enable: &'static str,
+    pub ai_row_provider: &'static str,
+    pub btn_paste_key_url: &'static str,
+    pub btn_open_config: &'static str,
+    pub slider_ai_chance: &'static str,
+    pub slider_ai_cooldown: &'static str,
+    pub chip_poke: &'static str,
+    pub chip_media: &'static str,
+    pub chip_alerts: &'static str,
+    pub chip_pomo: &'static str,
+    pub chip_night: &'static str,
+    pub badge_configure: &'static str,
+    pub badge_ready: &'static str,
+    pub badge_local: &'static str,
+    pub badge_env: &'static str,
+    pub badge_missing: &'static str,
+    pub ai_providers_title: &'static str,
+    pub ai_formats_title: &'static str,
+    pub ai_models_title: &'static str,
+    pub btn_paste_short: &'static str,
+    pub fmt_auto_sub: &'static str,
+    pub ai_row_memory: &'static str,
+    pub btn_clear_short: &'static str,
+    pub badge_off: &'static str,
 }
 
 pub fn ui_strings(lang: Language) -> UiStrings {
@@ -152,6 +179,33 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 切歌气泡播报",
             sw_late_night: "🌙 深夜催睡提醒",
             sw_animations: "✨ 弹性微动效",
+            sw_ai: "🤖 AI 灵动陪伴",
+            ai_settings_title: "AI 灵动伴侣",
+            btn_test: "测试",
+            ai_row_enable: "🤖 启用日常陪伴",
+            ai_row_provider: "🌐 服务商",
+            btn_paste_key_url: "📋 粘贴 Key/URL",
+            btn_open_config: "📝 编辑配置",
+            slider_ai_chance: "🎲 戳宠 AI 概率",
+            slider_ai_cooldown: "⏱️ 触发冷却",
+            chip_poke: "戳宠",
+            chip_media: "切歌",
+            chip_alerts: "告警",
+            chip_pomo: "番茄",
+            chip_night: "深夜",
+            badge_configure: "配置",
+            badge_ready: "已配",
+            badge_local: "本地",
+            badge_env: "环境",
+            badge_missing: "缺Key",
+            ai_providers_title: "选择服务商",
+            ai_formats_title: "选择协议格式",
+            ai_models_title: "选择模型",
+            btn_paste_short: "粘贴",
+            fmt_auto_sub: "按服务商/URL自动识别",
+            ai_row_memory: "🧠 上下文记忆",
+            btn_clear_short: "🧹 清空",
+            badge_off: "关闭",
         },
         Language::ZhTw => UiStrings {
             app_title: "🐾 哈基米",
@@ -178,6 +232,33 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 切歌氣泡播報",
             sw_late_night: "🌙 深夜催睡提醒",
             sw_animations: "✨ 彈性微動效",
+            sw_ai: "🤖 AI 靈動陪伴",
+            ai_settings_title: "AI 靈動伴侶",
+            btn_test: "測試",
+            ai_row_enable: "🤖 啟用日常陪伴",
+            ai_row_provider: "🌐 服務商",
+            btn_paste_key_url: "📋 貼上 Key/URL",
+            btn_open_config: "📝 編輯設定",
+            slider_ai_chance: "🎲 戳寵 AI 機率",
+            slider_ai_cooldown: "⏱️ 觸發冷卻",
+            chip_poke: "戳寵",
+            chip_media: "切歌",
+            chip_alerts: "告警",
+            chip_pomo: "番茄",
+            chip_night: "深夜",
+            badge_configure: "設定",
+            badge_ready: "已設",
+            badge_local: "本機",
+            badge_env: "環境",
+            badge_missing: "缺Key",
+            ai_providers_title: "選擇服務商",
+            ai_formats_title: "選擇協議格式",
+            ai_models_title: "選擇模型",
+            btn_paste_short: "貼上",
+            fmt_auto_sub: "依服務商/URL自動判斷",
+            ai_row_memory: "🧠 上下文記憶",
+            btn_clear_short: "🧹 清空",
+            badge_off: "關閉",
         },
         Language::En => UiStrings {
             app_title: "🐾 Hakimi",
@@ -204,6 +285,33 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 Track Toast",
             sw_late_night: "🌙 Late-Night Care",
             sw_animations: "✨ Animations",
+            sw_ai: "🤖 AI Companion",
+            ai_settings_title: "AI Companion",
+            btn_test: "Test",
+            ai_row_enable: "🤖 Enable AI",
+            ai_row_provider: "🌐 Provider",
+            btn_paste_key_url: "📋 Paste Key/URL",
+            btn_open_config: "📝 Edit Config",
+            slider_ai_chance: "🎲 Poke AI Chance",
+            slider_ai_cooldown: "⏱️ Cooldown",
+            chip_poke: "Poke",
+            chip_media: "Media",
+            chip_alerts: "Alerts",
+            chip_pomo: "Focus",
+            chip_night: "Night",
+            badge_configure: "Setup",
+            badge_ready: "Ready",
+            badge_local: "Local",
+            badge_env: "Env",
+            badge_missing: "NoKey",
+            ai_providers_title: "Select Provider",
+            ai_formats_title: "Endpoint Format",
+            ai_models_title: "Select Model",
+            btn_paste_short: "Paste",
+            fmt_auto_sub: "Detect from URL / preset",
+            ai_row_memory: "🧠 Memory",
+            btn_clear_short: "🧹 Clear",
+            badge_off: "Off",
         },
         Language::Ja => UiStrings {
             app_title: "🐾 ハキミ",
@@ -230,7 +338,57 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 曲名トースト",
             sw_late_night: "🌙 深夜おやすみ通知",
             sw_animations: "✨ アニメーション",
+            sw_ai: "🤖 AI コンパニオン",
+            ai_settings_title: "AI コンパニオン",
+            btn_test: "テスト",
+            ai_row_enable: "🤖 AI 陪伴ON",
+            ai_row_provider: "🌐 プロバイダ",
+            btn_paste_key_url: "📋 Key/URL貼付",
+            btn_open_config: "📝 設定を開く",
+            slider_ai_chance: "🎲 AI 反応確率",
+            slider_ai_cooldown: "⏱️ クールダウン",
+            chip_poke: "つつく",
+            chip_media: "音楽",
+            chip_alerts: "警告",
+            chip_pomo: "集中",
+            chip_night: "深夜",
+            badge_configure: "設定",
+            badge_ready: "済",
+            badge_local: "Local",
+            badge_env: "Env",
+            badge_missing: "要Key",
+            ai_providers_title: "プロバイダ選択",
+            ai_formats_title: "プロトコル選択",
+            ai_models_title: "モデル選択",
+            btn_paste_short: "貼付",
+            fmt_auto_sub: "URLから自動判定",
+            ai_row_memory: "🧠 文脈記憶",
+            btn_clear_short: "🧹 消去",
+            badge_off: "オフ",
         },
+    }
+}
+
+pub fn format_memory_turns_badge(lang: Language, turns: usize, used: usize) -> String {
+    if turns == 0 {
+        return ui_strings(lang).badge_off.to_string();
+    }
+    match (lang, used > 0) {
+        (Language::ZhCn | Language::ZhTw, true) => format!("{used}/{turns}轮"),
+        (Language::ZhCn | Language::ZhTw, false) => format!("{turns}轮"),
+        (Language::En, true) => format!("{used}/{turns}T"),
+        (Language::En, false) => format!("{turns}T"),
+        (Language::Ja, true) => format!("{used}/{turns}回"),
+        (Language::Ja, false) => format!("{turns}回"),
+    }
+}
+
+pub fn msg_ai_memory_cleared(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "🧹 已清空 AI 上下文记忆，重新开始对话啦，喵！",
+        Language::ZhTw => "🧹 已清空 AI 上下文記憶，重新開始對話啦，喵！",
+        Language::En => "🧹 Cleared AI conversation memory — fresh start, nya!",
+        Language::Ja => "🧹 AI の文脈記憶をリセットしたにゃ！",
     }
 }
 
@@ -466,6 +624,112 @@ pub fn msg_tray_tip(lang: Language) -> &'static str {
         Language::ZhTw => "哈基米桌寵 (右鍵開啟選單)",
         Language::En => "Hakimi Pet (Right-click for menu)",
         Language::Ja => "ハキミデスクトップペット (右クリックでメニュー)",
+    }
+}
+
+pub fn msg_ai_thinking(lang: Language) -> String {
+    match lang {
+        Language::ZhCn | Language::ZhTw => "思考中…".to_string(),
+        Language::En => "Thinking…".to_string(),
+        Language::Ja => "考え中…".to_string(),
+    }
+}
+
+pub fn msg_ai_toggled(lang: Language, enabled: bool, configured: bool) -> String {
+    match (lang, enabled, configured) {
+        (Language::ZhCn, true, true) => "🤖 AI 灵动陪伴已开启，待会就给你整活，喵！".to_string(),
+        (Language::ZhCn, true, false) => "🤖 已开启 AI 开关，别忘在 config.toml 配 API key 或模型哦，喵~".to_string(),
+        (Language::ZhCn, false, _) => "🤖 AI 灵动陪伴已暂停，省 Token 模式下班中，喵。".to_string(),
+        (Language::ZhTw, true, true) => "🤖 AI 靈動陪伴已開啟，待會就給你整活，喵！".to_string(),
+        (Language::ZhTw, true, false) => "🤖 已開啟 AI 開關，別忘在 config.toml 配 API key 或模型喔，喵~".to_string(),
+        (Language::ZhTw, false, _) => "🤖 AI 靈動陪伴已暫停，省 Token 模式待機中，喵。".to_string(),
+        (Language::En, true, true) => "🤖 AI companion enabled — ready to riff with you, nya!".to_string(),
+        (Language::En, true, false) => "🤖 AI toggle on — add API key & model in config.toml to activate, nya~".to_string(),
+        (Language::En, false, _) => "🤖 AI companion paused, saving tokens, nya.".to_string(),
+        (Language::Ja, true, true) => "🤖 AI コンパニオン有効！気の利いたセリフ考えておくにゃ！".to_string(),
+        (Language::Ja, true, false) => "🤖 AI スイッチON！config.toml にキーとモデルを設定してにゃ〜".to_string(),
+        (Language::Ja, false, _) => "🤖 AI コンパニオンを一時停止したにゃ。".to_string(),
+    }
+}
+
+pub fn msg_ai_key_pasted(lang: Language, masked: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("🔑 已从剪贴板保存 API Key ({masked})，喵！"),
+        Language::ZhTw => format!("🔑 已從剪貼簿儲存 API Key ({masked})，喵！"),
+        Language::En => format!("🔑 Saved API key ({masked}) from clipboard, nya!"),
+        Language::Ja => format!("🔑 クリップボードから API キー ({masked}) を保存したにゃ！"),
+    }
+}
+
+pub fn msg_ai_url_pasted(lang: Language, url: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("🌐 已更新端点为 {url}，喵！"),
+        Language::ZhTw => format!("🌐 已更新端點為 {url}，喵！"),
+        Language::En => format!("🌐 Updated endpoint to {url}, nya!"),
+        Language::Ja => format!("🌐 エンドポイントを {url} に更新したにゃ！"),
+    }
+}
+
+pub fn msg_ai_clipboard_invalid(lang: Language) -> String {
+    match lang {
+        Language::ZhCn => "📋 剪贴板里没看到单行 API Key 或 http(s) URL，喵…".to_string(),
+        Language::ZhTw => "📋 剪貼簿裡沒看到單行 API Key 或 http(s) URL，喵…".to_string(),
+        Language::En => "📋 Copy a single-line API key or http(s) URL first, nya…".to_string(),
+        Language::Ja => "📋 単一行の API キーか http(s) URL をコピーしてにゃ…".to_string(),
+    }
+}
+
+pub fn msg_ai_testing(lang: Language, provider: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("正在测试连接 {provider}…"),
+        Language::ZhTw => format!("正在測試連線 {provider}…"),
+        Language::En => format!("Testing {provider}…"),
+        Language::Ja => format!("{provider} に接続テスト中…"),
+    }
+}
+
+pub fn msg_ai_not_configured_hint(lang: Language) -> String {
+    match lang {
+        Language::ZhCn => "先点「粘贴 Key/URL」或切到 Ollama 本地再测试哦，喵~".to_string(),
+        Language::ZhTw => "先點「貼上 Key/URL」或切到 Ollama 本機再測試喔，喵~".to_string(),
+        Language::En => "Paste a Key/URL or switch to Ollama local first, nya~".to_string(),
+        Language::Ja => "先に「Key/URL貼付」か Ollama ローカルを選んでにゃ〜".to_string(),
+    }
+}
+
+pub fn msg_ai_test_failed(lang: Language) -> String {
+    match lang {
+        Language::ZhCn => "连接测试失败，请检查 Key/端点/网络，喵。".to_string(),
+        Language::ZhTw => "連線測試失敗，請檢查 Key/端點/網路，喵。".to_string(),
+        Language::En => "Connection test failed — check key/URL/network, nya.".to_string(),
+        Language::Ja => "接続テスト失敗にゃ…キーや URL を確認してにゃ。".to_string(),
+    }
+}
+
+pub fn msg_config_opened(lang: Language) -> String {
+    match lang {
+        Language::ZhCn => "📝 已打开 config.toml，改完保存后点重载即可，喵~".to_string(),
+        Language::ZhTw => "📝 已開啟 config.toml，改完儲存後點重載即可，喵~".to_string(),
+        Language::En => "📝 Opened config.toml — save & reload when done, nya~".to_string(),
+        Language::Ja => "📝 config.toml を開いたにゃ。保存後にリロードしてにゃ〜".to_string(),
+    }
+}
+
+pub fn msg_ai_model_pasted(lang: Language, model: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("🧠 已切换模型为 {model}，喵！"),
+        Language::ZhTw => format!("🧠 已切換模型為 {model}，喵！"),
+        Language::En => format!("🧠 Switched model to {model}, nya!"),
+        Language::Ja => format!("🧠 モデルを {model} に切り替えたにゃ！"),
+    }
+}
+
+pub fn msg_ai_model_clipboard_invalid(lang: Language) -> String {
+    match lang {
+        Language::ZhCn => "📋 剪贴板里没看到单行模型名（不要复制 URL），喵…".to_string(),
+        Language::ZhTw => "📋 剪貼簿裡沒看到單行模型名（別複製 URL），喵…".to_string(),
+        Language::En => "📋 Copy a single-line model ID (not a URL) first, nya…".to_string(),
+        Language::Ja => "📋 単一行のモデル名をコピーしてにゃ（URLはNG）…".to_string(),
     }
 }
 

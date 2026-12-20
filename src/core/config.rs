@@ -37,6 +37,738 @@ pub struct AppConfig {
     pub late_night_care: bool,
     pub animations: bool,
     pub custom_quips: Vec<String>,
+    #[serde(default)]
+    pub ai: AiConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiProtocol {
+    OpenAi,
+    OpenAiResponses,
+    Anthropic,
+    Gemini,
+    Ollama,
+}
+
+impl AiProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiProtocol::OpenAi => "openai",
+            AiProtocol::OpenAiResponses => "openai-responses",
+            AiProtocol::Anthropic => "anthropic",
+            AiProtocol::Gemini => "gemini",
+            AiProtocol::Ollama => "ollama",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            AiProtocol::OpenAi => "OpenAI",
+            AiProtocol::OpenAiResponses => "Resp",
+            AiProtocol::Anthropic => "Claude",
+            AiProtocol::Gemini => "Gemini",
+            AiProtocol::Ollama => "Ollama",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeySource {
+    Config,
+    Env(&'static str),
+    LoopbackNoKey,
+    Missing,
+}
+
+pub struct AiProviderPreset {
+    pub id: &'static str,
+    pub label_zh: &'static str,
+    pub label_en: &'static str,
+    pub base_url: &'static str,
+    pub api_format: &'static str,
+    pub models: &'static [&'static str],
+    pub env_vars: &'static [&'static str],
+}
+
+pub const AI_FORMAT_OPTIONS: &[&str] = &[
+    "auto",
+    "openai",
+    "openai-responses",
+    "anthropic",
+    "gemini",
+    "ollama",
+];
+
+pub const AI_MEMORY_TURN_PRESETS: &[usize] = &[0, 4, 8, 12, 16, 20];
+
+pub const AI_PROVIDERS: &[AiProviderPreset] = &[
+    AiProviderPreset {
+        id: "opencode-go",
+        label_zh: "OpenCode Go",
+        label_en: "OpenCode Go",
+        base_url: "https://opencode.ai/inference/go/openai/v1",
+        api_format: "auto",
+        models: &[
+            "deepseek-v4.1-flash",
+            "glm-5.3-flash",
+            "minimax-m3.1-flash",
+            "kimi-k3.1-pro",
+            "glm-5.4",
+            "qwen3.8-flash",
+            "claude-haiku-5-5",
+            "gpt-6-luna",
+        ],
+        env_vars: &["OPENCODE_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "opencode-zen",
+        label_zh: "OpenCode Zen",
+        label_en: "OpenCode Zen",
+        base_url: "https://opencode.ai/inference/openai/v1",
+        api_format: "auto",
+        models: &[
+            "deepseek-v4.1-flash-free",
+            "mimo-v2.6-flash-free",
+            "hy4-flash-free",
+            "deepseek-v4.1-flash",
+            "claude-haiku-5-5",
+            "gpt-6-luna",
+            "gemini-3.8-flash",
+        ],
+        env_vars: &["OPENCODE_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "zhipu-coding",
+        label_zh: "智谱 Coding",
+        label_en: "Zhipu Code",
+        base_url: "https://open.bigmodel.cn/api/coding/paas/v4",
+        api_format: "openai",
+        models: &["glm-5.3-flash", "glm-5.3", "glm-4-flash", "glm-4-plus"],
+        env_vars: &["ZHIPU_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "dashscope-coding",
+        label_zh: "百炼 Coding",
+        label_en: "Qwen Code",
+        base_url: "https://coding.dashscope.aliyuncs.com/v1",
+        api_format: "openai",
+        models: &["qwen3.8-flash", "qwen4-max", "qwen-plus", "qwen-coder-plus"],
+        env_vars: &["DASHSCOPE_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "kimi-coding",
+        label_zh: "Kimi Coding",
+        label_en: "Kimi Code",
+        base_url: "https://api.kimi.com/coding/v1",
+        api_format: "openai",
+        models: &["kimi-for-coding", "kimi-k2.7-code", "kimi-k3.1-pro"],
+        env_vars: &["KIMI_API_KEY", "MOONSHOT_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "minimax",
+        label_zh: "MiniMax",
+        label_en: "MiniMax",
+        base_url: "https://api.minimaxi.com/v1",
+        api_format: "openai",
+        models: &["minimax-m3.1-flash", "MiniMax-M2.5", "MiniMax-Text-01"],
+        env_vars: &["MINIMAX_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "openai",
+        label_zh: "OpenAI",
+        label_en: "OpenAI",
+        base_url: "https://api.openai.com/v1",
+        api_format: "openai",
+        models: &["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "o4-mini"],
+        env_vars: &["OPENAI_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "deepseek",
+        label_zh: "DeepSeek",
+        label_en: "DeepSeek",
+        base_url: "https://api.deepseek.com/v1",
+        api_format: "openai",
+        models: &["deepseek-chat", "deepseek-reasoner"],
+        env_vars: &["DEEPSEEK_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "gemini",
+        label_zh: "Gemini",
+        label_en: "Gemini",
+        base_url: "https://generativelanguage.googleapis.com/v1beta",
+        api_format: "gemini",
+        models: &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+        env_vars: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "anthropic",
+        label_zh: "Claude",
+        label_en: "Claude",
+        base_url: "https://api.anthropic.com/v1",
+        api_format: "anthropic",
+        models: &["claude-haiku-4-5", "claude-sonnet-4-5", "claude-3-5-haiku-latest"],
+        env_vars: &["ANTHROPIC_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "openrouter",
+        label_zh: "OpenRouter",
+        label_en: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        api_format: "openai",
+        models: &[
+            "google/gemini-2.5-flash",
+            "deepseek/deepseek-chat-v3-0324",
+            "anthropic/claude-haiku-4.5",
+            "openai/gpt-4o-mini",
+        ],
+        env_vars: &["OPENROUTER_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "github-models",
+        label_zh: "GitHub Models",
+        label_en: "GitHub Models",
+        base_url: "https://models.github.ai/inference",
+        api_format: "openai",
+        models: &[
+            "openai/gpt-4o-mini",
+            "deepseek/DeepSeek-V3",
+            "meta/Llama-3.3-70B-Instruct",
+        ],
+        env_vars: &["GITHUB_TOKEN"],
+    },
+    AiProviderPreset {
+        id: "siliconflow",
+        label_zh: "硅基流动",
+        label_en: "SiliconFlow",
+        base_url: "https://api.siliconflow.cn/v1",
+        api_format: "openai",
+        models: &[
+            "Qwen/Qwen2.5-7B-Instruct",
+            "deepseek-ai/DeepSeek-V3",
+            "deepseek-ai/DeepSeek-R1",
+        ],
+        env_vars: &["SILICONFLOW_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "zhipu",
+        label_zh: "智谱 GLM",
+        label_en: "Zhipu GLM",
+        base_url: "https://open.bigmodel.cn/api/paas/v4",
+        api_format: "openai",
+        models: &["glm-4-flash", "glm-4-air", "glm-4-plus"],
+        env_vars: &["ZHIPU_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "moonshot",
+        label_zh: "Kimi",
+        label_en: "Kimi",
+        base_url: "https://api.moonshot.cn/v1",
+        api_format: "openai",
+        models: &["moonshot-v1-8k", "kimi-k2-0711-preview"],
+        env_vars: &["MOONSHOT_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "dashscope",
+        label_zh: "通义千问",
+        label_en: "Qwen",
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_format: "openai",
+        models: &["qwen-plus", "qwen-turbo", "qwen-max"],
+        env_vars: &["DASHSCOPE_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "volcengine",
+        label_zh: "火山方舟",
+        label_en: "Volc Ark",
+        base_url: "https://ark.cn-beijing.volces.com/api/v3",
+        api_format: "openai",
+        models: &["doubao-1-5-pro-32k-250115", "deepseek-v3-250324"],
+        env_vars: &["ARK_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "xai",
+        label_zh: "xAI Grok",
+        label_en: "xAI Grok",
+        base_url: "https://api.x.ai/v1",
+        api_format: "openai",
+        models: &["grok-3-mini", "grok-3"],
+        env_vars: &["XAI_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "groq",
+        label_zh: "Groq",
+        label_en: "Groq",
+        base_url: "https://api.groq.com/openai/v1",
+        api_format: "openai",
+        models: &[
+            "llama-3.3-70b-versatile",
+            "qwen-qwq-32b",
+            "llama-3.1-8b-instant",
+        ],
+        env_vars: &["GROQ_API_KEY"],
+    },
+    AiProviderPreset {
+        id: "ollama",
+        label_zh: "Ollama 本地",
+        label_en: "Ollama",
+        base_url: "http://127.0.0.1:11434/v1",
+        api_format: "openai",
+        models: &["qwen2.5:7b", "deepseek-r1:8b", "llama3.2", "gemma3:4b"],
+        env_vars: &[],
+    },
+    AiProviderPreset {
+        id: "lmstudio",
+        label_zh: "LM Studio",
+        label_en: "LM Studio",
+        base_url: "http://127.0.0.1:1234/v1",
+        api_format: "openai",
+        models: &["local-model"],
+        env_vars: &[],
+    },
+    AiProviderPreset {
+        id: "custom",
+        label_zh: "自定义",
+        label_en: "Custom",
+        base_url: "",
+        api_format: "auto",
+        models: &[],
+        env_vars: &[],
+    },
+];
+
+pub fn normalize_provider_id(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "opencode-go" | "opencode_go" | "opencode" => "opencode-go",
+        "opencode-zen" | "opencode_zen" | "zen" => "opencode-zen",
+        "zhipu-coding" | "zhipu_coding" | "glm-coding" | "glm-code" => "zhipu-coding",
+        "dashscope-coding" | "dashscope_coding" | "bailian-coding" | "qwen-coding" => {
+            "dashscope-coding"
+        }
+        "kimi-coding" | "kimi_coding" | "kimi-code" => "kimi-coding",
+        "minimax" | "minimaxi" => "minimax",
+        "openai" => "openai",
+        "deepseek" => "deepseek",
+        "gemini" | "google" => "gemini",
+        "anthropic" | "claude" => "anthropic",
+        "openrouter" => "openrouter",
+        "github-models" | "github_models" | "github" => "github-models",
+        "siliconflow" => "siliconflow",
+        "zhipu" | "glm" => "zhipu",
+        "moonshot" | "kimi" => "moonshot",
+        "dashscope" | "qwen" | "aliyun" | "bailian" => "dashscope",
+        "volcengine" | "volc" | "ark" | "doubao" => "volcengine",
+        "xai" | "grok" => "xai",
+        "groq" => "groq",
+        "ollama" => "ollama",
+        "lmstudio" | "lm-studio" => "lmstudio",
+        _ => "custom",
+    };
+    canonical
+}
+
+pub fn normalize_api_format(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai" | "chat" | "chat-completions" => "openai",
+        "openai-responses" | "responses" => "openai-responses",
+        "anthropic" | "claude" | "messages" => "anthropic",
+        "gemini" | "google" => "gemini",
+        "ollama" => "ollama",
+        _ => "auto",
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AiConfig {
+    pub enabled: bool,
+    pub provider: String,
+    pub api_format: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub persona: String,
+    pub timeout_ms: u64,
+    pub cooldown_sec: u64,
+    pub poke_chance: f32,
+    pub memory_turns: usize,
+    pub memory_ttl_mins: u64,
+    pub react_to_poke: bool,
+    pub react_to_media: bool,
+    pub react_to_alerts: bool,
+    pub react_to_pomodoro: bool,
+    pub react_to_late_night: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "openai".to_string(),
+            api_format: "auto".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: String::new(),
+            model: "gpt-4o-mini".to_string(),
+            persona: String::new(),
+            timeout_ms: 12_000,
+            cooldown_sec: 45,
+            poke_chance: 0.35,
+            memory_turns: 8,
+            memory_ttl_mins: 120,
+            react_to_poke: true,
+            react_to_media: true,
+            react_to_alerts: true,
+            react_to_pomodoro: true,
+            react_to_late_night: true,
+        }
+    }
+}
+
+impl AiConfig {
+    pub fn clamp(&mut self) {
+        self.provider = normalize_provider_id(&self.provider).to_string();
+        self.api_format = normalize_api_format(&self.api_format).to_string();
+        self.base_url = self.base_url.trim().trim_end_matches('/').to_string();
+        self.model = self.model.trim().to_string();
+        self.timeout_ms = self.timeout_ms.clamp(2_000, 60_000);
+        self.cooldown_sec = self.cooldown_sec.clamp(10, 600);
+        self.poke_chance = (self.poke_chance.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        self.memory_turns = self.memory_turns.min(20);
+        self.memory_ttl_mins = self.memory_ttl_mins.min(10_080);
+    }
+
+    pub fn cycle_memory_turns(&mut self, forward: bool) {
+        let cur = self.memory_turns;
+        let next = if let Some(idx) = AI_MEMORY_TURN_PRESETS.iter().position(|&v| v == cur) {
+            let len = AI_MEMORY_TURN_PRESETS.len();
+            let ni = if forward {
+                (idx + 1) % len
+            } else {
+                (idx + len - 1) % len
+            };
+            AI_MEMORY_TURN_PRESETS[ni]
+        } else if forward {
+            AI_MEMORY_TURN_PRESETS
+                .iter()
+                .copied()
+                .find(|&v| v > cur)
+                .unwrap_or(AI_MEMORY_TURN_PRESETS[0])
+        } else {
+            AI_MEMORY_TURN_PRESETS
+                .iter()
+                .rev()
+                .copied()
+                .find(|&v| v < cur)
+                .unwrap_or(AI_MEMORY_TURN_PRESETS[AI_MEMORY_TURN_PRESETS.len() - 1])
+        };
+        self.memory_turns = next;
+        self.clamp();
+    }
+
+    pub fn is_opencode_endpoint(&self) -> bool {
+        let lower = self.base_url.trim().to_ascii_lowercase();
+        lower.contains("opencode.ai")
+            || matches!(
+                normalize_provider_id(&self.provider),
+                "opencode-go" | "opencode-zen"
+            )
+    }
+
+    pub fn is_opencode_go(&self) -> bool {
+        let lower = self.base_url.trim().to_ascii_lowercase();
+        lower.contains("opencode.ai/zen/go")
+            || lower.contains("opencode.ai/inference/go")
+            || normalize_provider_id(&self.provider) == "opencode-go"
+    }
+
+    pub fn opencode_model_protocol(model: &str, is_go: bool) -> AiProtocol {
+        let mut m = model.trim().to_ascii_lowercase();
+        if let Some(rest) = m.strip_prefix("opencode-go/") {
+            m = rest.to_string();
+        } else if let Some(rest) = m.strip_prefix("opencode/") {
+            m = rest.to_string();
+        }
+        if m.starts_with("claude-")
+            || m.starts_with("qwen3.5-")
+            || m.starts_with("qwen3.6-")
+            || m.starts_with("qwen3.7-")
+            || m == "qwen3.8-flash"
+            || m.starts_with("qwen4-")
+        {
+            return AiProtocol::Anthropic;
+        }
+        if is_go && (m == "minimax-m3" || m == "qwen3.8-max") {
+            return AiProtocol::Anthropic;
+        }
+        if m.starts_with("gpt-")
+            || m == "o1"
+            || m.starts_with("o1-")
+            || m == "o3"
+            || m.starts_with("o3-")
+            || m.starts_with("o4-")
+            || m.starts_with("grok-4")
+            || m.starts_with("subq-")
+            || m.starts_with("muse-")
+        {
+            return AiProtocol::OpenAiResponses;
+        }
+        if m.starts_with("gemini-") {
+            return AiProtocol::Gemini;
+        }
+        AiProtocol::OpenAi
+    }
+
+    pub fn preset(&self) -> &'static AiProviderPreset {
+        let id = normalize_provider_id(&self.provider);
+        AI_PROVIDERS
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or(&AI_PROVIDERS[AI_PROVIDERS.len() - 1])
+    }
+
+    pub fn provider_label(&self, lang: Language) -> &'static str {
+        let p = self.preset();
+        match lang {
+            Language::ZhCn | Language::ZhTw => p.label_zh,
+            Language::En | Language::Ja => p.label_en,
+        }
+    }
+
+    pub fn format_badge(&self) -> String {
+        if self.api_format == "auto" {
+            format!("Auto·{}", self.resolved_protocol().short_label())
+        } else {
+            self.resolved_protocol().short_label().to_string()
+        }
+    }
+
+    pub fn apply_provider_preset(&mut self, id: &str) {
+        let norm = normalize_provider_id(id);
+        let preset = AI_PROVIDERS
+            .iter()
+            .find(|p| p.id == norm)
+            .unwrap_or(&AI_PROVIDERS[AI_PROVIDERS.len() - 1]);
+        self.provider = preset.id.to_string();
+        if preset.id == "custom" {
+            self.api_format = "auto".to_string();
+        } else {
+            self.base_url = preset.base_url.to_string();
+            self.api_format = preset.api_format.to_string();
+            if !preset.models.is_empty() && !preset.models.contains(&self.model.as_str()) {
+                self.model = preset.models[0].to_string();
+            }
+        }
+        self.clamp();
+    }
+
+    pub fn cycle_provider(&mut self, forward: bool) {
+        let norm = normalize_provider_id(&self.provider);
+        let cur = AI_PROVIDERS.iter().position(|p| p.id == norm).unwrap_or(0);
+        let len = AI_PROVIDERS.len();
+        let next = if forward {
+            (cur + 1) % len
+        } else {
+            (cur + len - 1) % len
+        };
+        self.apply_provider_preset(AI_PROVIDERS[next].id);
+    }
+
+    pub fn cycle_api_format(&mut self, forward: bool) {
+        let norm = normalize_api_format(&self.api_format);
+        let cur = AI_FORMAT_OPTIONS
+            .iter()
+            .position(|&f| f == norm)
+            .unwrap_or(0);
+        let len = AI_FORMAT_OPTIONS.len();
+        let next = if forward {
+            (cur + 1) % len
+        } else {
+            (cur + len - 1) % len
+        };
+        self.api_format = AI_FORMAT_OPTIONS[next].to_string();
+        self.clamp();
+    }
+
+    pub fn selectable_models(&self) -> Vec<String> {
+        let base: &[&str] = if self.preset().models.is_empty() {
+            &[
+                "deepseek-v4.1-flash",
+                "deepseek-chat",
+                "gpt-4o-mini",
+                "gemini-2.5-flash",
+                "claude-haiku-4-5",
+                "qwen-plus",
+            ]
+        } else {
+            self.preset().models
+        };
+        let mut list: Vec<String> = base.iter().map(|s| (*s).to_string()).collect();
+        let cur = self.model.trim();
+        if !cur.is_empty() && !list.iter().any(|m| m == cur) {
+            list.insert(0, cur.to_string());
+        }
+        list
+    }
+
+    pub fn set_model(&mut self, model: impl Into<String>) {
+        let m = model.into();
+        if self.is_opencode_endpoint()
+            && self.api_format != "auto"
+            && Self::opencode_model_protocol(&m, self.is_opencode_go()) != self.resolved_protocol()
+        {
+            self.api_format = "auto".to_string();
+        }
+        self.model = m;
+        self.clamp();
+    }
+
+    pub fn cycle_model(&mut self, forward: bool) -> bool {
+        let models = self.preset().models;
+        if models.len() <= 1 {
+            return false;
+        }
+        let cur = models
+            .iter()
+            .position(|&m| m == self.model.trim())
+            .unwrap_or(0);
+        let len = models.len();
+        let next = if forward {
+            (cur + 1) % len
+        } else {
+            (cur + len - 1) % len
+        };
+        self.set_model(models[next]);
+        true
+    }
+
+    pub fn resolved_protocol(&self) -> AiProtocol {
+        match normalize_api_format(&self.api_format) {
+            "openai" => return AiProtocol::OpenAi,
+            "openai-responses" => return AiProtocol::OpenAiResponses,
+            "anthropic" => return AiProtocol::Anthropic,
+            "gemini" => return AiProtocol::Gemini,
+            "ollama" => return AiProtocol::Ollama,
+            _ => {}
+        }
+
+        let lower = self.base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+        if self.is_opencode_endpoint() {
+            if lower.ends_with("/responses") {
+                return AiProtocol::OpenAiResponses;
+            }
+            if lower.ends_with("/messages") {
+                return AiProtocol::Anthropic;
+            }
+            if lower.contains(":generatecontent") {
+                return AiProtocol::Gemini;
+            }
+            if lower.contains("chat/completions") {
+                return AiProtocol::OpenAi;
+            }
+            return Self::opencode_model_protocol(&self.model, self.is_opencode_go());
+        }
+        if lower.ends_with("/responses") {
+            return AiProtocol::OpenAiResponses;
+        }
+        if lower.ends_with("/api/chat") {
+            return AiProtocol::Ollama;
+        }
+        if lower.contains("/openai") || lower.contains("chat/completions") {
+            return AiProtocol::OpenAi;
+        }
+        if lower.contains("anthropic.com")
+            || lower.contains("/anthropic")
+            || lower.ends_with("/messages")
+        {
+            return AiProtocol::Anthropic;
+        }
+        if lower.contains("generativelanguage.googleapis.com")
+            || lower.contains(":generatecontent")
+        {
+            return AiProtocol::Gemini;
+        }
+        if lower.contains(":11434") && !lower.contains("/v1") {
+            return AiProtocol::Ollama;
+        }
+        match normalize_provider_id(&self.provider) {
+            "anthropic" => AiProtocol::Anthropic,
+            "gemini" => AiProtocol::Gemini,
+            _ => AiProtocol::OpenAi,
+        }
+    }
+
+    pub fn is_loopback_endpoint(&self) -> bool {
+        let lower = self.base_url.trim().to_ascii_lowercase();
+        lower.starts_with("http://localhost")
+            || lower.starts_with("http://127.0.0.1")
+            || lower.starts_with("http://[::1]")
+            || lower.starts_with("https://localhost")
+            || lower.starts_with("https://127.0.0.1")
+            || lower.starts_with("https://[::1]")
+    }
+
+    pub fn resolved_api_key_with_source(&self) -> (Option<String>, ApiKeySource) {
+        if let Ok(v) = std::env::var("HAKIMI_AI_API_KEY") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return (Some(trimmed.to_string()), ApiKeySource::Env("HAKIMI_AI_API_KEY"));
+            }
+        }
+        let cfg_key = self.api_key.trim();
+        if !cfg_key.is_empty() {
+            return (Some(cfg_key.to_string()), ApiKeySource::Config);
+        }
+        for &env_var in self.preset().env_vars {
+            if let Ok(v) = std::env::var(env_var) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return (Some(trimmed.to_string()), ApiKeySource::Env(env_var));
+                }
+            }
+        }
+        if matches!(
+            self.resolved_protocol(),
+            AiProtocol::OpenAi | AiProtocol::OpenAiResponses
+        ) {
+            if let Ok(v) = std::env::var("OPENAI_API_KEY") {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return (Some(trimmed.to_string()), ApiKeySource::Env("OPENAI_API_KEY"));
+                }
+            }
+        }
+        if self.is_loopback_endpoint() {
+            (None, ApiKeySource::LoopbackNoKey)
+        } else {
+            (None, ApiKeySource::Missing)
+        }
+    }
+
+    pub fn resolved_api_key(&self) -> Option<String> {
+        self.resolved_api_key_with_source().0
+    }
+
+    pub fn masked_key_preview(key: &str) -> String {
+        let trimmed = key.trim();
+        let chars: Vec<char> = trimmed.chars().collect();
+        if chars.len() >= 10 {
+            let head: String = chars[..4].iter().collect();
+            let tail: String = chars[chars.len() - 2..].iter().collect();
+            format!("{head}***{tail}")
+        } else {
+            "***".to_string()
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        !self.base_url.trim().is_empty()
+            && !self.model.trim().is_empty()
+            && (self.resolved_api_key().is_some() || self.is_loopback_endpoint())
+    }
+
+    pub fn is_ambient_ready(&self) -> bool {
+        self.enabled && self.is_configured()
+    }
 }
 
 impl Default for AppConfig {
@@ -55,6 +787,7 @@ impl Default for AppConfig {
             late_night_care: true,
             animations: true,
             custom_quips: Vec::new(),
+            ai: AiConfig::default(),
         }
     }
 }
@@ -69,6 +802,15 @@ impl AppConfig {
         self.gpu_alert_temp = self.gpu_alert_temp.clamp(55, 105);
         self.ram_alert_pct = self.ram_alert_pct.clamp(50, 99);
         self.pomodoro_mins = self.pomodoro_mins.clamp(1, 120);
+        self.ai.clamp();
+    }
+
+    pub fn redacted_clone(&self) -> Self {
+        let mut copy = self.clone();
+        if !copy.ai.api_key.trim().is_empty() {
+            copy.ai.api_key = "***".to_string();
+        }
+        copy
     }
 
     pub fn avatar_size(&self) -> i32 {
@@ -166,6 +908,11 @@ pub fn save_config(cfg: &AppConfig) {
         return;
     };
     if let Ok(mut file) = fs::File::create(&tmp_path) {
+        #[cfg(unix)]
+        if !clamped.ai.api_key.trim().is_empty() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        }
         if file.write_all(toml_str.as_bytes()).is_ok() && file.sync_all().is_ok() {
             let _ = fs::rename(&tmp_path, &path);
         } else {
@@ -187,6 +934,17 @@ pub fn pos_path() -> PathBuf {
 
 pub fn roast_off_path() -> PathBuf {
     state_dir().join("hakimi-roast.off")
+}
+
+pub fn ai_memory_path(scope: &str) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        state_dir().join(format!("ai-{scope}.json"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        state_dir().join(format!("hakimi-ai-{scope}.json"))
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -312,6 +1070,17 @@ mod tests {
             late_night_care: true,
             animations: true,
             custom_quips: vec!["测试自定义台词，喵~".to_string()],
+            ai: AiConfig {
+                enabled: true,
+                base_url: " http://127.0.0.1:11434/v1/ ".to_string(),
+                api_key: String::new(),
+                model: " qwen2.5:7b ".to_string(),
+                persona: "傲娇猫娘".to_string(),
+                timeout_ms: 100,
+                cooldown_sec: 1,
+                poke_chance: 2.5,
+                ..AiConfig::default()
+            },
         };
         cfg.clamp();
         assert_eq!(cfg.language, "ja");
@@ -322,9 +1091,158 @@ mod tests {
         assert_eq!(cfg.gpu_alert_temp, 105);
         assert_eq!(cfg.ram_alert_pct, 50);
         assert_eq!(cfg.pomodoro_mins, 1);
+        assert_eq!(cfg.ai.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(cfg.ai.model, "qwen2.5:7b");
+        assert_eq!(cfg.ai.timeout_ms, 2_000);
+        assert_eq!(cfg.ai.cooldown_sec, 10);
+        assert!((cfg.ai.poke_chance - 1.0).abs() < 0.001);
+        assert!(cfg.ai.is_loopback_endpoint());
+        assert!(cfg.ai.is_configured());
+        assert!(cfg.ai.is_ambient_ready());
+
+        let mut keyed = cfg.clone();
+        keyed.ai.api_key = "sk-secret-123".to_string();
+        let redacted = keyed.redacted_clone();
+        assert_eq!(redacted.ai.api_key, "***");
 
         let serialized = toml::to_string_pretty(&cfg).unwrap();
         let parsed: AppConfig = toml::from_str(&serialized).unwrap();
         assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn ai_loopback_detection_handles_local_hosts() {
+        let mut ai = AiConfig::default();
+        assert!(!ai.is_loopback_endpoint());
+
+        for url in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:1234/v1",
+            "http://[::1]:8080/v1",
+            "https://LOCALHOST:8443/v1",
+        ] {
+            ai.base_url = url.to_string();
+            assert!(ai.is_loopback_endpoint(), "expected loopback for {url}");
+        }
+
+        ai.base_url = "https://api.deepseek.com/v1".to_string();
+        assert!(!ai.is_loopback_endpoint());
+    }
+
+    #[test]
+    fn ai_presets_protocols_and_masking_work() {
+        assert_eq!(AI_PROVIDERS.len(), 22);
+        let mut ai = AiConfig::default();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAi);
+
+        ai.apply_provider_preset("opencode-go");
+        assert_eq!(ai.provider, "opencode-go");
+        assert_eq!(ai.base_url, "https://opencode.ai/inference/go/openai/v1");
+        assert_eq!(ai.api_format, "auto");
+        assert_eq!(ai.model, "deepseek-v4.1-flash");
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAi);
+
+        ai.model = "claude-haiku-5-5".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+        ai.model = "qwen3.8-flash".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+        ai.model = "qwen3.8-max".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+        ai.model = "minimax-m3".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+        ai.model = "gpt-6-luna".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAiResponses);
+        ai.model = "gemini-4-argon".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Gemini);
+        ai.model = "opencode-go/claude-haiku-5-5".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+        ai.model = "opencode-go/deepseek-v4.1-flash".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAi);
+
+        // set_model auto-syncs api_format back to "auto" on OpenCode when protocol differs
+        ai.api_format = "openai".to_string();
+        ai.set_model("claude-haiku-5-5");
+        assert_eq!(ai.api_format, "auto");
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+        ai.api_format = "openai".to_string();
+        ai.set_model("gpt-6-luna");
+        assert_eq!(ai.api_format, "auto");
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAiResponses);
+        ai.api_format = "openai".to_string();
+        ai.model = "qwen3.8-flash".to_string();
+        assert!(ai.cycle_model(true));
+        assert_eq!(ai.model, "claude-haiku-5-5");
+        assert_eq!(ai.api_format, "auto");
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+
+        ai.apply_provider_preset("opencode-zen");
+        assert_eq!(ai.provider, "opencode-zen");
+        assert_eq!(ai.base_url, "https://opencode.ai/inference/openai/v1");
+        assert_eq!(ai.api_format, "auto");
+        ai.model = "minimax-m3".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAi);
+        ai.model = "qwen3.8-max".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAi);
+        ai.model = "gemini-3.8-flash".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Gemini);
+
+        ai.memory_turns = 99;
+        ai.memory_ttl_mins = 99_999;
+        ai.clamp();
+        assert_eq!(ai.memory_turns, 20);
+        assert_eq!(ai.memory_ttl_mins, 10_080);
+        ai.cycle_memory_turns(true);
+        assert_eq!(ai.memory_turns, 0);
+        ai.cycle_memory_turns(false);
+        assert_eq!(ai.memory_turns, 20);
+        ai.memory_turns = 5;
+        ai.cycle_memory_turns(true);
+        assert_eq!(ai.memory_turns, 8);
+        ai.cycle_memory_turns(false);
+        assert_eq!(ai.memory_turns, 4);
+
+        ai.apply_provider_preset("zhipu-coding");
+        assert_eq!(ai.provider, "zhipu-coding");
+        assert_eq!(ai.base_url, "https://open.bigmodel.cn/api/coding/paas/v4");
+
+        ai.apply_provider_preset("gemini");
+        assert_eq!(ai.provider, "gemini");
+        assert_eq!(ai.api_format, "gemini");
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Gemini);
+        assert!(ai.cycle_model(true));
+        assert_eq!(ai.model, "gemini-2.5-pro");
+
+        ai.apply_provider_preset("claude");
+        assert_eq!(ai.provider, "anthropic");
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+
+        // Auto inference tests across all 5 protocols including coding Anthropic proxies
+        ai.provider = "custom".to_string();
+        ai.api_format = "auto".to_string();
+        ai.base_url = "https://example.com/v1/responses".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAiResponses);
+        ai.base_url = "https://generativelanguage.googleapis.com/v1beta/openai".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAi);
+        ai.base_url = "https://generativelanguage.googleapis.com/v1beta".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Gemini);
+        ai.base_url = "https://open.bigmodel.cn/api/anthropic".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+        ai.base_url = "https://api.anthropic.com/v1".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Anthropic);
+        ai.base_url = "http://127.0.0.1:11434".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::Ollama);
+        ai.base_url = "http://127.0.0.1:11434/v1".to_string();
+        assert_eq!(ai.resolved_protocol(), AiProtocol::OpenAi);
+
+        ai.model = "my-custom-model".to_string();
+        assert_eq!(ai.selectable_models()[0], "my-custom-model");
+
+        ai.cycle_api_format(true);
+        assert_eq!(ai.api_format, "openai");
+        ai.cycle_provider(true);
+        assert_eq!(ai.provider, "opencode-go");
+
+        assert_eq!(AiConfig::masked_key_preview("sk-1234567890ab"), "sk-1***ab");
+        assert_eq!(AiConfig::masked_key_preview("short"), "***");
     }
 }

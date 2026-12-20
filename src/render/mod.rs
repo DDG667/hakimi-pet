@@ -58,6 +58,7 @@ impl Renderer {
                 media_playing: pet.media_playing,
                 pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
                 hovered_idx: pet.menu_hover,
+                ai_memory_used: pet.ai_memory_used_turns(),
             };
             let m = self.text.get_menu(&input, monitor_scale);
             (
@@ -180,27 +181,39 @@ impl Renderer {
         // 3. Material 3 Context / Settings Card
         if pet.menu_open {
             if let Some(rect) = frame.layout.menu_rect {
-                let input = MenuRenderInput {
-                    lang: pet.lang(),
-                    page: pet.menu_page,
-                    roast_disabled: pet.roast_disabled,
-                    config: &pet.config,
-                    hw: &pet.hw_status,
-                    media_playing: pet.media_playing,
-                    pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
-                    hovered_idx: pet.menu_hover,
-                };
-                let m = self.text.get_menu(&input, monitor_scale);
                 let px = ((rect.x as f64) * monitor_scale).round() as i32;
                 let py = ((rect.y as f64) * monitor_scale).round() as i32;
-                self.canvas.draw_pixmap(
-                    px,
-                    py,
-                    m.graphic.pixmap.as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                );
+                if let Some(m) = self.text.last_cached_menu() {
+                    self.canvas.draw_pixmap(
+                        px,
+                        py,
+                        m.graphic.pixmap.as_ref(),
+                        &PixmapPaint::default(),
+                        Transform::identity(),
+                        None,
+                    );
+                } else {
+                    let input = MenuRenderInput {
+                        lang: pet.lang(),
+                        page: pet.menu_page,
+                        roast_disabled: pet.roast_disabled,
+                        config: &pet.config,
+                        hw: &pet.hw_status,
+                        media_playing: pet.media_playing,
+                        pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
+                        hovered_idx: pet.menu_hover,
+                        ai_memory_used: pet.ai_memory_used_turns(),
+                    };
+                    let m = self.text.get_menu(&input, monitor_scale);
+                    self.canvas.draw_pixmap(
+                        px,
+                        py,
+                        m.graphic.pixmap.as_ref(),
+                        &PixmapPaint::default(),
+                        Transform::identity(),
+                        None,
+                    );
+                }
             }
         }
 
@@ -276,14 +289,41 @@ mod tests {
             "expected colored border/emoji pixels in bubble, found {warm_color_pixels}"
         );
 
-        // Also verify Settings page renders cleanly across all 4 languages with 10 targets
+        // Verify Settings (12), AiSettings (17), AiProviders (23), AiFormats (7), & AiModels across all 4 languages
+        let expected_providers = 1 + crate::core::config::AI_PROVIDERS.len();
+        let expected_formats = 1 + crate::core::config::AI_FORMAT_OPTIONS.len();
+        let expected_models = 2 + pet.config.ai.selectable_models().len();
         for lang_code in ["zh-CN", "zh-TW", "en", "ja"] {
             pet.config.language = lang_code.to_string();
             pet.menu_page = MenuPage::Settings;
             let settings_frame = renderer.compute_frame_layout(&pet, 1.6);
-            assert_eq!(settings_frame.menu_targets.len(), 10);
+            assert_eq!(settings_frame.menu_targets.len(), 12);
             let s_rgba = renderer.render_frame(&pet, &settings_frame, 1.6, 0);
             assert_eq!(s_rgba.len(), (settings_frame.phys_w * settings_frame.phys_h * 4) as usize);
+
+            pet.menu_page = MenuPage::AiSettings;
+            let ai_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(ai_frame.menu_targets.len(), 17);
+            let a_rgba = renderer.render_frame(&pet, &ai_frame, 1.6, 0);
+            assert_eq!(a_rgba.len(), (ai_frame.phys_w * ai_frame.phys_h * 4) as usize);
+
+            pet.menu_page = MenuPage::AiProviders;
+            let prov_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(prov_frame.menu_targets.len(), expected_providers);
+            let p_rgba = renderer.render_frame(&pet, &prov_frame, 1.6, 0);
+            assert_eq!(p_rgba.len(), (prov_frame.phys_w * prov_frame.phys_h * 4) as usize);
+
+            pet.menu_page = MenuPage::AiFormats;
+            let fmt_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(fmt_frame.menu_targets.len(), expected_formats);
+            let f_rgba = renderer.render_frame(&pet, &fmt_frame, 1.6, 0);
+            assert_eq!(f_rgba.len(), (fmt_frame.phys_w * fmt_frame.phys_h * 4) as usize);
+
+            pet.menu_page = MenuPage::AiModels;
+            let mdl_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(mdl_frame.menu_targets.len(), expected_models);
+            let m_rgba = renderer.render_frame(&pet, &mdl_frame, 1.6, 0);
+            assert_eq!(m_rgba.len(), (mdl_frame.phys_w * mdl_frame.phys_h * 4) as usize);
         }
     }
 }

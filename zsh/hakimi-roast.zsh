@@ -11,6 +11,9 @@ zmodload -F zsh/stat b:zstat 2>/dev/null || true
 typeset -g _HAKIMI_ROAST_FLAG="${XDG_STATE_HOME:-$HOME/.local/state}/hakimi-roast.off"
 typeset -g _HAKIMI_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/hakimi-pet/config.toml"
 typeset -g _HAKIMI_LAST_CMD=""
+typeset -g _HAKIMI_LAST_FAIL_CMD=""
+typeset -g _HAKIMI_LAST_FAIL_CODE=0
+typeset -g _HAKIMI_LAST_FAIL_PWD=""
 typeset -g _HAKIMI_CMD_START=0
 typeset -g _HAKIMI_FAIL_STREAK=0
 typeset -g _HAKIMI_LAST_FAIL_TIME=0
@@ -692,9 +695,17 @@ _hakimi_precmd() {
     (( exit_code == 130 || exit_code == 148 || exit_code == 141 )) && return
     (( exit_code == 1 )) && [[ "$w1" == (grep|egrep|fgrep|rg|diff|cmp) ]] && return
     [[ "$w1" == "test" || "$w1" == "[" || "$w1" == "[[" || "$w1" == "false" ]] && return
+    [[ "$w1" == (hakimi-fix|hfix|hakimi-ask|hask) ]] && return
     if [[ -n "${HAKIMI_ROAST_IGNORE:-}" ]]; then
         local -a ignored=(${=HAKIMI_ROAST_IGNORE})
         (( ${ignored[(Ie)$w1]} )) && return
+    fi
+
+    # 记录最近一次真实失败命令，供 hakimi-fix / hfix 按需调用 LLM 排错（常规失败保持零延迟本地诊断）
+    if [[ "$w1" != "hakimi-pet" ]]; then
+        _HAKIMI_LAST_FAIL_CMD="$cmd"
+        _HAKIMI_LAST_FAIL_CODE=$exit_code
+        _HAKIMI_LAST_FAIL_PWD="$PWD"
     fi
 
     # 超过 120s 未再失败自动清零连错计数
@@ -895,6 +906,42 @@ _hakimi_precmd() {
     print -Pr -- "%F{213}${prefix}%f %F{159}${msg//\%/%%}%f"
     _hakimi_poke_pet "${poke_prefix}${msg}" "$mood" 7
 }
+
+# 按需 AI 排错：针对最近一条失败命令（或管道传入报错日志）请求 LLM
+hakimi-fix() {
+    _hakimi_resolve_lang
+    local lang="$REPLY"
+    if (( ! $+commands[hakimi-pet] )); then
+        print -P "%F{213}🐾 [Hakimi]%f hakimi-pet not found in PATH."
+        return 1
+    fi
+    if [[ -t 0 && -z "$_HAKIMI_LAST_FAIL_CMD" && $# -eq 0 ]]; then
+        case "$lang" in
+            en) print -P "%F{141}🐾 [Hakimi]%f No recent failed command recorded yet, nya~" ;;
+            ja) print -P "%F{141}🐾 [ハキミ]%f まだ直近の失敗コマンドがないにゃ〜" ;;
+            zh-TW) print -P "%F{141}🐾 [哈基米]%f 最近還沒有記錄到翻車指令喔，喵~" ;;
+            *) print -P "%F{141}🐾 [哈基米]%f 最近还没有记录到翻车命令哦，喵~" ;;
+        esac
+        return 0
+    fi
+    command hakimi-pet diagnose \
+        --cmd "${_HAKIMI_LAST_FAIL_CMD}" \
+        --exit-code "${_HAKIMI_LAST_FAIL_CODE:-1}" \
+        --cwd "${_HAKIMI_LAST_FAIL_PWD:-$PWD}" \
+        "$@"
+}
+
+# 按需向哈基米 AI 提问
+hakimi-ask() {
+    if (( ! $+commands[hakimi-pet] )); then
+        print -P "%F{213}🐾 [Hakimi]%f hakimi-pet not found in PATH."
+        return 1
+    fi
+    command hakimi-pet ask "$@"
+}
+
+(( ! $+commands[hfix] && ! $+functions[hfix] && ! $+aliases[hfix] )) && alias hfix='hakimi-fix'
+(( ! $+commands[hask] && ! $+functions[hask] && ! $+aliases[hask] )) && alias hask='hakimi-ask'
 
 autoload -Uz add-zsh-hook
 add-zsh-hook preexec _hakimi_preexec

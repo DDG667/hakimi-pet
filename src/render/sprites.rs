@@ -84,6 +84,7 @@ impl SpriteSource {
 pub struct SpriteStore {
     sources: HashMap<Mood, Vec<SpriteSource>>,
     scaled: HashMap<(Mood, usize), Pixmap>,
+    last_decoded: Option<((Mood, usize), RgbaImage)>,
     scaled_phys_size: u32,
 }
 
@@ -130,6 +131,7 @@ impl SpriteStore {
         Self {
             sources,
             scaled: HashMap::with_capacity(4),
+            last_decoded: None,
             scaled_phys_size: 136,
         }
     }
@@ -158,19 +160,27 @@ impl SpriteStore {
         let key = (resolved_mood, idx);
         if !self.scaled.contains_key(&key) {
             let phys = self.scaled_phys_size.max(32);
-            let img = variants[idx].decode().or_else(|| {
-                let fallback = embedded_pngs(resolved_mood)
-                    .get(idx)
-                    .copied()
-                    .or_else(|| embedded_pngs(Mood::Wink).first().copied())?;
-                image::load_from_memory(fallback).ok().map(|i| i.to_rgba8())
-            })?;
-            let resized = if img.width() == phys && img.height() == phys {
-                img
+            let cached_match = self
+                .last_decoded
+                .as_ref()
+                .is_some_and(|(k, _)| *k == key);
+            if !cached_match {
+                let decoded = variants[idx].decode().or_else(|| {
+                    let fallback = embedded_pngs(resolved_mood)
+                        .get(idx)
+                        .copied()
+                        .or_else(|| embedded_pngs(Mood::Wink).first().copied())?;
+                    image::load_from_memory(fallback).ok().map(|i| i.to_rgba8())
+                })?;
+                self.last_decoded = Some((key, decoded));
+            }
+            let (_, img) = self.last_decoded.as_ref()?;
+            let pix = if img.width() == phys && img.height() == phys {
+                rgba_to_premultiplied_pixmap(img)?
             } else {
-                image::imageops::resize(&img, phys, phys, FilterType::Lanczos3)
+                let resized = image::imageops::resize(img, phys, phys, FilterType::Lanczos3);
+                rgba_to_premultiplied_pixmap(&resized)?
             };
-            let pix = rgba_to_premultiplied_pixmap(&resized)?;
             self.scaled.insert(key, pix);
         }
         self.scaled.get(&key)

@@ -42,7 +42,7 @@ where
     F: Fn(bool, Option<TrackInfo>),
 {
     let emit = {
-        let mut st = hub.lock().unwrap();
+        let mut st = hub.lock().unwrap_or_else(|e| e.into_inner());
         update(&mut st);
         let cur = st.combined();
         if cur != st.last_emitted {

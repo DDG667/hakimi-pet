@@ -2,11 +2,20 @@ mod core;
 mod platform;
 mod render;
 
-use crate::core::config::{AppConfig, config_path, load_config, save_config};
-use crate::core::i18n::Language;
+use crate::core::ai::{
+    AiMemoryStore, DiagnoseInput, append_memory_turn, ask as ai_ask, build_ask_user_prompt,
+    build_diagnose_user_prompt, clear_all_memory, clear_memory, clip_text_chars,
+    diagnose as ai_diagnose, format_chat_reply_memory, generate_opencode_session_id,
+    load_memory_store, test_connection,
+};
+use crate::core::config::{
+    AI_PROVIDERS, AiConfig, ApiKeySource, AppConfig, config_path, load_config, save_config,
+};
+use crate::core::i18n::{Language, msg_ai_thinking};
 use crate::core::ipc::{IpcRequest, StatusResponse};
 use crate::core::mood::Mood;
 use clap::{Parser, Subcommand, ValueEnum};
+use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::str::FromStr;
 
@@ -70,11 +79,60 @@ enum Cmd {
         #[arg(value_enum, default_value_t = AutostartArg::Status)]
         action: AutostartArg,
     },
-    /// Manage config.toml (show | path | reset | reload | scale <0.6..1.8> | lang <zh-CN|zh-TW|en|ja|auto>)
+    /// Manage config.toml (show | path | reset | reload | scale <0.6..1.8> | lang <zh-CN|zh-TW|en|ja|auto> | ai <subcmd>)
     Config {
         #[arg(default_value = "show")]
         action: String,
-        value: Option<String>,
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
+    },
+    /// Ask Hakimi AI a quick question (prints answer in terminal & updates pet bubble)
+    Ask {
+        /// Start a fresh conversation (clears saved chat memory first)
+        #[arg(short = 'n', long)]
+        new: bool,
+        /// Do not read or save conversation memory for this request
+        #[arg(long)]
+        no_memory: bool,
+        /// Skip updating the running desktop pet bubble
+        #[arg(long)]
+        no_pet: bool,
+        /// Print machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+        /// Question or prompt for Hakimi
+        #[arg(trailing_var_arg = true, required = true)]
+        prompt: Vec<String>,
+    },
+    /// Diagnose a failed command with Hakimi AI on demand (reads optional piped stdin)
+    Diagnose {
+        /// Failed command line
+        #[arg(long, default_value = "")]
+        cmd: String,
+        /// Exit code of the failed command
+        #[arg(long, default_value_t = 1)]
+        exit_code: i32,
+        /// Working directory where command ran
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Error snippet text
+        #[arg(long)]
+        err: Option<String>,
+        /// Start a fresh conversation (clears saved chat memory first)
+        #[arg(short = 'n', long)]
+        new: bool,
+        /// Do not read or save conversation memory for this request
+        #[arg(long)]
+        no_memory: bool,
+        /// Skip updating the running desktop pet bubble
+        #[arg(long)]
+        no_pet: bool,
+        /// Print machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+        /// Optional user note or extra context
+        #[arg(trailing_var_arg = true)]
+        note: Vec<String>,
     },
     /// Run desktop pet daemon in foreground
     Run,
@@ -204,22 +262,34 @@ fn cmd_status(lang: Language, json: bool) -> ExitCode {
                     .pomodoro_remaining_secs
                     .map(|s| format!(" | 🍅 {:02}:{:02}", s / 60, s % 60))
                     .unwrap_or_default();
+                let ai_tag = if st.ai_ready {
+                    " | 🤖 AI"
+                } else if st.ai_enabled {
+                    match active_lang {
+                        Language::ZhCn => " | 🤖 AI(未配置)",
+                        Language::ZhTw => " | 🤖 AI(未設定)",
+                        Language::En => " | 🤖 AI(unconfigured)",
+                        Language::Ja => " | 🤖 AI(未設定)",
+                    }
+                } else {
+                    ""
+                };
                 match active_lang {
                     Language::ZhCn => println!(
-                        "运行中 (PID {}) | 状态: {} | 动作: {} | 语言: {} | 缩放: {:.2}x{}{} | 位置: ({}, {}) | 运行: {}s",
-                        st.pid, state, st.mood, active_lang.code(), st.scale, media, pom, st.right, st.bottom, st.uptime_secs
+                        "运行中 (PID {}) | 状态: {} | 动作: {} | 语言: {} | 缩放: {:.2}x{}{}{} | 位置: ({}, {}) | 运行: {}s",
+                        st.pid, state, st.mood, active_lang.code(), st.scale, media, pom, ai_tag, st.right, st.bottom, st.uptime_secs
                     ),
                     Language::ZhTw => println!(
-                        "運行中 (PID {}) | 狀態: {} | 動作: {} | 語言: {} | 縮放: {:.2}x{}{} | 位置: ({}, {}) | 運行: {}s",
-                        st.pid, state, st.mood, active_lang.code(), st.scale, media, pom, st.right, st.bottom, st.uptime_secs
+                        "運行中 (PID {}) | 狀態: {} | 動作: {} | 語言: {} | 縮放: {:.2}x{}{}{} | 位置: ({}, {}) | 運行: {}s",
+                        st.pid, state, st.mood, active_lang.code(), st.scale, media, pom, ai_tag, st.right, st.bottom, st.uptime_secs
                     ),
                     Language::En => println!(
-                        "Running (PID {}) | State: {} | Mood: {} | Lang: {} | Scale: {:.2}x{}{} | Pos: ({}, {}) | Uptime: {}s",
-                        st.pid, state, st.mood, active_lang.code(), st.scale, media, pom, st.right, st.bottom, st.uptime_secs
+                        "Running (PID {}) | State: {} | Mood: {} | Lang: {} | Scale: {:.2}x{}{}{} | Pos: ({}, {}) | Uptime: {}s",
+                        st.pid, state, st.mood, active_lang.code(), st.scale, media, pom, ai_tag, st.right, st.bottom, st.uptime_secs
                     ),
                     Language::Ja => println!(
-                        "起動中 (PID {}) | 状態: {} | ポーズ: {} | 言語: {} | 倍率: {:.2}x{}{} | 位置: ({}, {}) | 稼働: {}s",
-                        st.pid, state, st.mood, active_lang.code(), st.scale, media, pom, st.right, st.bottom, st.uptime_secs
+                        "起動中 (PID {}) | 状態: {} | ポーズ: {} | 言語: {} | 倍率: {:.2}x{}{}{} | 位置: ({}, {}) | 稼働: {}s",
+                        st.pid, state, st.mood, active_lang.code(), st.scale, media, pom, ai_tag, st.right, st.bottom, st.uptime_secs
                     ),
                 }
             } else {
@@ -250,6 +320,272 @@ fn cmd_status(lang: Language, json: bool) -> ExitCode {
             }
         }
     }
+}
+
+fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    if stdin.take(max_bytes as u64).read_to_end(&mut buf).is_err() || buf.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn print_ai_unconfigured_error(lang: Language) {
+    let cfg_file = config_path();
+    match lang {
+        Language::ZhCn => eprintln!(
+            "🐾 AI 尚未配置：请设置环境变量 HAKIMI_AI_API_KEY（或 OPENAI_API_KEY），或在 {} 的 [ai] 段填写 api_key / base_url / model。",
+            cfg_file.display()
+        ),
+        Language::ZhTw => eprintln!(
+            "🐾 AI 尚未設定：請設定環境變數 HAKIMI_AI_API_KEY（或 OPENAI_API_KEY），或在 {} 的 [ai] 區段填寫 api_key / base_url / model。",
+            cfg_file.display()
+        ),
+        Language::En => eprintln!(
+            "🐾 AI is not configured: set HAKIMI_AI_API_KEY (or OPENAI_API_KEY), or configure [ai] in {}.",
+            cfg_file.display()
+        ),
+        Language::Ja => eprintln!(
+            "🐾 AI 未設定：環境変数 HAKIMI_AI_API_KEY（または OPENAI_API_KEY）を設定するか、{} の [ai] を設定してにゃ。",
+            cfg_file.display()
+        ),
+    }
+}
+
+fn cmd_ai_finish(
+    lang: Language,
+    no_pet: bool,
+    json: bool,
+    res: Result<crate::core::ai::AiReply, String>,
+) -> ExitCode {
+    match res {
+        Ok(reply) => {
+            if !no_pet {
+                let _ = platform::send_ipc_or_ignore(&IpcRequest::Say {
+                    text: reply.bubble.clone(),
+                    mood: reply.mood,
+                    duration: 8,
+                });
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "mood": reply.mood.as_str(),
+                        "bubble": reply.bubble,
+                        "detail": reply.detail,
+                    })
+                );
+            } else {
+                let out = reply.detail.as_deref().unwrap_or(&reply.bubble);
+                println!("🐾 [{}] {out}", reply.mood.as_str());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if !no_pet {
+                let short_err = match lang {
+                    Language::ZhCn => "AI 请求翻车了…看看终端报错吧，喵。",
+                    Language::ZhTw => "AI 請求翻車了…看看終端報錯吧，喵。",
+                    Language::En => "AI request failed — check the terminal error, nya.",
+                    Language::Ja => "AI リクエスト失敗にゃ…端末のエラーを確認してにゃ。",
+                };
+                let _ = platform::send_ipc_or_ignore(&IpcRequest::Say {
+                    text: short_err.to_string(),
+                    mood: Mood::Sweat,
+                    duration: 5,
+                });
+            }
+            eprintln!("hakimi-pet AI error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_thinking_tty(lang: Language) -> bool {
+    if !std::io::stderr().is_terminal() {
+        return false;
+    }
+    eprint!("🐾 {}\r", msg_ai_thinking(lang));
+    let _ = std::io::stderr().flush();
+    true
+}
+
+fn clear_thinking_tty(printed: bool) {
+    if printed {
+        eprint!("\r\x1b[2K");
+        let _ = std::io::stderr().flush();
+    }
+}
+
+fn cmd_ask(
+    lang: Language,
+    new: bool,
+    no_memory: bool,
+    no_pet: bool,
+    json: bool,
+    prompt_parts: Vec<String>,
+) -> ExitCode {
+    let prompt = prompt_parts.join(" ").trim().to_string();
+    if prompt.is_empty() {
+        eprintln!("Usage: hakimi-pet ask [--new] [--no-memory] <prompt>");
+        return ExitCode::FAILURE;
+    }
+    let cfg = load_config();
+    if !cfg.ai.is_configured() {
+        print_ai_unconfigured_error(lang);
+        return ExitCode::FAILURE;
+    }
+    let context = read_piped_stdin_capped(6144);
+    let use_memory = !no_memory && cfg.ai.memory_turns > 0;
+    if new && !no_memory {
+        clear_memory("chat");
+    }
+    let store = if use_memory {
+        load_memory_store("chat", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins)
+    } else {
+        AiMemoryStore {
+            session_id: generate_opencode_session_id(),
+            messages: Vec::new(),
+        }
+    };
+    if !no_pet {
+        let dur = (cfg.ai.timeout_ms / 1000 + 2).clamp(5, 60);
+        let _ = platform::send_ipc_or_ignore(&IpcRequest::Say {
+            text: msg_ai_thinking(lang),
+            mood: Mood::Think,
+            duration: dur,
+        });
+    }
+    let user_prompt = build_ask_user_prompt(&prompt, context.as_deref());
+    let tty_spin = print_thinking_tty(lang);
+    let res = ai_ask(
+        &cfg.ai,
+        lang,
+        &prompt,
+        context.as_deref(),
+        &store.messages,
+        Some(store.session_id.as_str()),
+    );
+    clear_thinking_tty(tty_spin);
+    if use_memory {
+        if let Ok(reply) = &res {
+            let asst = format_chat_reply_memory(reply, 2000);
+            append_memory_turn(
+                "chat",
+                &user_prompt,
+                &asst,
+                cfg.ai.memory_turns,
+                cfg.ai.memory_ttl_mins,
+                1600,
+                2200,
+            );
+        }
+    }
+    cmd_ai_finish(lang, no_pet, json, res)
+}
+
+struct DiagnoseArgs {
+    cmd: String,
+    exit_code: i32,
+    cwd: Option<String>,
+    err: Option<String>,
+    new: bool,
+    no_memory: bool,
+    no_pet: bool,
+    json: bool,
+    note_parts: Vec<String>,
+}
+
+fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
+    let cfg = load_config();
+    if !cfg.ai.is_configured() {
+        print_ai_unconfigured_error(lang);
+        return ExitCode::FAILURE;
+    }
+    let stdin_err = read_piped_stdin_capped(6144);
+    let merged_err = match (
+        args.err.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        stdin_err,
+    ) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a.to_string()),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let cwd_str = args.cwd.unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| ".".to_string())
+    });
+    let note_str = args.note_parts.join(" ").trim().to_string();
+    if args.cmd.trim().is_empty() && merged_err.is_none() && note_str.is_empty() {
+        eprintln!("Usage: hakimi-pet diagnose --cmd <command> [--exit-code N] [--err text] [--new] [--no-memory] [note...]");
+        return ExitCode::FAILURE;
+    }
+
+    let use_memory = !args.no_memory && cfg.ai.memory_turns > 0;
+    if args.new && !args.no_memory {
+        clear_memory("chat");
+    }
+    let store = if use_memory {
+        load_memory_store("chat", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins)
+    } else {
+        AiMemoryStore {
+            session_id: generate_opencode_session_id(),
+            messages: Vec::new(),
+        }
+    };
+
+    if !args.no_pet {
+        let dur = (cfg.ai.timeout_ms / 1000 + 2).clamp(5, 60);
+        let _ = platform::send_ipc_or_ignore(&IpcRequest::Say {
+            text: msg_ai_thinking(lang),
+            mood: Mood::Think,
+            duration: dur,
+        });
+    }
+    let diag_input = DiagnoseInput {
+        command: &args.cmd,
+        exit_code: args.exit_code,
+        cwd: &cwd_str,
+        stderr_snippet: merged_err.as_deref(),
+        user_note: if note_str.is_empty() {
+            None
+        } else {
+            Some(&note_str)
+        },
+    };
+    let user_prompt = build_diagnose_user_prompt(&diag_input);
+    let tty_spin = print_thinking_tty(lang);
+    let res = ai_diagnose(
+        &cfg.ai,
+        lang,
+        &diag_input,
+        &store.messages,
+        Some(store.session_id.as_str()),
+    );
+    clear_thinking_tty(tty_spin);
+    if use_memory {
+        if let Ok(reply) = &res {
+            let asst = format_chat_reply_memory(reply, 2000);
+            append_memory_turn(
+                "chat",
+                &user_prompt,
+                &asst,
+                cfg.ai.memory_turns,
+                cfg.ai.memory_ttl_mins,
+                1600,
+                2200,
+            );
+        }
+    }
+    cmd_ai_finish(lang, args.no_pet, args.json, res)
 }
 
 fn main() -> ExitCode {
@@ -400,13 +736,13 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         },
-        Cmd::Config { action, value } => match action.as_str() {
+        Cmd::Config { action, args } => match action.as_str() {
             "path" => {
                 println!("{}", config_path().display());
                 ExitCode::SUCCESS
             }
             "show" => {
-                let cfg = load_config();
+                let cfg = load_config().redacted_clone();
                 println!("{}", toml::to_string_pretty(&cfg).unwrap_or_default());
                 ExitCode::SUCCESS
             }
@@ -422,7 +758,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             "scale" => {
-                let Some(val) = value.and_then(|v| v.parse::<f32>().ok()) else {
+                let Some(val) = args.first().and_then(|v| v.parse::<f32>().ok()) else {
                     eprintln!("Usage: hakimi-pet config scale <0.6..1.8>");
                     return ExitCode::FAILURE;
                 };
@@ -435,12 +771,12 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             "lang" | "language" => {
-                let Some(val) = value else {
+                let Some(val) = args.first() else {
                     eprintln!("Usage: hakimi-pet config lang <zh-CN|zh-TW|en|ja|auto>");
                     return ExitCode::FAILURE;
                 };
                 let mut cfg = load_config();
-                cfg.language = Language::normalize_config_spec(&val);
+                cfg.language = Language::normalize_config_spec(val);
                 cfg.clamp();
                 save_config(&cfg);
                 let _ = platform::send_ipc_or_ignore(&IpcRequest::SetLanguage(cfg.language.clone()));
@@ -448,12 +784,272 @@ fn main() -> ExitCode {
                 println!("Language -> {} ({})", cfg.language, resolved.native_name());
                 ExitCode::SUCCESS
             }
+            "ai" => {
+                let mut cfg = load_config();
+                let sub = args.first().map(String::as_str).unwrap_or("status");
+                let sub_val = args.get(1).map(String::as_str);
+                match sub {
+                    "on" | "enable" | "true" => {
+                        cfg.ai.enabled = true;
+                        cfg.clamp();
+                        save_config(&cfg);
+                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                    }
+                    "off" | "disable" | "false" => {
+                        cfg.ai.enabled = false;
+                        cfg.clamp();
+                        save_config(&cfg);
+                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                    }
+                    "providers" | "list" => {
+                        for p in AI_PROVIDERS {
+                            let url = if p.base_url.is_empty() {
+                                "(custom)"
+                            } else {
+                                p.base_url
+                            };
+                            let mdl = p.models.first().copied().unwrap_or("-");
+                            println!("{:<12} {:<10} {:<48} {}", p.id, p.api_format, url, mdl);
+                        }
+                        return ExitCode::SUCCESS;
+                    }
+                    "provider" => {
+                        let Some(id) = sub_val else {
+                            eprintln!("Usage: hakimi-pet config ai provider <id> (run 'config ai providers')");
+                            return ExitCode::FAILURE;
+                        };
+                        cfg.ai.apply_provider_preset(id);
+                        save_config(&cfg);
+                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                    }
+                    "format" => {
+                        let Some(fmt) = sub_val else {
+                            eprintln!("Usage: hakimi-pet config ai format <auto|openai|openai-responses|anthropic|gemini|ollama>");
+                            return ExitCode::FAILURE;
+                        };
+                        cfg.ai.api_format = fmt.to_string();
+                        cfg.clamp();
+                        save_config(&cfg);
+                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                    }
+                    "model" => {
+                        let Some(m) = sub_val else {
+                            eprintln!("Usage: hakimi-pet config ai model <model_name>");
+                            return ExitCode::FAILURE;
+                        };
+                        cfg.ai.set_model(m);
+                        save_config(&cfg);
+                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                    }
+                    "memory" => {
+                        let m_sub = args.get(1).map(String::as_str);
+                        let m_val = args.get(2).map(String::as_str);
+                        match m_sub {
+                            Some("clear" | "reset") => {
+                                clear_all_memory();
+                                let _ = platform::send_ipc_or_ignore(&IpcRequest::ClearAiMemory);
+                                println!("🧹 Cleared AI conversation memory (ambient + chat).");
+                                return ExitCode::SUCCESS;
+                            }
+                            Some("ttl") => {
+                                let Some(mins) = m_val.and_then(|v| v.parse::<u64>().ok()) else {
+                                    eprintln!("Usage: hakimi-pet config ai memory ttl <minutes (0..10080, 0=never)>");
+                                    return ExitCode::FAILURE;
+                                };
+                                cfg.ai.memory_ttl_mins = mins;
+                                cfg.clamp();
+                                save_config(&cfg);
+                                let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                            }
+                            Some("turns") => {
+                                let Some(turns) = m_val.and_then(|v| v.parse::<usize>().ok()) else {
+                                    eprintln!("Usage: hakimi-pet config ai memory turns <0..20>");
+                                    return ExitCode::FAILURE;
+                                };
+                                cfg.ai.memory_turns = turns;
+                                cfg.clamp();
+                                save_config(&cfg);
+                                let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                            }
+                            None | Some("status" | "show") => {
+                                let chat = load_memory_store(
+                                    "chat",
+                                    cfg.ai.memory_turns,
+                                    cfg.ai.memory_ttl_mins,
+                                );
+                                let ambient = load_memory_store(
+                                    "ambient",
+                                    cfg.ai.memory_turns,
+                                    cfg.ai.memory_ttl_mins,
+                                );
+                                println!(
+                                    "AI memory:\n  max_turns: {}\n  ttl_mins:  {} ({})\n  chat:      {} turns (session {})\n  ambient:   {} turns (session {})",
+                                    cfg.ai.memory_turns,
+                                    cfg.ai.memory_ttl_mins,
+                                    if cfg.ai.memory_ttl_mins == 0 {
+                                        "never expire"
+                                    } else {
+                                        "active"
+                                    },
+                                    chat.messages.len() / 2,
+                                    chat.session_id,
+                                    ambient.messages.len() / 2,
+                                    ambient.session_id,
+                                );
+                                if !chat.messages.is_empty() {
+                                    println!("  recent chat:");
+                                    let start = chat.messages.len().saturating_sub(6);
+                                    for m in &chat.messages[start..] {
+                                        let role = match m.role {
+                                            crate::core::ai::ChatRole::User => "U",
+                                            crate::core::ai::ChatRole::Assistant => "A",
+                                        };
+                                        let preview = clip_text_chars(
+                                            &m.content.replace('\n', " "),
+                                            80,
+                                        );
+                                        println!("    [{role}] {preview}");
+                                    }
+                                }
+                                return ExitCode::SUCCESS;
+                            }
+                            Some(other) => {
+                                if let Ok(turns) = other.parse::<usize>() {
+                                    cfg.ai.memory_turns = turns;
+                                    cfg.clamp();
+                                    save_config(&cfg);
+                                    let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                                } else {
+                                    eprintln!(
+                                        "Unknown memory subcommand '{other}', expected: status | <0..20> | turns <0..20> | ttl <mins> | clear"
+                                    );
+                                    return ExitCode::FAILURE;
+                                }
+                            }
+                        }
+                    }
+                    "url" => {
+                        let Some(u) = sub_val else {
+                            eprintln!("Usage: hakimi-pet config ai url <base_url>");
+                            return ExitCode::FAILURE;
+                        };
+                        cfg.ai.base_url = u.to_string();
+                        cfg.ai.api_format = "auto".to_string();
+                        let preset_url = cfg.ai.preset().base_url.trim_end_matches('/');
+                        if preset_url.is_empty()
+                            || !preset_url.eq_ignore_ascii_case(u.trim().trim_end_matches('/'))
+                        {
+                            cfg.ai.provider = "custom".to_string();
+                        }
+                        cfg.clamp();
+                        save_config(&cfg);
+                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                    }
+                    "key" => {
+                        let Some(k) = sub_val else {
+                            eprintln!("Usage: hakimi-pet config ai key <api_key>");
+                            return ExitCode::FAILURE;
+                        };
+                        cfg.ai.api_key = k.to_string();
+                        cfg.clamp();
+                        save_config(&cfg);
+                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                        println!(
+                            "API key saved ({}) [file mode 0600 on Unix]",
+                            AiConfig::masked_key_preview(k)
+                        );
+                    }
+                    "test" => {
+                        if !cfg.ai.is_configured() {
+                            print_ai_unconfigured_error(lang);
+                            return ExitCode::FAILURE;
+                        }
+                        let tty_spin = print_thinking_tty(lang);
+                        let res = test_connection(&cfg.ai, lang);
+                        clear_thinking_tty(tty_spin);
+                        return cmd_ai_finish(lang, false, false, res);
+                    }
+                    "status" => {}
+                    other => {
+                        eprintln!(
+                            "Unknown config ai subcommand '{other}', expected: status | on | off | providers | provider <id> | format <fmt> | model <name> | url <base_url> | key <key> | memory <subcmd> | test"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+                let (_, key_src) = cfg.ai.resolved_api_key_with_source();
+                let key_desc = match key_src {
+                    ApiKeySource::Config => {
+                        format!("config ({})", AiConfig::masked_key_preview(&cfg.ai.api_key))
+                    }
+                    ApiKeySource::Env(name) => format!("env ({name})"),
+                    ApiKeySource::LoopbackNoKey => "loopback (none needed)".to_string(),
+                    ApiKeySource::Missing => "missing".to_string(),
+                };
+                let chat_used =
+                    load_memory_store("chat", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins)
+                        .messages
+                        .len()
+                        / 2;
+                let amb_used =
+                    load_memory_store("ambient", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins)
+                        .messages
+                        .len()
+                        / 2;
+                println!(
+                    "AI companion: {}\n  provider: {} ({})\n  format:   {} -> {}\n  key:      {}\n  model:    {}\n  base_url: {}\n  memory:   {} turns, ttl {}m (chat: {}, ambient: {})",
+                    if cfg.ai.enabled { "on" } else { "off" },
+                    cfg.ai.provider,
+                    cfg.ai.provider_label(lang),
+                    cfg.ai.api_format,
+                    cfg.ai.resolved_protocol().as_str(),
+                    key_desc,
+                    cfg.ai.model,
+                    cfg.ai.base_url,
+                    cfg.ai.memory_turns,
+                    cfg.ai.memory_ttl_mins,
+                    chat_used,
+                    amb_used
+                );
+                ExitCode::SUCCESS
+            }
             other => {
                 eprintln!(
-                    "Unknown config subcommand '{other}', expected: show | path | reset | reload | scale <0.6..1.8> | lang <zh-CN|zh-TW|en|ja|auto>"
+                    "Unknown config subcommand '{other}', expected: show | path | reset | reload | scale <0.6..1.8> | lang <zh-CN|zh-TW|en|ja|auto> | ai <subcmd>"
                 );
                 ExitCode::FAILURE
             }
         },
+        Cmd::Ask {
+            new,
+            no_memory,
+            no_pet,
+            json,
+            prompt,
+        } => cmd_ask(lang, new, no_memory, no_pet, json, prompt),
+        Cmd::Diagnose {
+            cmd,
+            exit_code,
+            cwd,
+            err,
+            new,
+            no_memory,
+            no_pet,
+            json,
+            note,
+        } => cmd_diagnose(
+            lang,
+            DiagnoseArgs {
+                cmd,
+                exit_code,
+                cwd,
+                err,
+                new,
+                no_memory,
+                no_pet,
+                json,
+                note_parts: note,
+            },
+        ),
     }
 }

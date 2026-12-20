@@ -1,8 +1,11 @@
-use crate::core::config::{
-    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, is_roast_disabled, load_config, load_saved_pos,
-    save_config, save_pos, toggle_roast_disabled,
+use crate::core::ai::{
+    AiResult, clear_all_memory, execute_ambient_request, load_memory_store, save_memory_store,
 };
-use crate::core::i18n::{msg_roast_toggled, msg_welcome};
+use crate::core::config::{
+    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, config_path, is_roast_disabled, load_config,
+    load_saved_pos, save_config, save_pos, toggle_roast_disabled,
+};
+use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_welcome};
 use crate::core::mood::Mood;
 use crate::core::pet::{MenuAction, PetState, Rect, SliderKind, StateOutcome, SurfaceLayout};
 use crate::platform::{HwStatus, TrackInfo};
@@ -38,7 +41,7 @@ use smithay_client_toolkit::{
         WaylandSurface,
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
-            LayerSurfaceConfigure,
+            LayerSurfaceConfigure, SurfaceKind,
         },
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
@@ -75,6 +78,7 @@ enum LoopMsg {
     Ipc(IpcEvent),
     MediaChanged(bool, Option<TrackInfo>),
     HwUpdated(HwStatus),
+    AiCompleted(AiResult),
 }
 
 #[derive(Default, Clone, Copy)]
@@ -88,12 +92,14 @@ struct ToplevelInfo {
 struct App {
     loop_handle: LoopHandle<'static, App>,
     qh: QueueHandle<App>,
+    msg_tx: calloop::channel::Sender<LoopMsg>,
     registry_state: RegistryState,
     seat_state: SeatState,
     output_state: OutputState,
     compositor: CompositorState,
     shm: Shm,
     layer: LayerSurface,
+    current_layer: Layer,
     pool: SlotPool,
 
     _viewporter: Option<WpViewporter>,
@@ -175,16 +181,27 @@ pub fn run_daemon() -> Result<(), String> {
     let cursor_shape_mgr = CursorShapeManager::bind(&globals, &qh).ok();
     let relative_pointer_state = RelativePointerState::bind(&globals, &qh);
 
+    let saved = load_saved_pos();
+    let config = load_config();
+    let initial_layer = if config.auto_hide_fullscreen {
+        Layer::Top
+    } else {
+        Layer::Overlay
+    };
+
     let surface = compositor.create_surface(&qh);
     let layer =
-        layer_shell.create_layer_surface(&qh, surface, Layer::Top, Some("hakimi-pet"), None);
+        layer_shell.create_layer_surface(&qh, surface, initial_layer, Some("hakimi-pet"), None);
     layer.set_anchor(Anchor::BOTTOM | Anchor::RIGHT);
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     layer.set_exclusive_zone(0);
 
-    let saved = load_saved_pos();
-    let config = load_config();
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
+    pet.load_ai_memory_store(load_memory_store(
+        "ambient",
+        pet.config.ai.memory_turns,
+        pet.config.ai.memory_ttl_mins,
+    ));
     pet.hw_status.ram_pct = read_ram_pct();
     let welcome = msg_welcome(pet.lang());
     pet.show_message(welcome, Mood::Paw, 6);
@@ -230,7 +247,7 @@ pub fn run_daemon() -> Result<(), String> {
         let _ = media_tx.send(LoopMsg::MediaChanged(playing, track));
     });
 
-    let hw_tx = msg_tx;
+    let hw_tx = msg_tx.clone();
     std::thread::Builder::new()
         .name("hakimi-hwmon".to_string())
         .spawn(move || {
@@ -288,12 +305,14 @@ pub fn run_daemon() -> Result<(), String> {
     let mut app = App {
         loop_handle,
         qh,
+        msg_tx,
         registry_state,
         seat_state,
         output_state,
         compositor,
         shm,
         layer,
+        current_layer: initial_layer,
         pool,
         _viewporter: viewporter,
         viewport,
@@ -378,6 +397,10 @@ impl App {
                 let out = self.pet.on_hw_updated(hw);
                 self.apply_outcome(out);
             }
+            LoopMsg::AiCompleted(res) => {
+                let out = self.pet.on_ai_result(res);
+                self.apply_outcome(out);
+            }
         }
     }
 
@@ -392,6 +415,12 @@ impl App {
         if out.save_config {
             save_config(&self.pet.config);
         }
+        if out.save_ai_memory {
+            save_memory_store("ambient", &self.pet.ai_memory_store());
+        }
+        if out.clear_ai_memory {
+            clear_all_memory();
+        }
         if out.toggle_roast {
             self.pet.roast_disabled = toggle_roast_disabled();
             let msg = msg_roast_toggled(self.pet.lang(), self.pet.roast_disabled);
@@ -403,6 +432,29 @@ impl App {
             let msg_out = self.pet.show_message(msg, mood, 4);
             self.apply_outcome(msg_out);
         }
+        if out.paste_ai_clipboard {
+            let clip = crate::platform::read_clipboard_text();
+            let res_out = self.pet.apply_clipboard_ai_text(clip);
+            self.apply_outcome(res_out);
+        }
+        if out.paste_ai_model_clipboard {
+            let clip = crate::platform::read_clipboard_text();
+            let res_out = self.pet.apply_clipboard_ai_model(clip);
+            self.apply_outcome(res_out);
+        }
+        if out.open_config_file {
+            save_config(&self.pet.config);
+            let path = config_path();
+            let msg_out = match crate::platform::open_config_file(&path) {
+                Ok(()) => self
+                    .pet
+                    .show_message(msg_config_opened(self.pet.lang()), Mood::Peace, 5),
+                Err(e) => self
+                    .pet
+                    .show_message(format!("open config failed: {e}"), Mood::Sweat, 5),
+            };
+            self.apply_outcome(msg_out);
+        }
         if out.cancel_bubble_timer {
             if let Some(tok) = self.bubble_timer_token.take() {
                 self.loop_handle.remove(tok);
@@ -410,6 +462,15 @@ impl App {
         }
         if let Some(dur) = out.bubble_timeout {
             self.schedule_bubble_timer(dur);
+        }
+        if let Some(req) = out.ai_request {
+            let ai_tx = self.msg_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-ai".to_string())
+                .spawn(move || {
+                    let res = execute_ambient_request(req);
+                    let _ = ai_tx.send(LoopMsg::AiCompleted(res));
+                });
         }
         if out.needs_redraw {
             self.dirty = true;
@@ -619,6 +680,20 @@ impl App {
                     .set_input_region(Some(region.wl_region()));
             }
             self.last_input_rects = target_input_rects;
+        }
+
+        let desired_layer = if self.pet.config.auto_hide_fullscreen {
+            Layer::Top
+        } else {
+            Layer::Overlay
+        };
+        if self.current_layer != desired_layer {
+            let supports_set_layer =
+                matches!(self.layer.kind(), SurfaceKind::Wlr(wlr) if wlr.version() >= 2);
+            if supports_set_layer {
+                self.layer.set_layer(desired_layer);
+                self.current_layer = desired_layer;
+            }
         }
 
         let wl_surf = self.layer.wl_surface();
@@ -1047,22 +1122,61 @@ impl PointerHandler for App {
                 PointerEventKind::Axis { vertical, .. } => {
                     let delta = axis_scroll_steps(vertical);
                     if delta.abs() > 0.01 {
-                        if let Some((_, MenuHitTarget::Slider { kind, .. }, _)) =
-                            self.hit_menu_target(self.pointer_pos.0, self.pointer_pos.1)
+                        enum WheelHit {
+                            Slider(SliderKind),
+                            Action(MenuAction),
+                        }
+                        let hit = match self.hit_menu_target(self.pointer_pos.0, self.pointer_pos.1)
                         {
-                            let step = if delta < 0.0 { 0.04 } else { -0.04 };
-                            let cur_ratio = match kind {
-                                SliderKind::Scale => (self.pet.config.scale - 0.6) / (1.8 - 0.6),
-                                SliderKind::NormalOpacity => {
-                                    (self.pet.config.normal_opacity - 0.40) / (1.0 - 0.40)
-                                }
-                                SliderKind::StealthOpacity => {
-                                    (self.pet.config.stealth_opacity - 0.15) / (0.70 - 0.15)
-                                }
-                            };
-                            let mut out = self.pet.apply_slider_value(*kind, cur_ratio + step);
-                            out.save_config = true;
-                            self.apply_outcome(out);
+                            Some((_, MenuHitTarget::Slider { kind, .. }, _)) => {
+                                Some(WheelHit::Slider(*kind))
+                            }
+                            Some((_, MenuHitTarget::Click { action, .. }, _)) => match action {
+                                MenuAction::OpenAiProviders => Some(WheelHit::Action(
+                                    if delta < 0.0 {
+                                        MenuAction::CycleAiProviderPrev
+                                    } else {
+                                        MenuAction::CycleAiProvider
+                                    },
+                                )),
+                                MenuAction::OpenAiFormats => Some(WheelHit::Action(
+                                    if delta < 0.0 {
+                                        MenuAction::CycleAiFormatPrev
+                                    } else {
+                                        MenuAction::CycleAiFormat
+                                    },
+                                )),
+                                MenuAction::OpenAiModels => Some(WheelHit::Action(
+                                    if delta < 0.0 {
+                                        MenuAction::CycleAiModelPrev
+                                    } else {
+                                        MenuAction::CycleAiModel
+                                    },
+                                )),
+                                MenuAction::CycleAiMemoryTurns => Some(WheelHit::Action(
+                                    if delta < 0.0 {
+                                        MenuAction::CycleAiMemoryTurnsPrev
+                                    } else {
+                                        MenuAction::CycleAiMemoryTurns
+                                    },
+                                )),
+                                _ => None,
+                            },
+                            None => None,
+                        };
+                        match hit {
+                            Some(WheelHit::Slider(kind)) => {
+                                let step = if delta < 0.0 { 0.04 } else { -0.04 };
+                                let cur_ratio = self.pet.slider_ratio(kind);
+                                let mut out = self.pet.apply_slider_value(kind, cur_ratio + step);
+                                out.save_config = true;
+                                self.apply_outcome(out);
+                            }
+                            Some(WheelHit::Action(act)) => {
+                                let out = self.pet.execute_menu_action(act);
+                                self.apply_outcome(out);
+                            }
+                            None => {}
                         }
                     }
                 }

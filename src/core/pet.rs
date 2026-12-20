@@ -1,12 +1,21 @@
+use crate::core::ai::{
+    AiMemoryStore, AiRequest, AiResult, AiTrigger, ChatMessage, ChatRole, clip_text_chars,
+    count_valid_turns, format_ambient_reply_memory, generate_opencode_session_id,
+    normalize_history, unix_now_secs,
+};
 use crate::core::config::{
-    AppConfig, BUBBLE_FADE_IN_MS, BUBBLE_FADE_OUT_MS, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_RIGHT,
-    FLOAT_AMP_NORMAL, FLOAT_AMP_STEALTH, FLOAT_PERIOD_MUSIC, FLOAT_PERIOD_NORMAL,
-    FLOAT_PERIOD_STEALTH, HW_ALERT_COOLDOWN_SEC, LATE_NIGHT_COOLDOWN_SEC, MANUAL_POSE_GRACE_SEC,
-    TILT_PAD_X, local_hour_minute,
+    AI_FORMAT_OPTIONS, AI_PROVIDERS, AiConfig, AppConfig, BUBBLE_FADE_IN_MS, BUBBLE_FADE_OUT_MS,
+    DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_RIGHT, FLOAT_AMP_NORMAL, FLOAT_AMP_STEALTH,
+    FLOAT_PERIOD_MUSIC, FLOAT_PERIOD_NORMAL, FLOAT_PERIOD_STEALTH, HW_ALERT_COOLDOWN_SEC,
+    LATE_NIGHT_COOLDOWN_SEC, MANUAL_POSE_GRACE_SEC, TILT_PAD_X, local_hour_minute,
 };
 use crate::core::i18n::{
-    self, Language, msg_drag_drop, msg_gpu_hot, msg_late_night, msg_now_playing, msg_pomo_cancel,
-    msg_pomo_done, msg_pomo_start, msg_pomo_stop, msg_ram_high, msg_reset_pos, msg_wake,
+    self, Language, format_hw_summary, msg_ai_clipboard_invalid, msg_ai_key_pasted,
+    msg_ai_memory_cleared, msg_ai_model_clipboard_invalid, msg_ai_model_pasted,
+    msg_ai_not_configured_hint, msg_ai_test_failed, msg_ai_testing, msg_ai_thinking,
+    msg_ai_toggled, msg_ai_url_pasted, msg_drag_drop, msg_gpu_hot, msg_late_night,
+    msg_now_playing, msg_pomo_cancel, msg_pomo_done, msg_pomo_start, msg_pomo_stop,
+    msg_ram_high, msg_reset_pos, msg_wake,
 };
 use crate::core::ipc::{IpcRequest, StatusResponse};
 use crate::core::mood::{AWAKE_IDLE_MOODS, ALL_MOODS, BubbleStyle, Mood};
@@ -39,6 +48,10 @@ impl Rect {
 pub enum MenuPage {
     QuickActions,
     Settings,
+    AiSettings,
+    AiProviders,
+    AiFormats,
+    AiModels,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,6 +59,8 @@ pub enum SliderKind {
     Scale,
     NormalOpacity,
     StealthOpacity,
+    AiPokeChance,
+    AiCooldown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +69,14 @@ pub enum MenuAction {
     RandomPose,
     TogglePomodoro,
     OpenSettings,
+    OpenAiSettings,
+    OpenAiProviders,
+    SelectAiProvider(usize),
+    OpenAiFormats,
+    SelectAiFormat(usize),
+    OpenAiModels,
+    SelectAiModel(usize),
+    PasteAiModelFromClipboard,
     ToggleRoast,
     ResetPos,
     Quit,
@@ -64,6 +87,24 @@ pub enum MenuAction {
     ToggleMediaToast,
     ToggleLateNightCare,
     ToggleAnimations,
+    ToggleAi,
+    CycleAiProvider,
+    CycleAiProviderPrev,
+    CycleAiFormat,
+    CycleAiFormatPrev,
+    CycleAiModel,
+    CycleAiModelPrev,
+    CycleAiMemoryTurns,
+    CycleAiMemoryTurnsPrev,
+    ClearAiMemory,
+    PasteAiFromClipboard,
+    OpenConfigFile,
+    TestAiConnection,
+    ToggleAiReactPoke,
+    ToggleAiReactMedia,
+    ToggleAiReactAlerts,
+    ToggleAiReactPomodoro,
+    ToggleAiReactLateNight,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +141,12 @@ pub struct StateOutcome {
     pub cancel_bubble_timer: bool,
     pub quit: bool,
     pub toggle_roast: bool,
+    pub ai_request: Option<AiRequest>,
+    pub save_ai_memory: bool,
+    pub clear_ai_memory: bool,
+    pub paste_ai_clipboard: bool,
+    pub paste_ai_model_clipboard: bool,
+    pub open_config_file: bool,
 }
 
 pub struct PetState {
@@ -141,6 +188,12 @@ pub struct PetState {
     pub last_float_tick: Instant,
     pub bounce_started: Option<Instant>,
     pub drag_tilt_rad: f32,
+
+    pub ai_seq: u64,
+    pub ai_in_flight_id: Option<u64>,
+    pub last_ai_call: Option<Instant>,
+    pub ai_history: Vec<ChatMessage>,
+    pub ai_session_id: String,
 }
 
 impl PetState {
@@ -182,6 +235,11 @@ impl PetState {
             last_float_tick: now,
             bounce_started: None,
             drag_tilt_rad: 0.0,
+            ai_seq: 0,
+            ai_in_flight_id: None,
+            last_ai_call: None,
+            ai_history: Vec::new(),
+            ai_session_id: generate_opencode_session_id(),
         };
         state.clamp_margins();
         state
@@ -255,9 +313,22 @@ impl PetState {
         mood: Mood,
         duration_secs: u64,
     ) -> StateOutcome {
+        self.show_message_inner(text, mood, duration_secs, true)
+    }
+
+    fn show_message_inner(
+        &mut self,
+        text: impl Into<String>,
+        mood: Mood,
+        duration_secs: u64,
+        cancel_ai: bool,
+    ) -> StateOutcome {
         let mut out = StateOutcome::default();
         if self.stealth {
             return out;
+        }
+        if cancel_ai {
+            self.cancel_pending_ai();
         }
         let now = Instant::now();
         let dur = Duration::from_secs(duration_secs.max(2));
@@ -274,6 +345,228 @@ impl PetState {
         });
         out.needs_redraw = true;
         out.bubble_timeout = Some(dur);
+        out
+    }
+
+    fn cancel_pending_ai(&mut self) {
+        self.ai_in_flight_id = None;
+        self.ai_seq = self.ai_seq.wrapping_add(1);
+    }
+
+    pub fn load_ai_memory_store(&mut self, store: AiMemoryStore) {
+        self.ai_history = normalize_history(
+            &store.messages,
+            self.config.ai.memory_turns,
+            self.config.ai.memory_ttl_mins,
+            unix_now_secs(),
+        );
+        self.ai_session_id = if store.session_id.trim().is_empty() {
+            generate_opencode_session_id()
+        } else {
+            store.session_id
+        };
+    }
+
+    pub fn ai_memory_store(&self) -> AiMemoryStore {
+        AiMemoryStore {
+            session_id: self.ai_session_id.clone(),
+            messages: normalize_history(
+                &self.ai_history,
+                self.config.ai.memory_turns,
+                self.config.ai.memory_ttl_mins,
+                unix_now_secs(),
+            ),
+        }
+    }
+
+    pub fn ai_memory_used_turns(&self) -> usize {
+        count_valid_turns(
+            &self.ai_history,
+            self.config.ai.memory_turns,
+            self.config.ai.memory_ttl_mins,
+            unix_now_secs(),
+        )
+    }
+
+    fn try_build_ambient_ai(
+        &mut self,
+        trigger: AiTrigger,
+        fallback_text: String,
+        fallback_mood: Mood,
+        duration_secs: u64,
+        showed_thinking: bool,
+    ) -> Option<AiRequest> {
+        if self.stealth
+            || self.dragging
+            || self.is_hidden()
+            || !self.config.ai.is_ambient_ready()
+            || self.ai_in_flight_id.is_some()
+        {
+            return None;
+        }
+        let now = Instant::now();
+        let cooldown = Duration::from_secs(self.config.ai.cooldown_sec);
+        if !self
+            .last_ai_call
+            .is_none_or(|t| now.duration_since(t) >= cooldown)
+        {
+            return None;
+        }
+        self.last_ai_call = Some(now);
+        self.ai_seq = self.ai_seq.wrapping_add(1);
+        let id = self.ai_seq;
+        self.ai_in_flight_id = Some(id);
+        let history = normalize_history(
+            &self.ai_history,
+            self.config.ai.memory_turns,
+            self.config.ai.memory_ttl_mins,
+            unix_now_secs(),
+        );
+        self.ai_history = history.clone();
+        if self.ai_session_id.trim().is_empty() {
+            self.ai_session_id = generate_opencode_session_id();
+        }
+        Some(AiRequest {
+            id,
+            lang: self.lang(),
+            trigger,
+            fallback_text,
+            fallback_mood,
+            duration_secs,
+            showed_thinking,
+            config: self.config.ai.clone(),
+            history,
+            session_id: self.ai_session_id.clone(),
+        })
+    }
+
+    pub fn on_ai_result(&mut self, res: AiResult) -> StateOutcome {
+        if self.ai_in_flight_id != Some(res.id) {
+            return StateOutcome::default();
+        }
+        self.ai_in_flight_id = None;
+        if self.stealth || self.dragging || self.is_hidden() {
+            return StateOutcome::default();
+        }
+        match res.reply {
+            Ok(reply) => {
+                let mut save_mem = false;
+                if !res.is_test && self.config.ai.memory_turns > 0 {
+                    let ts = unix_now_secs();
+                    self.ai_history.push(ChatMessage {
+                        role: ChatRole::User,
+                        content: clip_text_chars(&res.user_prompt, 320),
+                        ts,
+                    });
+                    self.ai_history.push(ChatMessage {
+                        role: ChatRole::Assistant,
+                        content: format_ambient_reply_memory(&reply),
+                        ts,
+                    });
+                    self.ai_history = normalize_history(
+                        &self.ai_history,
+                        self.config.ai.memory_turns,
+                        self.config.ai.memory_ttl_mins,
+                        ts,
+                    );
+                    save_mem = true;
+                }
+                let mut out =
+                    self.show_message_inner(reply.bubble, reply.mood, res.duration_secs, false);
+                out.save_ai_memory = save_mem;
+                out
+            }
+            Err(err_msg) => {
+                let dur = if res.showed_thinking {
+                    res.duration_secs.max(5)
+                } else {
+                    res.duration_secs
+                };
+                let text = if res.is_test {
+                    let clean: String = err_msg.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let short = if clean.chars().count() > 54 {
+                        let mut s: String = clean.chars().take(53).collect();
+                        s.push('…');
+                        s
+                    } else {
+                        clean
+                    };
+                    if short.is_empty() {
+                        res.fallback_text
+                    } else {
+                        format!("❌ {short}")
+                    }
+                } else {
+                    res.fallback_text
+                };
+                self.show_message_inner(text, res.fallback_mood, dur, false)
+            }
+        }
+    }
+
+    pub fn apply_clipboard_ai_text(&mut self, text: Result<String, String>) -> StateOutcome {
+        let lang = self.lang();
+        let Ok(raw) = text else {
+            return self.show_message(msg_ai_clipboard_invalid(lang), Mood::Sweat, 5);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 512
+            || trimmed.contains('\n')
+            || trimmed.contains('\r')
+            || trimmed.chars().any(char::is_whitespace)
+        {
+            return self.show_message(msg_ai_clipboard_invalid(lang), Mood::Sweat, 5);
+        }
+
+        let lower = trimmed.to_ascii_lowercase();
+        let msg = if lower.starts_with("http://") || lower.starts_with("https://") {
+            let clean_url = trimmed.trim_end_matches('/');
+            let preset_url = self.config.ai.preset().base_url.trim_end_matches('/');
+            self.config.ai.base_url = clean_url.to_string();
+            self.config.ai.api_format = "auto".to_string();
+            if preset_url.is_empty() || !preset_url.eq_ignore_ascii_case(clean_url) {
+                self.config.ai.provider = "custom".to_string();
+            }
+            self.config.clamp();
+            msg_ai_url_pasted(lang, &self.config.ai.base_url)
+        } else {
+            self.config.ai.api_key = trimmed.to_string();
+            self.config.clamp();
+            msg_ai_key_pasted(lang, &AiConfig::masked_key_preview(trimmed))
+        };
+
+        let mut out = self.show_message(msg, Mood::Sparkle, 5);
+        out.save_config = true;
+        out
+    }
+
+    pub fn apply_clipboard_ai_model(&mut self, text: Result<String, String>) -> StateOutcome {
+        let lang = self.lang();
+        let Ok(raw) = text else {
+            return self.show_message(msg_ai_model_clipboard_invalid(lang), Mood::Sweat, 4);
+        };
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty()
+            || trimmed.len() > 128
+            || trimmed.contains('\n')
+            || trimmed.contains('\r')
+            || trimmed.chars().any(char::is_whitespace)
+            || lower.starts_with("http://")
+            || lower.starts_with("https://")
+        {
+            return self.show_message(msg_ai_model_clipboard_invalid(lang), Mood::Sweat, 4);
+        }
+        self.config.ai.set_model(trimmed);
+        self.menu_page = MenuPage::AiSettings;
+        self.menu_hover = None;
+        let mut out = self.show_message(
+            msg_ai_model_pasted(lang, &self.config.ai.model),
+            Mood::Sparkle,
+            4,
+        );
+        out.save_config = true;
         out
     }
 
@@ -313,6 +606,7 @@ impl PetState {
             return out;
         }
         self.dragging = true;
+        self.cancel_pending_ai();
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
@@ -394,6 +688,35 @@ impl PetState {
             self.daily_pokes,
             self.track.as_ref(),
         );
+        if self.config.ai.react_to_poke
+            && self.config.ai.is_ambient_ready()
+            && fastrand::f32() < self.config.ai.poke_chance
+        {
+            let hw_summary = format_hw_summary(self.lang(), &self.hw_status);
+            let track = self.track.as_ref().map(|t| t.format_short());
+            if let Some(req) = self.try_build_ambient_ai(
+                AiTrigger::Poke {
+                    streak: self.poke_streak,
+                    daily_pokes: self.daily_pokes,
+                    hw_summary,
+                    track,
+                },
+                msg.clone(),
+                mood,
+                6,
+                true,
+            ) {
+                let think_dur = (req.config.timeout_ms / 1000 + 2).clamp(4, 60);
+                let mut out = self.show_message_inner(
+                    msg_ai_thinking(self.lang()),
+                    Mood::Think,
+                    think_dur,
+                    false,
+                );
+                out.ai_request = Some(req);
+                return out;
+            }
+        }
         self.show_message(msg, mood, 6)
     }
 
@@ -429,6 +752,7 @@ impl PetState {
 
     pub fn enter_stealth(&mut self) -> StateOutcome {
         self.stealth = true;
+        self.cancel_pending_ai();
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
@@ -459,6 +783,7 @@ impl PetState {
         }
         let now = Instant::now();
         self.last_interaction = now;
+        self.cancel_pending_ai();
         self.manual_pose_until = Some(now + Duration::from_secs(MANUAL_POSE_GRACE_SEC));
         let choices: Vec<Mood> = ALL_MOODS
             .iter()
@@ -500,6 +825,17 @@ impl PetState {
         self.show_message(msg_pomo_start(lang, mins), Mood::Sparkle, 4)
     }
 
+    pub fn slider_ratio(&self, kind: SliderKind) -> f32 {
+        match kind {
+            SliderKind::Scale => (self.config.scale - 0.6) / (1.8 - 0.6),
+            SliderKind::NormalOpacity => (self.config.normal_opacity - 0.40) / (1.0 - 0.40),
+            SliderKind::StealthOpacity => (self.config.stealth_opacity - 0.15) / (0.70 - 0.15),
+            SliderKind::AiPokeChance => self.config.ai.poke_chance,
+            SliderKind::AiCooldown => ((self.config.ai.cooldown_sec as f32) - 10.0) / 290.0,
+        }
+        .clamp(0.0, 1.0)
+    }
+
     pub fn apply_slider_value(&mut self, kind: SliderKind, ratio: f32) -> StateOutcome {
         let r = ratio.clamp(0.0, 1.0);
         match kind {
@@ -511,6 +847,13 @@ impl PetState {
             }
             SliderKind::StealthOpacity => {
                 self.config.stealth_opacity = 0.15 + r * (0.70 - 0.15);
+            }
+            SliderKind::AiPokeChance => {
+                self.config.ai.poke_chance = (r * 20.0).round() / 20.0;
+            }
+            SliderKind::AiCooldown => {
+                self.config.ai.cooldown_sec =
+                    (((10.0 + r * 290.0) / 5.0).round() as u64 * 5).clamp(10, 300);
             }
         }
         self.config.clamp();
@@ -542,8 +885,94 @@ impl PetState {
             MenuAction::OpenSettings => {
                 self.menu_page = MenuPage::Settings;
                 self.menu_hover = None;
+                self.active_slider = None;
                 return StateOutcome {
                     needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::OpenAiSettings => {
+                self.menu_page = MenuPage::AiSettings;
+                self.menu_hover = None;
+                self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::OpenAiProviders => {
+                self.menu_page = MenuPage::AiProviders;
+                self.menu_hover = None;
+                self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::SelectAiProvider(idx) => {
+                if let Some(preset) = AI_PROVIDERS.get(idx) {
+                    self.config.ai.apply_provider_preset(preset.id);
+                    self.menu_page = MenuPage::AiSettings;
+                    self.menu_hover = None;
+                    self.active_slider = None;
+                    return StateOutcome {
+                        needs_redraw: true,
+                        save_config: true,
+                        ..Default::default()
+                    };
+                }
+                return StateOutcome::default();
+            }
+            MenuAction::OpenAiFormats => {
+                self.menu_page = MenuPage::AiFormats;
+                self.menu_hover = None;
+                self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::SelectAiFormat(idx) => {
+                if let Some(&fmt) = AI_FORMAT_OPTIONS.get(idx) {
+                    self.config.ai.api_format = fmt.to_string();
+                    self.config.clamp();
+                    self.menu_page = MenuPage::AiSettings;
+                    self.menu_hover = None;
+                    self.active_slider = None;
+                    return StateOutcome {
+                        needs_redraw: true,
+                        save_config: true,
+                        ..Default::default()
+                    };
+                }
+                return StateOutcome::default();
+            }
+            MenuAction::OpenAiModels => {
+                self.menu_page = MenuPage::AiModels;
+                self.menu_hover = None;
+                self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::SelectAiModel(idx) => {
+                if let Some(m) = self.config.ai.selectable_models().get(idx).cloned() {
+                    self.config.ai.set_model(m);
+                    self.menu_page = MenuPage::AiSettings;
+                    self.menu_hover = None;
+                    self.active_slider = None;
+                    return StateOutcome {
+                        needs_redraw: true,
+                        save_config: true,
+                        ..Default::default()
+                    };
+                }
+                return StateOutcome::default();
+            }
+            MenuAction::PasteAiModelFromClipboard => {
+                return StateOutcome {
+                    paste_ai_model_clipboard: true,
                     ..Default::default()
                 };
             }
@@ -558,6 +987,7 @@ impl PetState {
             }
             MenuAction::ResetConfig => {
                 self.config = AppConfig::default();
+                self.cancel_pending_ai();
                 self.clamp_margins();
                 return StateOutcome {
                     needs_redraw: true,
@@ -609,6 +1039,196 @@ impl PetState {
                     ..Default::default()
                 };
             }
+            MenuAction::ToggleAi => {
+                self.config.ai.enabled = !self.config.ai.enabled;
+                if !self.config.ai.enabled {
+                    self.cancel_pending_ai();
+                }
+                let msg = msg_ai_toggled(
+                    self.lang(),
+                    self.config.ai.enabled,
+                    self.config.ai.is_configured(),
+                );
+                let mood = if !self.config.ai.enabled {
+                    Mood::Sleepy
+                } else if self.config.ai.is_configured() {
+                    Mood::Sparkle
+                } else {
+                    Mood::Think
+                };
+                let mut out = self.show_message(msg, mood, 5);
+                out.save_config = true;
+                return out;
+            }
+            MenuAction::CycleAiProvider => {
+                self.config.ai.cycle_provider(true);
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::CycleAiProviderPrev => {
+                self.config.ai.cycle_provider(false);
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::CycleAiFormat => {
+                self.config.ai.cycle_api_format(true);
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::CycleAiFormatPrev => {
+                self.config.ai.cycle_api_format(false);
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::CycleAiModel => {
+                let changed = self.config.ai.cycle_model(true);
+                return StateOutcome {
+                    needs_redraw: changed,
+                    save_config: changed,
+                    ..Default::default()
+                };
+            }
+            MenuAction::CycleAiModelPrev => {
+                let changed = self.config.ai.cycle_model(false);
+                return StateOutcome {
+                    needs_redraw: changed,
+                    save_config: changed,
+                    ..Default::default()
+                };
+            }
+            MenuAction::CycleAiMemoryTurns => {
+                self.config.ai.cycle_memory_turns(true);
+                if self.config.ai.memory_turns == 0 {
+                    self.ai_history.clear();
+                } else {
+                    self.ai_history = normalize_history(
+                        &self.ai_history,
+                        self.config.ai.memory_turns,
+                        self.config.ai.memory_ttl_mins,
+                        unix_now_secs(),
+                    );
+                }
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::CycleAiMemoryTurnsPrev => {
+                self.config.ai.cycle_memory_turns(false);
+                if self.config.ai.memory_turns == 0 {
+                    self.ai_history.clear();
+                } else {
+                    self.ai_history = normalize_history(
+                        &self.ai_history,
+                        self.config.ai.memory_turns,
+                        self.config.ai.memory_ttl_mins,
+                        unix_now_secs(),
+                    );
+                }
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ClearAiMemory => {
+                self.ai_history.clear();
+                self.ai_session_id = generate_opencode_session_id();
+                let mut out = self.show_message(msg_ai_memory_cleared(self.lang()), Mood::Sparkle, 4);
+                out.clear_ai_memory = true;
+                return out;
+            }
+            MenuAction::PasteAiFromClipboard => {
+                return StateOutcome {
+                    paste_ai_clipboard: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::OpenConfigFile => {
+                return StateOutcome {
+                    open_config_file: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::TestAiConnection => {
+                let lang = self.lang();
+                if !self.config.ai.is_configured() {
+                    return self.show_message(msg_ai_not_configured_hint(lang), Mood::Think, 5);
+                }
+                self.cancel_pending_ai();
+                let id = self.ai_seq;
+                self.ai_in_flight_id = Some(id);
+                let think_dur = (self.config.ai.timeout_ms / 1000 + 2).clamp(5, 60);
+                let label = self.config.ai.provider_label(lang);
+                let mut out =
+                    self.show_message_inner(msg_ai_testing(lang, label), Mood::Think, think_dur, false);
+                out.ai_request = Some(AiRequest {
+                    id,
+                    lang,
+                    trigger: AiTrigger::ConnectionTest,
+                    fallback_text: msg_ai_test_failed(lang),
+                    fallback_mood: Mood::Sweat,
+                    duration_secs: 6,
+                    showed_thinking: true,
+                    config: self.config.ai.clone(),
+                    history: Vec::new(),
+                    session_id: generate_opencode_session_id(),
+                });
+                return out;
+            }
+            MenuAction::ToggleAiReactPoke => {
+                self.config.ai.react_to_poke = !self.config.ai.react_to_poke;
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ToggleAiReactMedia => {
+                self.config.ai.react_to_media = !self.config.ai.react_to_media;
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ToggleAiReactAlerts => {
+                self.config.ai.react_to_alerts = !self.config.ai.react_to_alerts;
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ToggleAiReactPomodoro => {
+                self.config.ai.react_to_pomodoro = !self.config.ai.react_to_pomodoro;
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ToggleAiReactLateNight => {
+                self.config.ai.react_to_late_night = !self.config.ai.react_to_late_night;
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
             MenuAction::ToggleRoast => {
                 return StateOutcome {
                     needs_redraw: true,
@@ -652,9 +1272,37 @@ impl PetState {
             return StateOutcome::default();
         }
 
-        if playing && track_changed && self.config.media_toast && !self.menu_open {
+        if playing
+            && track_changed
+            && self.config.media_toast
+            && !self.menu_open
+            && !self.is_hidden()
+        {
             if let Some(tr) = self.track.clone() {
-                return self.show_message(msg_now_playing(self.lang(), &tr), Mood::Music, 4);
+                let fallback = msg_now_playing(self.lang(), &tr);
+                if self.config.ai.react_to_media {
+                    if let Some(req) = self.try_build_ambient_ai(
+                        AiTrigger::MediaChanged {
+                            track: tr.format_short(),
+                        },
+                        fallback.clone(),
+                        Mood::Music,
+                        5,
+                        false,
+                    ) {
+                        let mut mood_changed = false;
+                        if state_changed && self.bubble.is_none() {
+                            self.set_mood(Mood::Music);
+                            mood_changed = true;
+                        }
+                        return StateOutcome {
+                            needs_redraw: mood_changed,
+                            ai_request: Some(req),
+                            ..Default::default()
+                        };
+                    }
+                }
+                return self.show_message(fallback, Mood::Music, 4);
             }
         }
 
@@ -701,7 +1349,22 @@ impl PetState {
                 .is_none_or(|t| now.duration_since(t) >= cooldown);
             if gpu >= self.config.gpu_alert_temp && ready {
                 self.last_gpu_alert = Some(now);
-                return self.show_message(msg_gpu_hot(self.lang(), gpu), Mood::Angry, 7);
+                let fallback = msg_gpu_hot(self.lang(), gpu);
+                if self.config.ai.react_to_alerts {
+                    if let Some(req) = self.try_build_ambient_ai(
+                        AiTrigger::GpuHot { temp_c: gpu },
+                        fallback.clone(),
+                        Mood::Angry,
+                        7,
+                        false,
+                    ) {
+                        return StateOutcome {
+                            ai_request: Some(req),
+                            ..Default::default()
+                        };
+                    }
+                }
+                return self.show_message(fallback, Mood::Angry, 7);
             }
         }
 
@@ -711,7 +1374,22 @@ impl PetState {
                 .is_none_or(|t| now.duration_since(t) >= cooldown);
             if ram >= self.config.ram_alert_pct && ready {
                 self.last_ram_alert = Some(now);
-                return self.show_message(msg_ram_high(self.lang(), ram), Mood::Sweat, 7);
+                let fallback = msg_ram_high(self.lang(), ram);
+                if self.config.ai.react_to_alerts {
+                    if let Some(req) = self.try_build_ambient_ai(
+                        AiTrigger::RamHigh { ram_pct: ram },
+                        fallback.clone(),
+                        Mood::Sweat,
+                        7,
+                        false,
+                    ) {
+                        return StateOutcome {
+                            ai_request: Some(req),
+                            ..Default::default()
+                        };
+                    }
+                }
+                return self.show_message(fallback, Mood::Sweat, 7);
             }
         }
 
@@ -722,11 +1400,27 @@ impl PetState {
         let now = Instant::now();
         if let Some(end) = self.pomodoro_end {
             if now >= end {
+                let mins = self.config.pomodoro_mins;
                 self.pomodoro_end = None;
                 if !self.stealth {
                     let done_moods = [Mood::Sparkle, Mood::Coffee, Mood::Love];
                     let mood = done_moods[fastrand::usize(..done_moods.len())];
-                    return self.show_message(msg_pomo_done(self.lang()), mood, 8);
+                    let fallback = msg_pomo_done(self.lang()).to_string();
+                    if self.config.ai.react_to_pomodoro {
+                        if let Some(req) = self.try_build_ambient_ai(
+                            AiTrigger::PomodoroDone { mins },
+                            fallback.clone(),
+                            mood,
+                            8,
+                            false,
+                        ) {
+                            return StateOutcome {
+                                ai_request: Some(req),
+                                ..Default::default()
+                            };
+                        }
+                    }
+                    return self.show_message(fallback, mood, 8);
                 }
             }
         }
@@ -750,11 +1444,22 @@ impl PetState {
                     } else {
                         Mood::Yawn
                     };
-                    return self.show_message(
-                        msg_late_night(self.lang(), hour, min),
-                        night_mood,
-                        7,
-                    );
+                    let fallback = msg_late_night(self.lang(), hour, min);
+                    if self.config.ai.react_to_late_night {
+                        if let Some(req) = self.try_build_ambient_ai(
+                            AiTrigger::LateNight { hour, min },
+                            fallback.clone(),
+                            night_mood,
+                            7,
+                            false,
+                        ) {
+                            return StateOutcome {
+                                ai_request: Some(req),
+                                ..Default::default()
+                            };
+                        }
+                    }
+                    return self.show_message(fallback, night_mood, 7);
                 }
             }
         }
@@ -990,10 +1695,32 @@ impl PetState {
             IpcRequest::ResetPos => (self.reset_position(), None),
             IpcRequest::ReloadConfig => {
                 self.config = crate::core::config::load_config();
+                if self.config.ai.memory_turns == 0 {
+                    self.ai_history.clear();
+                } else {
+                    self.ai_history = normalize_history(
+                        &self.ai_history,
+                        self.config.ai.memory_turns,
+                        self.config.ai.memory_ttl_mins,
+                        unix_now_secs(),
+                    );
+                }
                 self.clamp_margins();
                 (
                     StateOutcome {
                         needs_redraw: true,
+                        ..Default::default()
+                    },
+                    None,
+                )
+            }
+            IpcRequest::ClearAiMemory => {
+                self.ai_history.clear();
+                self.ai_session_id = generate_opencode_session_id();
+                (
+                    StateOutcome {
+                        clear_ai_memory: true,
+                        needs_redraw: self.menu_open,
                         ..Default::default()
                     },
                     None,
@@ -1050,6 +1777,7 @@ impl PetState {
                 }
                 let now = Instant::now();
                 self.last_interaction = now;
+                self.cancel_pending_ai();
                 self.manual_pose_until = Some(now + Duration::from_secs(MANUAL_POSE_GRACE_SEC));
                 self.set_mood(m);
                 (
@@ -1106,6 +1834,8 @@ impl PetState {
                     daily_pokes: self.daily_pokes,
                     fullscreen_hidden: self.is_hidden(),
                     language: self.lang().code().to_string(),
+                    ai_enabled: self.config.ai.enabled,
+                    ai_ready: self.config.ai.is_ambient_ready(),
                 };
                 let json = serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_string());
                 (StateOutcome::default(), Some(json))
@@ -1351,5 +2081,200 @@ mod tests {
         pet.enter_stealth();
         assert_eq!(pet.current_mood, Mood::Sleepy);
         assert_eq!(pet.mood_variant_seed, 0);
+    }
+
+    #[test]
+    fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
+        use crate::core::ai::AiReply;
+
+        let mut cfg = AppConfig::default();
+        cfg.ai.enabled = true;
+        cfg.ai.base_url = "http://127.0.0.1:11434/v1".to_string();
+        cfg.ai.model = "qwen2.5:7b".to_string();
+        cfg.ai.poke_chance = 1.0;
+        cfg.ai.cooldown_sec = 45;
+
+        let mut pet = PetState::new(16, 12, false, cfg);
+        let click_out = pet.short_click();
+        let req = click_out.ai_request.expect("expected AI request on poke");
+        assert_eq!(pet.current_mood, Mood::Think);
+        assert!(req.showed_thinking);
+
+        // Stale result ID is ignored cleanly.
+        let stale = pet.on_ai_result(AiResult {
+            id: req.id + 99,
+            reply: Ok(AiReply {
+                mood: Mood::Love,
+                bubble: "stale".to_string(),
+                detail: None,
+            }),
+            fallback_text: "fb".to_string(),
+            fallback_mood: Mood::Wink,
+            duration_secs: 6,
+            showed_thinking: true,
+            is_test: false,
+            user_prompt: "stale prompt".to_string(),
+        });
+        assert!(!stale.needs_redraw);
+        assert_eq!(pet.ai_in_flight_id, Some(req.id));
+
+        // Valid error falls back to local quip without leaving "Thinking..." stuck.
+        let fb_out = pet.on_ai_result(AiResult {
+            id: req.id,
+            reply: Err("timeout".to_string()),
+            fallback_text: req.fallback_text.clone(),
+            fallback_mood: req.fallback_mood,
+            duration_secs: req.duration_secs,
+            showed_thinking: true,
+            is_test: false,
+            user_prompt: "failed prompt".to_string(),
+        });
+        assert!(fb_out.needs_redraw);
+        assert!(pet.ai_in_flight_id.is_none());
+        assert_eq!(pet.current_mood, req.fallback_mood);
+        assert_eq!(
+            pet.bubble.as_ref().map(|b| b.text.as_str()),
+            Some(req.fallback_text.as_str())
+        );
+        assert_eq!(pet.ai_memory_used_turns(), 0);
+
+        // Cooldown prevents spamming another GPU alert AI call right away; shows instant local alert.
+        pet.hw_status.gpu_temp = Some(95);
+        let hw_out = pet.on_hw_updated(pet.hw_status);
+        assert!(hw_out.ai_request.is_none());
+        assert!(hw_out.needs_redraw);
+        assert_eq!(pet.current_mood, Mood::Angry);
+
+        // Multi-turn memory records successful replies and sends history on next turn.
+        pet.last_ai_call = None;
+        let req2 = pet.short_click().ai_request.expect("expected second AI request");
+        assert!(req2.history.is_empty());
+        let ok_out = pet.on_ai_result(AiResult {
+            id: req2.id,
+            reply: Ok(AiReply {
+                mood: Mood::Sparkle,
+                bubble: "记住啦喵~".to_string(),
+                detail: None,
+            }),
+            fallback_text: req2.fallback_text.clone(),
+            fallback_mood: req2.fallback_mood,
+            duration_secs: 6,
+            showed_thinking: true,
+            is_test: false,
+            user_prompt: "first poke".to_string(),
+        });
+        assert!(ok_out.save_ai_memory);
+        assert_eq!(pet.ai_memory_used_turns(), 1);
+        let first_sid = pet.ai_session_id.clone();
+
+        pet.last_ai_call = None;
+        let req3 = pet.short_click().ai_request.expect("expected third AI request");
+        assert_eq!(req3.history.len(), 2);
+        assert_eq!(req3.session_id, first_sid);
+
+        let clear_out = pet.execute_menu_action(MenuAction::ClearAiMemory);
+        assert!(clear_out.clear_ai_memory);
+        assert_eq!(pet.ai_memory_used_turns(), 0);
+        assert!(pet.ai_in_flight_id.is_none());
+
+        // Reset cooldown to test stealth suppression.
+        pet.last_ai_call = None;
+        pet.enter_stealth();
+        assert!(pet.short_click().ai_request.is_none());
+    }
+
+    #[test]
+    fn ai_settings_page_clipboard_and_connection_test_work() {
+        let mut pet = PetState::new(16, 12, false, AppConfig::default());
+        pet.menu_open = true;
+        pet.execute_menu_action(MenuAction::OpenAiSettings);
+        assert_eq!(pet.menu_page, MenuPage::AiSettings);
+
+        // Clipboard API key
+        let k_out = pet.apply_clipboard_ai_text(Ok("sk-testkey123456".to_string()));
+        assert!(k_out.save_config);
+        assert_eq!(pet.config.ai.api_key, "sk-testkey123456");
+
+        // Clipboard URL switches to custom & auto
+        let u_out = pet.apply_clipboard_ai_text(Ok("https://my-proxy.example/v1/".to_string()));
+        assert!(u_out.save_config);
+        assert_eq!(pet.config.ai.provider, "custom");
+        assert_eq!(pet.config.ai.api_format, "auto");
+        assert_eq!(pet.config.ai.base_url, "https://my-proxy.example/v1");
+
+        // Invalid multiline clipboard rejected
+        let bad_out = pet.apply_clipboard_ai_text(Ok("line1\nline2".to_string()));
+        assert!(!bad_out.save_config);
+        assert_eq!(pet.config.ai.base_url, "https://my-proxy.example/v1");
+
+        // Provider picker page selection (index 0 = opencode-go, 7 = deepseek)
+        pet.execute_menu_action(MenuAction::OpenAiProviders);
+        assert_eq!(pet.menu_page, MenuPage::AiProviders);
+        let pick_out = pet.execute_menu_action(MenuAction::SelectAiProvider(0));
+        assert!(pick_out.save_config);
+        assert_eq!(pet.menu_page, MenuPage::AiSettings);
+        assert_eq!(pet.config.ai.provider, "opencode-go");
+
+        // Format picker page selection
+        pet.execute_menu_action(MenuAction::OpenAiFormats);
+        assert_eq!(pet.menu_page, MenuPage::AiFormats);
+        let fmt_out = pet.execute_menu_action(MenuAction::SelectAiFormat(2));
+        assert!(fmt_out.save_config);
+        assert_eq!(pet.menu_page, MenuPage::AiSettings);
+        assert_eq!(pet.config.ai.api_format, "openai-responses");
+
+        // Model picker page selection + clipboard paste
+        pet.execute_menu_action(MenuAction::OpenAiModels);
+        assert_eq!(pet.menu_page, MenuPage::AiModels);
+        let mdl_out = pet.execute_menu_action(MenuAction::SelectAiModel(1));
+        assert!(mdl_out.save_config);
+        assert_eq!(pet.menu_page, MenuPage::AiSettings);
+        assert_eq!(pet.config.ai.model, "glm-5.3-flash");
+
+        let bad_mdl = pet.apply_clipboard_ai_model(Ok("https://example.com".to_string()));
+        assert!(!bad_mdl.save_config);
+        assert_eq!(pet.config.ai.model, "glm-5.3-flash");
+        let good_mdl = pet.apply_clipboard_ai_model(Ok("deepseek-v4-pro".to_string()));
+        assert!(good_mdl.save_config);
+        assert_eq!(pet.config.ai.model, "deepseek-v4-pro");
+
+        // Cycling provider, format, model & sliders
+        pet.execute_menu_action(MenuAction::SelectAiProvider(6));
+        assert_eq!(pet.config.ai.provider, "openai");
+        pet.execute_menu_action(MenuAction::CycleAiFormat);
+        assert_eq!(pet.config.ai.api_format, "openai-responses");
+        pet.execute_menu_action(MenuAction::CycleAiModel);
+        assert_eq!(pet.config.ai.model, "gpt-4.1-mini");
+
+        pet.apply_slider_value(SliderKind::AiPokeChance, 0.5);
+        assert!((pet.config.ai.poke_chance - 0.5).abs() < 0.001);
+        pet.apply_slider_value(SliderKind::AiCooldown, 0.5);
+        assert!((150..=160).contains(&pet.config.ai.cooldown_sec));
+
+        // Explicit test bypasses ai.enabled == false and cooldown
+        assert!(!pet.config.ai.enabled);
+        let test_out = pet.execute_menu_action(MenuAction::TestAiConnection);
+        let test_req = test_out.ai_request.expect("expected ConnectionTest request");
+        assert!(matches!(
+            test_req.trigger,
+            crate::core::ai::AiTrigger::ConnectionTest
+        ));
+
+        // Error surfaces detail on explicit test
+        pet.on_ai_result(AiResult {
+            id: test_req.id,
+            reply: Err("HTTP 401: invalid key".to_string()),
+            fallback_text: "fail".to_string(),
+            fallback_mood: Mood::Sweat,
+            duration_secs: 6,
+            showed_thinking: true,
+            is_test: true,
+            user_prompt: "test".to_string(),
+        });
+        assert!(
+            pet.bubble
+                .as_ref()
+                .is_some_and(|b| b.text.contains("HTTP 401"))
+        );
     }
 }

@@ -1,8 +1,11 @@
-use crate::core::config::{
-    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, is_roast_disabled, load_config, load_saved_pos,
-    save_config, save_pos, toggle_roast_disabled,
+use crate::core::ai::{
+    AiResult, clear_all_memory, execute_ambient_request, load_memory_store, save_memory_store,
 };
-use crate::core::i18n::{msg_roast_toggled, msg_tray_tip, msg_welcome};
+use crate::core::config::{
+    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, config_path, is_roast_disabled, load_config,
+    load_saved_pos, save_config, save_pos, toggle_roast_disabled,
+};
+use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_tray_tip, msg_welcome};
 use crate::core::mood::Mood;
 use crate::core::pet::{MenuAction, PetState, Rect, SliderKind, StateOutcome};
 use crate::platform::TrackInfo;
@@ -15,7 +18,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
@@ -54,6 +57,7 @@ const WM_APP_TRAY: u32 = WM_APP + 2;
 enum WinMsg {
     Ipc(IpcEvent),
     Media(bool, Option<TrackInfo>),
+    AiCompleted(AiResult),
 }
 
 struct WinApp {
@@ -63,10 +67,13 @@ struct WinApp {
     scale: f64,
     work_area: RECT,
     rx: Receiver<WinMsg>,
+    tx: Sender<WinMsg>,
+    hwnd_slot: Arc<AtomicIsize>,
     last_menu_targets: Vec<MenuHitTarget>,
     last_avatar_rect: Rect,
     last_bubble_rect: Option<Rect>,
     last_menu_rect: Option<Rect>,
+    last_win_pos: (i32, i32),
     left_pressed: bool,
     press_screen: POINT,
     prev_drag_screen: POINT,
@@ -142,6 +149,7 @@ pub fn run_daemon() -> Result<(), String> {
         }
     })?;
 
+    let ai_tx = tx.clone();
     let media_tx = tx;
     let media_hwnd = hwnd_slot.clone();
     spawn_media_listener(move |playing, track| {
@@ -176,6 +184,11 @@ pub fn run_daemon() -> Result<(), String> {
     let config = load_config();
     let work_area = get_work_area();
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
+    pet.load_ai_memory_store(load_memory_store(
+        "ambient",
+        pet.config.ai.memory_turns,
+        pet.config.ai.memory_ttl_mins,
+    ));
     pet.hw_status = query_hw_status();
     let lang = pet.lang();
     pet.show_message(msg_welcome(lang), Mood::Paw, 6);
@@ -187,10 +200,13 @@ pub fn run_daemon() -> Result<(), String> {
         scale: 1.0,
         work_area,
         rx,
+        tx: ai_tx,
+        hwnd_slot: hwnd_slot.clone(),
         last_menu_targets: Vec::new(),
         last_avatar_rect: Rect::new(0, 0, 160, 142),
         last_bubble_rect: None,
         last_menu_rect: None,
+        last_win_pos: (0, 0),
         left_pressed: false,
         press_screen: POINT { x: 0, y: 0 },
         prev_drag_screen: POINT { x: 0, y: 0 },
@@ -272,6 +288,12 @@ impl WinApp {
         if out.save_config {
             save_config(&self.pet.config);
         }
+        if out.save_ai_memory {
+            save_memory_store("ambient", &self.pet.ai_memory_store());
+        }
+        if out.clear_ai_memory {
+            clear_all_memory();
+        }
         if out.toggle_roast {
             self.pet.roast_disabled = toggle_roast_disabled();
             let msg = msg_roast_toggled(self.pet.lang(), self.pet.roast_disabled);
@@ -283,11 +305,50 @@ impl WinApp {
             let msg_out = self.pet.show_message(msg, mood, 4);
             self.apply_outcome(msg_out);
         }
+        if out.paste_ai_clipboard {
+            let clip = crate::platform::read_clipboard_text();
+            let res_out = self.pet.apply_clipboard_ai_text(clip);
+            self.apply_outcome(res_out);
+        }
+        if out.paste_ai_model_clipboard {
+            let clip = crate::platform::read_clipboard_text();
+            let res_out = self.pet.apply_clipboard_ai_model(clip);
+            self.apply_outcome(res_out);
+        }
+        if out.open_config_file {
+            save_config(&self.pet.config);
+            let path = config_path();
+            let msg_out = match crate::platform::open_config_file(&path) {
+                Ok(()) => self
+                    .pet
+                    .show_message(msg_config_opened(self.pet.lang()), Mood::Peace, 5),
+                Err(e) => self
+                    .pet
+                    .show_message(format!("open config failed: {e}"), Mood::Sweat, 5),
+            };
+            self.apply_outcome(msg_out);
+        }
         if out.cancel_bubble_timer {
             unsafe { KillTimer(self.hwnd, TIMER_BUBBLE) };
         }
         if let Some(dur) = out.bubble_timeout {
             unsafe { SetTimer(self.hwnd, TIMER_BUBBLE, dur.as_millis() as u32, None) };
+        }
+        if let Some(req) = out.ai_request {
+            let ai_tx = self.tx.clone();
+            let ai_hwnd = self.hwnd_slot.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-ai".to_string())
+                .spawn(move || {
+                    let res = execute_ambient_request(req);
+                    let _ = ai_tx.send(WinMsg::AiCompleted(res));
+                    let h = ai_hwnd.load(Ordering::Relaxed);
+                    if h != 0 {
+                        unsafe {
+                            PostMessageW(h as HWND, WM_APP_IPC, 0, 0);
+                        }
+                    }
+                });
         }
         if out.needs_redraw {
             self.render_layered();
@@ -404,6 +465,7 @@ impl WinApp {
         self.last_avatar_rect = frame.layout.avatar_rect;
         self.last_bubble_rect = frame.layout.bubble_rect;
         self.last_menu_rect = frame.layout.menu_rect;
+        self.last_win_pos = (win_x, win_y);
     }
 
     fn drain_channel(&mut self) {
@@ -418,6 +480,10 @@ impl WinApp {
                 }
                 WinMsg::Media(playing, track) => {
                     let out = self.pet.on_media_state(playing, track);
+                    self.apply_outcome(out);
+                }
+                WinMsg::AiCompleted(res) => {
+                    let out = self.pet.on_ai_result(res);
                     self.apply_outcome(out);
                 }
             }
@@ -662,11 +728,64 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let keys = (wparam & 0xffff) as u32;
+            let wheel_delta = ((wparam >> 16) as i16) as f32;
             if (keys & MK_CONTROL) != 0 {
-                let wheel_delta = ((wparam >> 16) as i16) as f32;
                 let step = if wheel_delta > 0.0 { 0.05 } else { -0.05 };
                 let out = app.pet.adjust_scale(step);
                 app.apply_outcome(out);
+            } else if app.pet.menu_open && wheel_delta.abs() > 0.0 {
+                let sx = (lparam & 0xffff) as i16 as i32;
+                let sy = ((lparam >> 16) & 0xffff) as i16 as i32;
+                let mlx = (sx - app.last_win_pos.0) as f64 / app.scale;
+                let mly = (sy - app.last_win_pos.1) as f64 / app.scale;
+                let up = wheel_delta > 0.0;
+                enum WinWheelHit {
+                    Slider(SliderKind),
+                    Action(MenuAction),
+                }
+                let hit = match app.hit_menu_target(mlx, mly) {
+                    Some((_, MenuHitTarget::Slider { kind, .. }, _)) => {
+                        Some(WinWheelHit::Slider(*kind))
+                    }
+                    Some((_, MenuHitTarget::Click { action, .. }, _)) => match action {
+                        MenuAction::OpenAiProviders => Some(WinWheelHit::Action(if up {
+                            MenuAction::CycleAiProviderPrev
+                        } else {
+                            MenuAction::CycleAiProvider
+                        })),
+                        MenuAction::OpenAiFormats => Some(WinWheelHit::Action(if up {
+                            MenuAction::CycleAiFormatPrev
+                        } else {
+                            MenuAction::CycleAiFormat
+                        })),
+                        MenuAction::OpenAiModels => Some(WinWheelHit::Action(if up {
+                            MenuAction::CycleAiModelPrev
+                        } else {
+                            MenuAction::CycleAiModel
+                        })),
+                        MenuAction::CycleAiMemoryTurns => Some(WinWheelHit::Action(if up {
+                            MenuAction::CycleAiMemoryTurnsPrev
+                        } else {
+                            MenuAction::CycleAiMemoryTurns
+                        })),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                match hit {
+                    Some(WinWheelHit::Slider(kind)) => {
+                        let step = if up { 0.04 } else { -0.04 };
+                        let cur_ratio = app.pet.slider_ratio(kind);
+                        let mut out = app.pet.apply_slider_value(kind, cur_ratio + step);
+                        out.save_config = true;
+                        app.apply_outcome(out);
+                    }
+                    Some(WinWheelHit::Action(act)) => {
+                        let out = app.pet.execute_menu_action(act);
+                        app.apply_outcome(out);
+                    }
+                    None => {}
+                }
             }
             0
         }

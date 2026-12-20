@@ -18,6 +18,7 @@ pub enum IpcRequest {
         mins: Option<u64>,
     },
     ReloadConfig,
+    ClearAiMemory,
     SetScale(f32),
     SetLanguage(String),
     Status,
@@ -67,6 +68,10 @@ pub struct StatusResponse {
     pub fullscreen_hidden: bool,
     #[serde(default)]
     pub language: String,
+    #[serde(default)]
+    pub ai_enabled: bool,
+    #[serde(default)]
+    pub ai_ready: bool,
 }
 
 impl IpcRequest {
@@ -85,6 +90,7 @@ impl IpcRequest {
                 "status" => return Ok(IpcRequest::Status),
                 "ping" => return Ok(IpcRequest::Ping),
                 "reload_config" => return Ok(IpcRequest::ReloadConfig),
+                "clear_ai_memory" => return Ok(IpcRequest::ClearAiMemory),
                 "set_scale" => {
                     let s = p.scale.ok_or_else(|| "missing scale".to_string())?;
                     return Ok(IpcRequest::SetScale(s));
@@ -158,6 +164,7 @@ impl IpcRequest {
             IpcRequest::Status => r#"{"cmd":"status"}"#.to_string(),
             IpcRequest::Ping => r#"{"cmd":"ping"}"#.to_string(),
             IpcRequest::ReloadConfig => r#"{"cmd":"reload_config"}"#.to_string(),
+            IpcRequest::ClearAiMemory => r#"{"cmd":"clear_ai_memory"}"#.to_string(),
             IpcRequest::SetScale(s) => serde_json::json!({"cmd": "set_scale", "scale": s}).to_string(),
             IpcRequest::SetLanguage(l) => serde_json::json!({"cmd": "set_language", "language": l}).to_string(),
             IpcRequest::Pomodoro { action, mins } => {

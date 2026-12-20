@@ -165,6 +165,7 @@ source /path/to/hakimi-pet/zsh/hakimi-roast.zsh
 ### 亮点能力与可调环境变量
 
 - **开关管理**：终端随时执行 `hakimi-roast off` / `on` / `status`（也可在右键菜单一键切换）。
+- **零延迟排错 + 按需 AI 深度诊断**：日常命令失败保持零网络、本地毫秒级诊断；只有当你显式敲 `hakimi-fix`（简写 `hfix`）或 `hakimi-ask <问题>`（简写 `hask`）时才调用 LLM，请求期间桌宠先切 `think` 思考状态，随后终端打印完整解答、桌宠弹出 18 表情联动气泡；也支持通过管道传入完整错误日志（如 `cargo build 2>&1 | hakimi-fix`）。
 - **零 Fork 与防误报（Zsh）**：通过 `zsh/stat` 缓存 `config.toml` mtime 实现零子进程语言解析；自动忽略 `grep`/`rg`/`diff`/`cmp` 正常未匹配时的 `exit 1` 以及 `test`/`[`/`false`；支持剥离 `env`/`timeout`/`sudo -E`/代理/独显包装前缀并展开 1 层 `alias`；连错计数 120 秒无新错误自动清零。
 - **高频排错覆盖（四语同步）**：`exit 127` 拼写纠错建议（如 `gti → git`、`cagro → cargo`）、崩溃信号（`139 SIGSEGV`、`137 SIGKILL`、`134 SIGABRT`、`124 timeout`）、`curl` 错误码（6/7/22/28/35/60）、`git` 冲突状态检测（`MERGE_HEAD`/`rebase-merge`）、Arch `pacman`/`paru`/`yay`/`db.lck`、`systemctl` 给出具体 `journalctl -xeu` 命令、`docker.sock` 权限与守护状态检查、`ssh 255`、单元测试失败区分等。
 
@@ -172,7 +173,26 @@ source /path/to/hakimi-pet/zsh/hakimi-roast.zsh
 export HAKIMI_LANG="zh-CN"              # 可选：zh-CN / zh-TW / en / ja / auto
 export HAKIMI_LONG_CMD_SEC=15           # 非交互长耗时命令完工提醒阈值（秒）
 export HAKIMI_ROAST_IGNORE="make foo"   # 空格分隔的免吐槽命令名
+export HAKIMI_AI_API_KEY="sk-..."       # 优先读取此环境变量，或 OPENAI_API_KEY
 ```
+
+---
+
+## 🤖 AI 灵动陪伴与按需排错
+
+内置 **22 个主流服务商与订阅端点预设** 及 **5 种原生模型端点协议**（默认关闭且零多余后台消耗）：
+
+- **5 种协议自动识别或手动切换**：`openai`（Chat Completions，兼容 Azure `api-key` 与 OpenRouter 请求头）、`openai-responses`（Responses API）、`anthropic`（Claude Messages API，自动识别 `/anthropic` 兼容地址）、`gemini`（Google Gemini 原生 REST API，密钥走 `x-goog-api-key` 请求头）、`ollama`（本地 `/api/chat`）。
+- **22 个内置预设（含编程订阅 Plan）**：**OpenCode Go**、**OpenCode Zen**（自动附带 `x-opencode-session` / `x-opencode-request` 会话路由头，并按模型自动分流 OpenAI Chat / Responses / Anthropic / Gemini 端点）、**智谱 Coding Plan**、**百炼 Coding Plan**、**Kimi Coding**、MiniMax、OpenAI、DeepSeek、Gemini、Claude、OpenRouter、GitHub Models、硅基流动、智谱 GLM、Kimi、通义千问、火山方舟、xAI Grok、Groq、Ollama 本地、LM Studio、自定义中转（`custom`）。
+- **连续多轮上下文记忆**：桌面日常陪伴（`ambient`）与终端问答/排错（`chat`）各自持久化最近 `memory_turns` 轮对话及稳定 `session_id`（默认 8 轮 / 120 分钟过期，Unix 权限 `0600`），右键 `AI 灵动伴侣` 可直接点击/滚轮切换轮数或一键清空，终端支持 `--new` 开新对话与 `--no-memory` 单次无痕提问。
+- **右键直接配置**：打开 `右键 → 偏好设置`，点击「🤖 AI 灵动陪伴」左侧区域即可进入 **AI 灵动伴侣设置页**（右侧开关独立启停）：
+  - **三套一键直选列表**：点开即可直接选择 **服务商（双列 22 项）**、**协议格式（6 项含端点说明）**、**推荐模型（支持右上角「粘贴」剪贴板自定义模型名）**；鼠标滚轮悬停在对应行时仍可快速上下切换。
+  - **「📋 粘贴 Key/URL」**：自动识别剪贴板中的 `http(s)://...` 端点地址或单行 API Key 并保存（Unix 自动设 `0600` 权限）。
+  - **「测试」**：一键发起实时连通性测试并在桌宠气泡显示结果或具体报错。
+  - **滑块与触发器芯片**：直接调节戳宠 AI 概率、全局冷却，以及戳宠/切歌/告警/番茄/深夜 5 个独立开关。
+- **按需终端问答 & 排错**：
+  - `hakimi-fix` / `hfix`：针对上一条失败命令向 AI 询问根因与修复命令（支持追加说明或管道日志）。
+  - `hakimi-ask <问题>` / `hask <问题>`：直接向桌宠提问并支持 stdin 上下文（如 `git diff | hask 帮我检查改动`）。
 
 ---
 
@@ -188,7 +208,12 @@ hakimi-pet stealth [on|off|toggle]
 hakimi-pet pomodoro [start|stop|toggle|status] [分钟数]
 hakimi-pet autostart [enable|disable|status]
 hakimi-pet config [show|path|reset|reload|scale <0.6..1.8>|lang <zh-CN|zh-TW|en|ja|auto>]
+hakimi-pet config ai [status|on|off|providers|provider <id>|format <auto|openai|openai-responses|anthropic|gemini|ollama>|model <name>|url <base_url>|key <key>|memory [status|<0..20>|ttl <mins>|clear]|test]
+hakimi-pet ask [--new] [--no-memory] [--no-pet] [--json] "<问题>"
+hakimi-pet diagnose [--cmd "<命令>"] [--exit-code 1] [--err "<报错>"] [--new] [--no-memory] [--no-pet] [--json] [补充说明]
 ```
+
+> 安全提示：`hakimi-pet config show` 会自动将 `[ai].api_key` 脱敏显示为 `***`。
 
 ---
 
@@ -212,6 +237,25 @@ media_toast = true          # 切歌时弹出气泡播报
 late_night_care = true      # 深夜 00:30-05:00 催睡提醒
 animations = true           # 弹性微动效（切动作 Q 弹 / 摇摆 / 气泡渐隐）
 custom_quips = []           # 自定义戳宠随机台词数组，例如 ["写完代码喝口水，喵~"]
+
+[ai]
+enabled = false                         # 是否开启日常灵动陪伴（按需 ask/diagnose 只要配好接口即可用）
+provider = "openai"                     # 22 种预设 ID（opencode-go/opencode-zen/zhipu-coding/dashscope-coding/kimi-coding/openai/deepseek/ollama/custom 等）
+api_format = "auto"                     # auto | openai | openai-responses | anthropic | gemini | ollama
+base_url = "https://api.openai.com/v1"  # 任意端点地址（如 Gemini/Claude/DeepSeek/Ollama/Azure/中转）
+api_key = ""                            # 建议优先用环境变量或右键粘贴（Unix 保存自动设 0600 权限）
+model = "gpt-4o-mini"                   # 模型名
+persona = ""                            # 自定义人设（留空使用内置紫发猫耳少女哈基米人设）
+timeout_ms = 12000                      # 请求超时（毫秒）: 2000 ~ 60000
+cooldown_sec = 45                       # 日常 AI 触发全局冷却（秒）: 10 ~ 600
+poke_chance = 0.35                      # 戳宠触发 AI 吐槽概率: 0.0 ~ 1.0
+memory_turns = 8                        # 连续上下文记忆轮数: 0 ~ 20（0 关闭）
+memory_ttl_mins = 120                   # 记忆过期时间（分钟）: 0 ~ 10080（0 永不过期）
+react_to_poke = true                    # 允许左键戳宠触发 AI
+react_to_media = true                   # 允许切歌冒泡触发 AI
+react_to_alerts = true                  # 允许高温/高内存警告触发 AI
+react_to_pomodoro = true                # 允许番茄钟结束触发 AI
+react_to_late_night = true              # 允许深夜关怀触发 AI
 ```
 
 ---
@@ -221,7 +265,7 @@ custom_quips = []           # 自定义戳宠随机台词数组，例如 ["写�
 ```text
 hakimi-pet/
 ├── src/
-│   ├── core/        # 状态机 (pet.rs)、配置 (config.rs)、i18n、IPC 协议、18 种心情与台词
+│   ├── core/        # 状态机 (pet.rs)、AI 接口 (ai.rs)、配置 (config.rs)、i18n、IPC 协议、18 种心情与台词
 │   ├── render/      # tiny-skia + 精简 cosmic-text 渲染器、懒加载立绘缓存、Tokyo Night M3 卡片
 │   └── platform/
 │       ├── linux/   # Wayland Layer-Shell (Niri/Hyprland/Sway)、MPRIS + PipeWire/Pulse、NVML/hwmon、systemd

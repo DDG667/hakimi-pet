@@ -8,6 +8,9 @@ $script:HakimiRoastFlag = Join-Path $script:HakimiStateDir "hakimi-roast.off"
 $script:HakimiConfigFile = Join-Path $script:HakimiStateDir "config.toml"
 $script:HakimiFailStreak = 0
 $script:HakimiLastFailAt = [DateTime]::MinValue
+$script:HakimiLastFailCmd = ""
+$script:HakimiLastFailCode = 1
+$script:HakimiLastFailPwd = ""
 
 function Get-HakimiLang {
     $spec = $env:HAKIMI_LANG
@@ -79,6 +82,7 @@ $script:HakimiLastFailAt = [DateTime]::MinValue
                 }
                 $pmood = @("peace", "sparkle", "paw", "shy", "love") | Get-Random
                 Invoke-HakimiPoke -Text $praise -Mood $pmood -Duration 4
+            }
             $longThresh = 15
             if ($env:HAKIMI_LONG_CMD_SEC -match '^\d+$') { $longThresh = [int]$env:HAKIMI_LONG_CMD_SEC }
             if (-not $hist) { }
@@ -105,6 +109,15 @@ $script:HakimiLastFailAt = [DateTime]::MinValue
             $cmdLine = $hist.CommandLine.Trim()
             $parts = $cmdLine -split '\s+'
             $w1 = if ($parts.Count -ge 1) { $parts[0] } else { "" }
+            if ($w1 -match '^(hakimi-fix|hfix|hakimi-ask|hask)$') {
+                if ($script:OriginalHakimiPrompt) { return & $script:OriginalHakimiPrompt }
+                return "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "
+            }
+            if ($w1 -ne "hakimi-pet") {
+                $script:HakimiLastFailCmd = $cmdLine
+                $script:HakimiLastFailCode = if ($null -ne $code) { [int]$code } else { 1 }
+                $script:HakimiLastFailPwd = (Get-Location).Path
+            }
             $w2 = if ($parts.Count -ge 2) { $parts[1] } else { "" }
             $mood = "stare"
             $msg = if ($lang -eq "en") {
@@ -163,3 +176,25 @@ $script:HakimiLastFailAt = [DateTime]::MinValue
         "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "
     }
 }
+
+function hakimi-fix {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Note)
+    $exe = Get-Command hakimi-pet -ErrorAction SilentlyContinue
+    if (-not $exe) { Write-Host "🐾 [Hakimi] hakimi-pet not found in PATH." -ForegroundColor Magenta; return }
+    if (-not $script:HakimiLastFailCmd -and (-not $Note -or $Note.Count -eq 0)) {
+        Write-Host "🐾 [Hakimi] No recent failed command recorded yet, nya~" -ForegroundColor Cyan
+        return
+    }
+    $pwdArg = if ($script:HakimiLastFailPwd) { $script:HakimiLastFailPwd } else { (Get-Location).Path }
+    & $exe.Source diagnose --cmd $script:HakimiLastFailCmd --exit-code $script:HakimiLastFailCode --cwd $pwdArg @Note
+}
+
+function hakimi-ask {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Prompt)
+    $exe = Get-Command hakimi-pet -ErrorAction SilentlyContinue
+    if (-not $exe) { Write-Host "🐾 [Hakimi] hakimi-pet not found in PATH." -ForegroundColor Magenta; return }
+    & $exe.Source ask @Prompt
+}
+
+if (-not (Get-Alias hfix -ErrorAction SilentlyContinue)) { Set-Alias -Name hfix -Value hakimi-fix }
+if (-not (Get-Alias hask -ErrorAction SilentlyContinue)) { Set-Alias -Name hask -Value hakimi-ask }
