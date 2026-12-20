@@ -81,6 +81,7 @@ pub enum MenuAction {
     ToggleMediaToast,
     ToggleLateNightCare,
     ToggleAnimations,
+    ToggleHwMonitor,
     ToggleAi,
     CycleAiProvider,
     CycleAiProviderPrev,

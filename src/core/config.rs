@@ -36,6 +36,7 @@ pub struct AppConfig {
     pub media_toast: bool,
     pub late_night_care: bool,
     pub animations: bool,
+    pub hw_monitor: bool,
     pub custom_quips: Vec<String>,
     #[serde(default)]
     pub ai: AiConfig,
@@ -99,7 +100,7 @@ pub const AI_FORMAT_OPTIONS: &[&str] = &[
     "ollama",
 ];
 
-pub const AI_MEMORY_TURN_PRESETS: &[usize] = &[0, 4, 8, 12, 16, 20];
+pub const AI_MEMORY_TURN_PRESETS: &[usize] = &[0, 4, 8, 12, 16, 20, 32, 50, 100];
 
 pub const AI_PROVIDERS: &[AiProviderPreset] = &[
     AiProviderPreset {
@@ -437,7 +438,7 @@ impl AiConfig {
         self.timeout_ms = self.timeout_ms.clamp(2_000, 60_000);
         self.cooldown_sec = self.cooldown_sec.clamp(10, 600);
         self.poke_chance = (self.poke_chance.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-        self.memory_turns = self.memory_turns.min(20);
+        self.memory_turns = self.memory_turns.min(100);
         self.memory_ttl_mins = self.memory_ttl_mins.min(10_080);
     }
 
@@ -794,6 +795,7 @@ impl Default for AppConfig {
             media_toast: true,
             late_night_care: true,
             animations: true,
+            hw_monitor: true,
             custom_quips: Vec::new(),
             ai: AiConfig::default(),
         }
@@ -1188,6 +1190,7 @@ mod tests {
             media_toast: false,
             late_night_care: true,
             animations: true,
+            hw_monitor: true,
             custom_quips: vec!["测试自定义台词，喵~".to_string()],
             ai: AiConfig {
                 enabled: true,
@@ -1305,15 +1308,15 @@ mod tests {
         ai.model = "gemini-3.8-flash".to_string();
         assert_eq!(ai.resolved_protocol(), AiProtocol::Gemini);
 
-        ai.memory_turns = 99;
+        ai.memory_turns = 200;
         ai.memory_ttl_mins = 99_999;
         ai.clamp();
-        assert_eq!(ai.memory_turns, 20);
+        assert_eq!(ai.memory_turns, 100);
         assert_eq!(ai.memory_ttl_mins, 10_080);
         ai.cycle_memory_turns(true);
         assert_eq!(ai.memory_turns, 0);
         ai.cycle_memory_turns(false);
-        assert_eq!(ai.memory_turns, 20);
+        assert_eq!(ai.memory_turns, 100);
         ai.memory_turns = 5;
         ai.cycle_memory_turns(true);
         assert_eq!(ai.memory_turns, 8);

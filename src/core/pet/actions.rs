@@ -572,6 +572,17 @@ impl PetState {
                     ..Default::default()
                 };
             }
+            MenuAction::ToggleHwMonitor => {
+                self.config.hw_monitor = !self.config.hw_monitor;
+                if !self.config.hw_monitor {
+                    self.hw_status = crate::platform::HwStatus::default();
+                }
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
             MenuAction::ToggleAi => {
                 self.config.ai.enabled = !self.config.ai.enabled;
                 if !self.config.ai.enabled {

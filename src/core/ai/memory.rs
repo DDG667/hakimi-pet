@@ -24,9 +24,9 @@ pub struct ChatMessage {
 }
 
 pub const AMBIENT_CONTEXT_CHAR_BUDGET: usize = 2_400;
-pub const CHAT_CONTEXT_CHAR_BUDGET: usize = 12_000;
+pub const CHAT_CONTEXT_CHAR_BUDGET: usize = 48_000;
 pub const AMBIENT_SUMMARY_MAX_CHARS: usize = 480;
-pub const CHAT_SUMMARY_MAX_CHARS: usize = 960;
+pub const CHAT_SUMMARY_MAX_CHARS: usize = 1_600;
 
 pub fn scope_context_limits(scope: &str) -> (usize, usize) {
     if scope == "ambient" {

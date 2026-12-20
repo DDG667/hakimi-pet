@@ -122,6 +122,7 @@ struct App {
     active_output: Option<wl_output::WlOutput>,
 
     pet: PetState,
+    hw_monitor_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     renderer: Renderer,
     scale: f64,
     int_scale: i32,
@@ -212,7 +213,9 @@ pub fn run_daemon() -> Result<(), String> {
         pet.config.ai.memory_turns,
         pet.config.ai.memory_ttl_mins,
     ));
-    pet.hw_status.ram_pct = read_ram_pct();
+    if pet.config.hw_monitor {
+        pet.hw_status.ram_pct = read_ram_pct();
+    }
     let welcome = msg_welcome(pet.lang());
     pet.show_message(welcome, Mood::Paw, 6);
 
@@ -257,17 +260,30 @@ pub fn run_daemon() -> Result<(), String> {
         let _ = media_tx.send(LoopMsg::MediaChanged(playing, track));
     });
 
+    let hw_monitor_enabled =
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(pet.config.hw_monitor));
+    let hw_enabled_bg = std::sync::Arc::clone(&hw_monitor_enabled);
     let hw_tx = msg_tx.clone();
     std::thread::Builder::new()
         .name("hakimi-hwmon".to_string())
         .spawn(move || {
-            let mut mon = LinuxSysMon::new();
+            let mut mon: Option<LinuxSysMon> = None;
             loop {
-                let hw = mon.query();
+                if !hw_enabled_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    mon = None;
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                let hw = mon.get_or_insert_with(LinuxSysMon::new).query();
                 if hw_tx.send(LoopMsg::HwUpdated(hw)).is_err() {
                     break;
                 }
-                std::thread::sleep(Duration::from_secs(20));
+                for _ in 0..10 {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if !hw_enabled_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                }
             }
         })
         .ok();
@@ -340,6 +356,7 @@ pub fn run_daemon() -> Result<(), String> {
         pointer: None,
         active_output: None,
         pet,
+        hw_monitor_enabled,
         renderer,
         scale: 1.0,
         int_scale: 1,
@@ -433,6 +450,10 @@ impl App {
         if let Some((r, b)) = out.save_pos {
             save_pos(r, b);
         }
+        self.hw_monitor_enabled.store(
+            self.pet.config.hw_monitor,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if out.save_config {
             save_config(&self.pet.config);
         }
@@ -1312,7 +1333,9 @@ impl PointerHandler for App {
                             self.apply_outcome(out);
                             self.set_cursor(Shape::Default);
                         } else if was_pressed && !self.moved_too_far && !self.pet.stealth {
-                            self.pet.hw_status.ram_pct = read_ram_pct();
+                            if self.pet.config.hw_monitor {
+                                self.pet.hw_status.ram_pct = read_ram_pct();
+                            }
                             let out = self.pet.short_click();
                             self.apply_outcome(out);
                         }

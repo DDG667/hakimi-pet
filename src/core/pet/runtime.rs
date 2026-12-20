@@ -102,6 +102,10 @@ impl PetState {
     }
 
     pub fn on_hw_updated(&mut self, hw: HwStatus) -> StateOutcome {
+        if !self.config.hw_monitor {
+            self.hw_status = HwStatus::default();
+            return StateOutcome::default();
+        }
         self.hw_status = hw;
         if self.stealth || self.dragging || self.is_hidden() {
             return StateOutcome::default();

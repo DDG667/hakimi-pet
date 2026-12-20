@@ -383,7 +383,7 @@ mod tests {
             "expected colored border/emoji pixels in bubble, found {warm_color_pixels}"
         );
 
-        // Verify Settings (13), About (5), AiSettings (17), AiProviders (23), AiFormats (7), & AiModels across all 4 languages
+        // Verify Settings (14), About (5), AiSettings (17), AiProviders (23), AiFormats (7), & AiModels across all 4 languages
         let expected_providers = 1 + crate::core::config::AI_PROVIDERS.len();
         let expected_formats = 1 + crate::core::config::AI_FORMAT_OPTIONS.len();
         let expected_models = 2 + pet.config.ai.selectable_models().len();
@@ -391,7 +391,7 @@ mod tests {
             pet.config.language = lang_code.to_string();
             pet.menu_page = MenuPage::Settings;
             let settings_frame = renderer.compute_frame_layout(&pet, 1.6);
-            assert_eq!(settings_frame.menu_targets.len(), 13);
+            assert_eq!(settings_frame.menu_targets.len(), 14);
             let s_rgba = renderer.render_frame(&pet, &settings_frame, 1.6, 0);
             assert_eq!(
                 s_rgba.len(),

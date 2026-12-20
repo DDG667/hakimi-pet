@@ -337,8 +337,8 @@ impl TextRenderer {
             + slider_h * 3.0
             + gap * 2.0
             + 10.0 * scale
-            + switch_h * 6.0
-            + gap * 5.0
+            + switch_h * 7.0
+            + gap * 6.0
             + pad;
 
         let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
@@ -628,8 +628,8 @@ impl TextRenderer {
 
         cur_y += slider_h * 3.0 + gap * 2.0 + 10.0 * scale;
 
-        // 4 Material 3 Switches
-        let switches: [(&str, bool, MenuAction); 4] = [
+        // 5 Material 3 Switches
+        let switches: [(&str, bool, MenuAction); 5] = [
             (
                 ui.sw_fullscreen,
                 input.config.auto_hide_fullscreen,
@@ -649,6 +649,11 @@ impl TextRenderer {
                 ui.sw_animations,
                 input.config.animations,
                 MenuAction::ToggleAnimations,
+            ),
+            (
+                ui.sw_hw_monitor,
+                input.config.hw_monitor,
+                MenuAction::ToggleHwMonitor,
             ),
         ];
 
@@ -690,8 +695,8 @@ impl TextRenderer {
             idx_counter += 1;
         }
 
-        // Row 5: Split AI Companion row (left opens AiSettings, right toggles AI switch)
-        let aiy = cur_y + 4.0 * (switch_h + gap);
+        // Row 6: Split AI Companion row (left opens AiSettings, right toggles AI switch)
+        let aiy = cur_y + 5.0 * (switch_h + gap);
         let right_w = 52.0 * scale;
         let seg_gap = 4.0 * scale;
         let left_w = inner_w - right_w - seg_gap;
@@ -793,8 +798,8 @@ impl TextRenderer {
         });
         idx_counter += 1;
 
-        // Row 6: About & Update check
-        let about_y = cur_y + 5.0 * (switch_h + gap);
+        // Row 7: About & Update check
+        let about_y = cur_y + 6.0 * (switch_h + gap);
         let about_bg = if input.hovered_idx == Some(idx_counter) {
             col(theme::SURFACE_TONAL_HOVER)
         } else {

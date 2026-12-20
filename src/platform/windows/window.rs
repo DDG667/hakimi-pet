@@ -202,7 +202,9 @@ pub fn run_daemon() -> Result<(), String> {
         pet.config.ai.memory_turns,
         pet.config.ai.memory_ttl_mins,
     ));
-    pet.hw_status = query_hw_status();
+    if pet.config.hw_monitor {
+        pet.hw_status = query_hw_status();
+    }
     let lang = pet.lang();
     pet.show_message(msg_welcome(lang), Mood::Paw, 6);
 
@@ -618,9 +620,11 @@ unsafe extern "system" fn wnd_proc(
                 0
             }
             TIMER_HW => {
-                let hw = query_hw_status();
-                let out = app.pet.on_hw_updated(hw);
-                app.apply_outcome(out);
+                if app.pet.config.hw_monitor {
+                    let hw = query_hw_status();
+                    let out = app.pet.on_hw_updated(hw);
+                    app.apply_outcome(out);
+                }
                 0
             }
             TIMER_POMODORO => {
@@ -803,7 +807,9 @@ unsafe extern "system" fn wnd_proc(
                 let out = app.pet.end_drag();
                 app.apply_outcome(out);
             } else if was_pressed && !app.moved_too_far && !app.pet.stealth {
-                app.pet.hw_status = query_hw_status();
+                if app.pet.config.hw_monitor {
+                    app.pet.hw_status = query_hw_status();
+                }
                 let out = app.pet.short_click();
                 app.apply_outcome(out);
             }
