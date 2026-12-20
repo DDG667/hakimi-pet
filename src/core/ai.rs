@@ -492,13 +492,18 @@ Do not wrap the response in explanations.",
             track,
         } => {
             let track_info = track.as_deref().unwrap_or("none");
+            let streak_note = if *streak >= 5 {
+                "Since the user is spam-poking, vary your tone playfully (tease their mouse clicks, bargain for fish treats, pretend to surrender or counter-attack, or act smug/sleepy) and pick an expressive mood rather than repeating `angry`."
+            } else {
+                "Acknowledge track/hardware lightly if interesting, don't recite raw stats robotically."
+            };
             (
                 format!(
                     "Event: The user just poked/clicked you.\n\
 Poke streak: {streak}, today's total pokes: {daily_pokes}.\n\
 Hardware status: {hw_summary}.\n\
 Now playing track: {track_info}.\n\
-React in character (tease if high streak, acknowledge track/hardware lightly if interesting, don't recite raw stats robotically)."
+React in character. {streak_note}"
                 ),
                 Mood::Wink,
             )

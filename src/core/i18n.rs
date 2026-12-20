@@ -159,6 +159,10 @@ pub struct UiStrings {
     pub btn_check_update: &'static str,
     pub btn_open_releases: &'static str,
     pub badge_update_new: &'static str,
+    pub ai_dialog_title: &'static str,
+    pub btn_copy_fix: &'static str,
+    pub btn_copied: &'static str,
+    pub btn_close: &'static str,
 }
 
 pub fn ui_strings(lang: Language) -> UiStrings {
@@ -223,6 +227,10 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_check_update: "🔄 检测更新",
             btn_open_releases: "🚀 发布页",
             badge_update_new: "🆕 更新",
+            ai_dialog_title: "🤖 AI 排错方案",
+            btn_copy_fix: "📋 复制方案",
+            btn_copied: "✅ 已复制",
+            btn_close: "关闭",
         },
         Language::ZhTw => UiStrings {
             app_title: "🐾 哈基米",
@@ -284,6 +292,10 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_check_update: "🔄 檢測更新",
             btn_open_releases: "🚀 發布頁",
             badge_update_new: "🆕 更新",
+            ai_dialog_title: "🤖 AI 排錯方案",
+            btn_copy_fix: "📋 複製方案",
+            btn_copied: "✅ 已複製",
+            btn_close: "關閉",
         },
         Language::En => UiStrings {
             app_title: "🐾 Hakimi",
@@ -345,6 +357,10 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_check_update: "🔄 Check Update",
             btn_open_releases: "🚀 Releases",
             badge_update_new: "🆕 Update",
+            ai_dialog_title: "🤖 AI Diagnosis",
+            btn_copy_fix: "📋 Copy Fix",
+            btn_copied: "✅ Copied",
+            btn_close: "Close",
         },
         Language::Ja => UiStrings {
             app_title: "🐾 ハキミ",
@@ -406,6 +422,10 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_check_update: "🔄 更新確認",
             btn_open_releases: "🚀 リリース",
             badge_update_new: "🆕 更新",
+            ai_dialog_title: "🤖 AI 診断結果",
+            btn_copy_fix: "📋 コピー",
+            btn_copied: "✅ コピー済",
+            btn_close: "閉じる",
         },
     }
 }
@@ -614,10 +634,10 @@ pub fn format_hw_summary(lang: Language, hw: &HwStatus) -> String {
 
 pub fn msg_welcome(lang: Language) -> &'static str {
     match lang {
-        Language::ZhCn => "✨ Material 3 焕新界面 + 180Hz 丝滑拖动上线！右键可打开⚙️设置卡片，喵~",
-        Language::ZhTw => "✨ Material 3 煥新介面 + 180Hz 絲滑拖動上線！右鍵可開啟⚙️設定卡片，喵~",
-        Language::En => "✨ Material 3 UI & 180Hz smooth drag ready! Right-click for ⚙️ Settings, nya~",
-        Language::Ja => "✨ Material 3 UI＆180Hz 滑らかドラッグ実装！右クリックで⚙️設定を開けるにゃ〜",
+        Language::ZhCn => "🐾 哈基米来报到啦！左键戳我互动，长按可随意拖动，右键打开⚙️菜单与设置，喵~",
+        Language::ZhTw => "🐾 哈基米來報到啦！左鍵戳我互動，長按可隨意拖動，右鍵開啟⚙️選單與設定，喵~",
+        Language::En => "🐾 Hakimi is on duty! Click to poke, hold to drag me around, right-click for ⚙️ menu & settings, nya~",
+        Language::Ja => "🐾 ハキミ参上だにゃ！クリックで反応、長押しで移動、右クリックで⚙️メニューと設定が開くにゃ〜",
     }
 }
 
@@ -785,30 +805,12 @@ pub fn msg_bubble_ask_ai_hint(lang: Language) -> &'static str {
     }
 }
 
-pub fn msg_bubble_copy_hint(lang: Language) -> &'static str {
-    match lang {
-        Language::ZhCn => "📋 点气泡复制方案",
-        Language::ZhTw => "📋 點氣泡複製方案",
-        Language::En => "📋 Click to copy fix",
-        Language::Ja => "📋 クリックでコピー",
-    }
-}
-
 pub fn msg_ai_diagnosing(lang: Language) -> &'static str {
     match lang {
         Language::ZhCn => "🔍 正在帮你分析报错…",
         Language::ZhTw => "🔍 正在幫你分析報錯…",
         Language::En => "🔍 Diagnosing the error…",
         Language::Ja => "🔍 エラーを解析中にゃ…",
-    }
-}
-
-pub fn msg_ai_copied(lang: Language) -> &'static str {
-    match lang {
-        Language::ZhCn => "📋 已复制排错建议到剪贴板，喵！",
-        Language::ZhTw => "📋 已複製排錯建議到剪貼簿，喵！",
-        Language::En => "📋 Copied AI fix to clipboard, nya!",
-        Language::Ja => "📋 対処法をクリップボードにコピーしたにゃ！",
     }
 }
 
@@ -1032,70 +1034,318 @@ pub fn msg_ai_model_clipboard_invalid(lang: Language) -> String {
     }
 }
 
+fn pick_non_repeating_owned(pool: Vec<(Mood, String)>, avoid: Option<&str>) -> (Mood, String) {
+    if pool.len() <= 1 {
+        return pool.into_iter().next().unwrap_or((Mood::Wink, "...".to_string()));
+    }
+    if let Some(prev) = avoid {
+        let count = pool.iter().filter(|(_, t)| t.as_str() != prev).count();
+        if count > 0 {
+            let mut idx = fastrand::usize(..count);
+            for item in pool {
+                if item.1.as_str() != prev {
+                    if idx == 0 {
+                        return item;
+                    }
+                    idx -= 1;
+                }
+            }
+            unreachable!()
+        }
+    }
+    let idx = fastrand::usize(..pool.len());
+    pool.into_iter().nth(idx).unwrap()
+}
+
 pub fn pick_localized_quip(
     lang: Language,
     hw: &HwStatus,
     poke_streak: u32,
     daily_pokes: u32,
     track: Option<&TrackInfo>,
+    avoid: Option<&str>,
 ) -> (Mood, String) {
-    if poke_streak >= 6 {
-        return (
-            Mood::Angry,
-            match lang {
-                Language::ZhCn => format!("连戳 {poke_streak} 下了！！再戳本猫真咬你光标了啊，喵！"),
-                Language::ZhTw => format!("連戳 {poke_streak} 下了！！再戳本貓真咬你游標了啊，喵！"),
-                Language::En => format!("{poke_streak} pokes in a row?! Keep going and I'll bite your cursor, nya!"),
-                Language::Ja => format!("{poke_streak}回連続はやりすぎにゃ！！カーソル噛むにゃ！"),
-            },
-        );
-    }
-    if poke_streak == 4 || poke_streak == 5 {
-        let mood = if fastrand::bool() {
-            Mood::Shock
-        } else {
-            Mood::Cry
+    // Exact streak milestones: special celebratory/hilarious reactions
+    if matches!(poke_streak, 10 | 20 | 30 | 50 | 100) {
+        let milestone = match (lang, poke_streak) {
+            (Language::ZhCn, 10) => (Mood::Sparkle, "🎉 恭喜达成 10 连戳！授予你「黄金戳猫指」称号，喵！".to_string()),
+            (Language::ZhCn, 20) => (Mood::Shock, "⚡ 20 连戳？！你的鼠标左键还好吗，本猫毛都起静电了，喵！".to_string()),
+            (Language::ZhCn, 30) => (Mood::Coffee, "☕ 30 连戳啦！歇口气喝杯咖啡吧，本猫给你递杯子，喵~".to_string()),
+            (Language::ZhCn, 50) => (Mood::Love, "💖 50 连戳成就解锁！好吧承认你真的很喜欢本猫，喵~".to_string()),
+            (Language::ZhCn, _) => (Mood::Laugh, format!("👑 百连戳传说！{poke_streak} 下了，你就是桌面摸鱼之王，喵！")),
+
+            (Language::ZhTw, 10) => (Mood::Sparkle, "🎉 恭喜達成 10 連戳！授予你「黃金戳貓指」稱號，喵！".to_string()),
+            (Language::ZhTw, 20) => (Mood::Shock, "⚡ 20 連戳？！你的滑鼠左鍵還好嗎，本貓毛都起靜電了，喵！".to_string()),
+            (Language::ZhTw, 30) => (Mood::Coffee, "☕ 30 連戳啦！歇口氣喝杯咖啡吧，本貓給你遞杯子，喵~".to_string()),
+            (Language::ZhTw, 50) => (Mood::Love, "💖 50 連戳成就解鎖！好吧承認你真的很喜歡本貓，喵~".to_string()),
+            (Language::ZhTw, _) => (Mood::Laugh, format!("👑 百連戳傳說！{poke_streak} 下了，你就是桌面摸魚之王，喵！")),
+
+            (Language::En, 10) => (Mood::Sparkle, "🎉 10-poke combo! You earned the Golden Finger badge, nya!".to_string()),
+            (Language::En, 20) => (Mood::Shock, "⚡ 20 pokes straight?! Check on your mouse switch — my fur's sparking, nya!".to_string()),
+            (Language::En, 30) => (Mood::Coffee, "☕ 30-poke milestone! Take a breather and sip some coffee with me, nya~".to_string()),
+            (Language::En, 50) => (Mood::Love, "💖 50-poke achievement unlocked! Okay fine, I know you adore me, nya~".to_string()),
+            (Language::En, _) => (Mood::Laugh, format!("👑 Legend! {poke_streak} consecutive pokes — undisputed pro procrastinator, nya!")),
+
+            (Language::Ja, 10) => (Mood::Sparkle, "🎉 10連つつき達成！「黄金の指」の称号を授けるにゃ！".to_string()),
+            (Language::Ja, 20) => (Mood::Shock, "⚡ 20連打？！マウスの寿命大丈夫かにゃ、静電気がバチバチにゃ！".to_string()),
+            (Language::Ja, 30) => (Mood::Coffee, "☕ 30連つつき突破！コーヒーでも飲んでひと休みしようにゃ〜".to_string()),
+            (Language::Ja, 50) => (Mood::Love, "💖 50連つつき解除！はいはい、ボクのこと大好きなのバレてるにゃ〜".to_string()),
+            (Language::Ja, _) => (Mood::Laugh, format!("👑 伝説の{poke_streak}連打！サボり界のチャンピオンにゃ！")),
         };
-        return (
-            mood,
-            match lang {
-                Language::ZhCn => "哇哇别连点啦！毛都要被你撸炸了，先歇会儿，喵！".to_string(),
-                Language::ZhTw => "哇哇別連點啦！毛都要被你擼炸了，先歇會兒，喵！".to_string(),
-                Language::En => "Whoa stop spamming clicks! My fur is all static now, nya!".to_string(),
-                Language::Ja => "わわっ連打やめてにゃ！毛が逆立っちゃうにゃ！".to_string(),
-            },
-        );
+        if avoid != Some(milestone.1.as_str()) {
+            return milestone;
+        }
     }
+
+    // Streak 15+: chaos/ascended phase
+    if poke_streak >= 15 {
+        let pool: Vec<(Mood, String)> = match lang {
+            Language::ZhCn => vec![
+                (Mood::Sparkle, format!("连戳 {poke_streak} 下…本猫已经悟道飞升成赛博猫神了，喵~")),
+                (Mood::Love, format!("今天摸了 {daily_pokes} 次、连戳 {poke_streak} 下，你对我是真爱吧，喵~")),
+                (Mood::Laugh, format!("哈哈哈 {poke_streak} 连击！你的鼠标怕不是装了连发器，喵！")),
+                (Mood::Peace, format!("第 {poke_streak} 下，放弃抵抗，比个耶躺平让你戳了，喵~")),
+                (Mood::Coffee, format!("戳够 {poke_streak} 下了没？先喝口热咖啡手会酸的，喵~")),
+                (Mood::Sleepy, format!("连戳 {poke_streak} 下…摇篮曲一样，本猫都快被戳困了，喵…")),
+                (Mood::Yawn, format!("哈啊…第 {poke_streak} 下，按这么整齐是在打节奏吗，喵~")),
+                (Mood::Shock, format!("警告！连戳 {poke_streak} 下，猫耳雷达已过载冒烟，喵！")),
+                (Mood::Angry, format!("第 {poke_streak} 下了！再戳本猫真要偷偷给你代码加个分号了，喵！")),
+                (Mood::Shy, format!("呜…连戳 {poke_streak} 下，毛都被你揉成棉花糖了啦，喵…")),
+                (Mood::Cry, format!("第 {poke_streak} 下…本猫只是一只无辜的小桌宠啊，喵…")),
+                (Mood::Stare, format!("盯——第 {poke_streak} 下。今天 {daily_pokes} 次全记小本本上了，喵！")),
+            ],
+            Language::ZhTw => vec![
+                (Mood::Sparkle, format!("連戳 {poke_streak} 下…本貓已經悟道飛升成賽博貓神了，喵~")),
+                (Mood::Love, format!("今天摸了 {daily_pokes} 次、連戳 {poke_streak} 下，你對我是真愛吧，喵~")),
+                (Mood::Laugh, format!("哈哈哈 {poke_streak} 連擊！你的滑鼠怕不是裝了連發器，喵！")),
+                (Mood::Peace, format!("第 {poke_streak} 下，放棄抵抗，比個耶躺平讓你戳了，喵~")),
+                (Mood::Coffee, format!("戳夠 {poke_streak} 下了沒？先喝口熱咖啡手會痠的，喵~")),
+                (Mood::Sleepy, format!("連戳 {poke_streak} 下…搖籃曲一樣，本貓都快被戳睏了，喵…")),
+                (Mood::Yawn, format!("哈啊…第 {poke_streak} 下，按這麼整齊是在打節奏嗎，喵~")),
+                (Mood::Shock, format!("警告！連戳 {poke_streak} 下，貓耳雷達已過載冒煙，喵！")),
+                (Mood::Angry, format!("第 {poke_streak} 下了！再戳本貓真要偷偷給你程式碼加個分號了，喵！")),
+                (Mood::Shy, format!("嗚…連戳 {poke_streak} 下，毛都被你揉成棉花糖了啦，喵…")),
+                (Mood::Cry, format!("第 {poke_streak} 下…本貓只是一隻無辜的小桌寵啊，喵…")),
+                (Mood::Stare, format!("盯——第 {poke_streak} 下。今天 {daily_pokes} 次全記小本本上了，喵！")),
+            ],
+            Language::En => vec![
+                (Mood::Sparkle, format!("{poke_streak} pokes… I have ascended into a cyber cat deity, nya~")),
+                (Mood::Love, format!("{daily_pokes} pokes today and a {poke_streak}-streak — true love, nya~")),
+                (Mood::Laugh, format!("Haha {poke_streak}x combo! Did you install an autoclicker, nya?")),
+                (Mood::Peace, format!("Poke #{poke_streak} — I surrender, peace sign mode engaged, nya~")),
+                (Mood::Coffee, format!("Aren't your fingers tired at {poke_streak}? Sip some coffee, nya~")),
+                (Mood::Sleepy, format!("{poke_streak} rhythmic pokes… oddly soothing, getting sleepy, nya…")),
+                (Mood::Yawn, format!("*Yawn*… poke #{poke_streak}, are you practicing a drum beat, nya~")),
+                (Mood::Shock, format!("Alert! {poke_streak} pokes — ear radar overheating, nya!")),
+                (Mood::Angry, format!("Poke #{poke_streak}! Keep going and I'll sneak a stray semicolon into your code, nya!")),
+                (Mood::Shy, format!("M-mercy… {poke_streak} pokes fluffed me into a marshmallow, nya…")),
+                (Mood::Cry, format!("Poke #{poke_streak}… I'm just an innocent little desktop cat, nya…")),
+                (Mood::Stare, format!("*Stare*… #{poke_streak}. Logging all {daily_pokes} pokes today, nya!")),
+            ],
+            Language::Ja => vec![
+                (Mood::Sparkle, format!("{poke_streak}連打…ボクは電脳猫神に昇格したにゃ〜")),
+                (Mood::Love, format!("今日{daily_pokes}回・{poke_streak}連打って、もう愛だにゃ〜")),
+                (Mood::Laugh, format!("あはは{poke_streak}コンボ！連射ツール使ってるにゃ？")),
+                (Mood::Peace, format!("{poke_streak}回目、降参してピースしながら耐えるにゃ〜")),
+                (Mood::Coffee, format!("{poke_streak}回も押して指疲れない？コーヒー飲もうにゃ〜")),
+                (Mood::Sleepy, format!("{poke_streak}連打…子守唄みたいで眠くなってきたにゃ…")),
+                (Mood::Yawn, format!("ふぁぁ…{poke_streak}回目、リズムゲームしてるのかにゃ〜")),
+                (Mood::Shock, format!("警告！{poke_streak}連打で猫耳レーダーが過熱中にゃ！")),
+                (Mood::Angry, format!("{poke_streak}回目！コードにこっそりセミコロン混ぜるにゃ！")),
+                (Mood::Shy, format!("うぅ…{poke_streak}回も撫でられてフワフワになっちゃうにゃ…")),
+                (Mood::Cry, format!("{poke_streak}回目…ボクただの無実なデスクトップ猫なのにゃ…")),
+                (Mood::Stare, format!("じーっ…{poke_streak}回目。今日の{daily_pokes}回ぜんぶメモしたにゃ！")),
+            ],
+        };
+        return pick_non_repeating_owned(pool, avoid);
+    }
+
+    // Streak 10..=14: fourth-wall / bargaining / surrender phase
+    if poke_streak >= 10 {
+        let pool: Vec<(Mood, String)> = match lang {
+            Language::ZhCn => vec![
+                (Mood::Cry, format!("第 {poke_streak} 下了，拿两根小鱼干换我停战行不行，喵…")),
+                (Mood::Shy, format!("别、别戳啦…{poke_streak} 下了，脸都红得发烫了，喵…")),
+                (Mood::Coffee, format!("先停战！喝口咖啡，第 {poke_streak} 下算我请你了，喵~")),
+                (Mood::Yawn, format!("呼…被你戳了 {poke_streak} 下，你到底有没有认真工作啊，喵~")),
+                (Mood::Love, format!("行吧行吧，{poke_streak} 连戳算你诚意满分，勉强让你rua，喵~")),
+                (Mood::Sparkle, format!("打破第四面墙：屏幕那边的你嘴角是不是翘起来了？({poke_streak}下)")),
+                (Mood::Sweat, format!("微动开关在哭泣哦，连戳 {poke_streak} 下手不酸吗，喵…")),
+                (Mood::Laugh, format!("算了不气了，你戳 {poke_streak} 下比打字还卖力呢，喵！")),
+            ],
+            Language::ZhTw => vec![
+                (Mood::Cry, format!("第 {poke_streak} 下了，拿兩根小魚乾換我停戰行不行，喵…")),
+                (Mood::Shy, format!("別、別戳啦…{poke_streak} 下了，臉都紅得發燙了，喵…")),
+                (Mood::Coffee, format!("先停戰！喝口咖啡，第 {poke_streak} 下算我請你了，喵~")),
+                (Mood::Yawn, format!("呼…被你戳了 {poke_streak} 下，你到底有沒有認真工作啊，喵~")),
+                (Mood::Love, format!("行吧行吧，{poke_streak} 連戳算你誠意滿分，勉強讓你rua，喵~")),
+                (Mood::Sparkle, format!("打破第四面牆：螢幕那邊的你嘴角是不是翹起來了？({poke_streak}下)")),
+                (Mood::Sweat, format!("微動開關在哭泣喔，連戳 {poke_streak} 下手不痠嗎，喵…")),
+                (Mood::Laugh, format!("算了不氣了，你戳 {poke_streak} 下比打字還賣力呢，喵！")),
+            ],
+            Language::En => vec![
+                (Mood::Cry, format!("Poke #{poke_streak}… truce for two dried fish treats, okay, nya…")),
+                (Mood::Shy, format!("S-stop it… {poke_streak} pokes is making me blush too hard, nya…")),
+                (Mood::Coffee, format!("Truce! Grab a coffee — poke #{poke_streak} is on the house, nya~")),
+                (Mood::Yawn, format!("Pheww… {poke_streak} pokes, are you getting ANY work done, nya~")),
+                (Mood::Love, format!("Alright alright, {poke_streak} pokes proves dedication. Pets allowed, nya~")),
+                (Mood::Sparkle, format!("Fourth wall check: you're grinning at the screen, aren't you? (#{poke_streak})")),
+                (Mood::Sweat, format!("Your mouse microswitch is begging for mercy at #{poke_streak}, nya…")),
+                (Mood::Laugh, format!("Can't stay mad — you poke harder than you type! (#{poke_streak})")),
+            ],
+            Language::Ja => vec![
+                (Mood::Cry, format!("{poke_streak}回目…煮干し2本で停戦しないかにゃ…")),
+                (Mood::Shy, format!("も、もうやめてにゃ…{poke_streak}回は照れすぎるにゃ…")),
+                (Mood::Coffee, format!("休戦！コーヒー飲んで落ち着こ、{poke_streak}回目はオゴリにゃ〜")),
+                (Mood::Yawn, format!("ふぅ…{poke_streak}回もつついて、仕事進んでるのかにゃ〜")),
+                (Mood::Love, format!("わかったわかった、{poke_streak}連打の熱意に負けたにゃ〜")),
+                (Mood::Sparkle, format!("メタ発言：画面の向こうでニヤニヤしてるでしょ？({poke_streak}回)")),
+                (Mood::Sweat, format!("マウスのスイッチが泣いてるにゃ、{poke_streak}回目だぞ…")),
+                (Mood::Laugh, format!("もう怒れないにゃ、タイピングより全力だにゃ！({poke_streak}回)")),
+            ],
+        };
+        return pick_non_repeating_owned(pool, avoid);
+    }
+
+    // Streak 6..=9: varied escalating reactions
+    if poke_streak >= 6 {
+        let pool: Vec<(Mood, String)> = match lang {
+            Language::ZhCn => vec![
+                (Mood::Angry, format!("连戳 {poke_streak} 下了！！再戳本猫真咬你光标了啊，喵！")),
+                (Mood::Stare, format!("盯——{poke_streak} 下。你是不是以为本猫没脾气，喵？")),
+                (Mood::Sweat, format!("呼哧呼哧…连点 {poke_streak} 下，你这手速该去打音游，喵！")),
+                (Mood::Shock, format!("哇！{poke_streak} 连击，呆毛都要被你震飞了，喵！")),
+                (Mood::Laugh, format!("噗，{poke_streak} 连戳！今天键盘没鼠标忙吧，喵~")),
+                (Mood::Paw, format!("举爪喊停！{poke_streak} 下达标，再点要收加班费了，喵！")),
+                (Mood::Cry, format!("呜哇…连戳 {poke_streak} 下，头都快被戳晕啦，喵…")),
+                (Mood::Think, format!("嗯…连续戳了 {poke_streak} 下，是不是在逃避某个 Bug，喵？")),
+            ],
+            Language::ZhTw => vec![
+                (Mood::Angry, format!("連戳 {poke_streak} 下了！！再戳本貓真咬你游標了啊，喵！")),
+                (Mood::Stare, format!("盯——{poke_streak} 下。你是不是以為本貓沒脾氣，喵？")),
+                (Mood::Sweat, format!("呼哧呼哧…連點 {poke_streak} 下，你這手速該去打音遊，喵！")),
+                (Mood::Shock, format!("哇！{poke_streak} 連擊，呆毛都要被你震飛了，喵！")),
+                (Mood::Laugh, format!("噗，{poke_streak} 連戳！今天鍵盤沒滑鼠忙吧，喵~")),
+                (Mood::Paw, format!("舉爪喊停！{poke_streak} 下達標，再點要收加班費了，喵！")),
+                (Mood::Cry, format!("嗚哇…連戳 {poke_streak} 下，頭都快被戳暈啦，喵…")),
+                (Mood::Think, format!("嗯…連續戳了 {poke_streak} 下，是不是在逃避某個 Bug，喵？")),
+            ],
+            Language::En => vec![
+                (Mood::Angry, format!("{poke_streak} pokes in a row?! Keep going and I'll bite your cursor, nya!")),
+                (Mood::Stare, format!("*Stare*… {poke_streak}. Think I won't plot revenge, nya?")),
+                (Mood::Sweat, format!("Whoa {poke_streak} clicks — go play a rhythm game with that APM, nya!")),
+                (Mood::Shock, format!("Yikes! {poke_streak}x combo nearly launched my ahoge off, nya!")),
+                (Mood::Laugh, format!("Hehe {poke_streak} pokes! Your mouse is busier than your keyboard today, nya~")),
+                (Mood::Paw, format!("Paw up! Limit reached at {poke_streak} — next one costs overtime treats, nya!")),
+                (Mood::Cry, format!("Oof… {poke_streak} pokes straight, my head is spinning, nya…")),
+                (Mood::Think, format!("Hmm… {poke_streak} pokes in a row. Dodging a scary bug, nya?")),
+            ],
+            Language::Ja => vec![
+                (Mood::Angry, format!("{poke_streak}回連続はやりすぎにゃ！！カーソル噛むにゃ！")),
+                (Mood::Stare, format!("じーっ…{poke_streak}回。怒らないと思ってるのかにゃ？")),
+                (Mood::Sweat, format!("{poke_streak}連打とか、その速さで音ゲーやってきてにゃ！")),
+                (Mood::Shock, format!("ひゃっ！{poke_streak}コンボでアホ毛が飛んでくにゃ！")),
+                (Mood::Laugh, format!("ぷっ、{poke_streak}連打！今日はキーボードよりマウスが忙しいにゃ〜")),
+                (Mood::Paw, format!("ストップ！{poke_streak}回で規定達成、次は残業代もらうにゃ！")),
+                (Mood::Cry, format!("うぅ…{poke_streak}回連続で目が回ってきたにゃ…")),
+                (Mood::Think, format!("んー…{poke_streak}連打って、難しいバグから逃避中にゃ？")),
+            ],
+        };
+        return pick_non_repeating_owned(pool, avoid);
+    }
+
+    // Streak 4..=5
+    if poke_streak == 4 || poke_streak == 5 {
+        let pool: Vec<(Mood, String)> = match lang {
+            Language::ZhCn => vec![
+                (Mood::Shock, "哇哇别连点啦！毛都要被你撸炸了，先歇会儿，喵！".to_string()),
+                (Mood::Cry, "呜…怎么连着戳我，本猫今天很乖的呀，喵…".to_string()),
+                (Mood::Sweat, "慢点慢点！你手指装了弹簧吗，喵…".to_string()),
+                (Mood::Shy, "喂…连着戳这么多下，会害羞的啦，喵…".to_string()),
+                (Mood::Paw, "举起肉垫防御！不许再偷袭本猫了，喵！".to_string()),
+                (Mood::Angry, "哼！再连点就要收你小鱼干当精神损失费了，喵！".to_string()),
+            ],
+            Language::ZhTw => vec![
+                (Mood::Shock, "哇哇別連點啦！毛都要被你擼炸了，先歇會兒，喵！".to_string()),
+                (Mood::Cry, "嗚…怎麼連著戳我，本貓今天很乖的呀，喵…".to_string()),
+                (Mood::Sweat, "慢點慢點！你手指裝了彈簧嗎，喵…".to_string()),
+                (Mood::Shy, "喂…連著戳這麼多下，會害羞的啦，喵…".to_string()),
+                (Mood::Paw, "舉起肉墊防禦！不許再偷襲本貓了，喵！".to_string()),
+                (Mood::Angry, "哼！再連點就要收你小魚乾當精神損失費了，喵！".to_string()),
+            ],
+            Language::En => vec![
+                (Mood::Shock, "Whoa stop spamming clicks! My fur is all static now, nya!".to_string()),
+                (Mood::Cry, "Sniff… why keep poking me, I've been a good cat today, nya…".to_string()),
+                (Mood::Sweat, format!("Easy easy! Are your fingers spring-loaded? ({poke_streak}x)")),
+                (Mood::Shy, "H-hey… poking me this much is embarrassing, nya…".to_string()),
+                (Mood::Paw, "Paws up, shield mode! No more sneak attacks, nya!".to_string()),
+                (Mood::Angry, "Hmph! One more spam click and I'm charging a fish-treat tax, nya!".to_string()),
+            ],
+            Language::Ja => vec![
+                (Mood::Shock, "わわっ連打やめてにゃ！毛が逆立っちゃうにゃ！".to_string()),
+                (Mood::Cry, "うぅ…なんで連打するのにゃ、今日お利口だったのにゃ…".to_string()),
+                (Mood::Sweat, "ゆっくり押してにゃ！指にバネでも入ってるのかにゃ…".to_string()),
+                (Mood::Shy, "も、もう…連続でつつくのは照れるにゃ…".to_string()),
+                (Mood::Paw, format!("肉球ガード発動！不意打ち禁止にゃ！({poke_streak}回)")),
+                (Mood::Angry, "ふんっ！これ以上連打したら煮干し代請求するにゃ！".to_string()),
+            ],
+        };
+        return pick_non_repeating_owned(pool, avoid);
+    }
+
+    // Streak 3
     if poke_streak == 3 {
-        return (
-            Mood::Laugh,
-            match lang {
-                Language::ZhCn => format!("今天都摸 {daily_pokes} 次头了，是有多无聊啊你，喵~"),
-                Language::ZhTw => format!("今天都摸 {daily_pokes} 次頭了，是有多無聊啊你，喵~"),
-                Language::En => format!("{daily_pokes} headpats today already — procrastinating, nya~?"),
-                Language::Ja => format!("今日もう {daily_pokes} 回も撫でてるにゃ、暇なのかにゃ〜？"),
-            },
-        );
+        let pool: Vec<(Mood, String)> = match lang {
+            Language::ZhCn => vec![
+                (Mood::Laugh, format!("今天都摸 {daily_pokes} 次头了，是有多无聊啊你，喵~")),
+                (Mood::Wink, "三连戳达成！这是在跟我打暗号吗，喵~".to_string()),
+                (Mood::Stare, "盯——突然连戳三下，是不是想偷偷摸鱼，喵？".to_string()),
+                (Mood::Shy, "唔…一下两下三下，耳朵都要被你揉软了，喵…".to_string()),
+                (Mood::Think, format!("第 {daily_pokes} 次互动啦，要不要本猫给你泡杯咖啡？喵~")),
+            ],
+            Language::ZhTw => vec![
+                (Mood::Laugh, format!("今天都摸 {daily_pokes} 次頭了，是有多無聊啊你，喵~")),
+                (Mood::Wink, "三連戳達成！這是在跟我打暗號嗎，喵~".to_string()),
+                (Mood::Stare, "盯——突然連戳三下，是不是想偷偷摸魚，喵？".to_string()),
+                (Mood::Shy, "唔…一下兩下三下，耳朵都要被你揉軟了，喵…".to_string()),
+                (Mood::Think, format!("第 {daily_pokes} 次互動啦，要不要本貓給你泡杯咖啡？喵~")),
+            ],
+            Language::En => vec![
+                (Mood::Laugh, format!("{daily_pokes} headpats today already — procrastinating, nya~?")),
+                (Mood::Wink, "Triple poke! Is that a secret Morse code, nya~".to_string()),
+                (Mood::Stare, "*Stare*… three pokes in a row. Taking a sneaky break, nya?".to_string()),
+                (Mood::Shy, "One, two, three… careful, my ears are ticklish, nya…".to_string()),
+                (Mood::Think, format!("Interaction #{daily_pokes} today — should I brew coffee, nya~")),
+            ],
+            Language::Ja => vec![
+                (Mood::Laugh, format!("今日もう {daily_pokes} 回も撫でてるにゃ、暇なのかにゃ〜？")),
+                (Mood::Wink, "3連つつき！秘密のモールス信号かにゃ〜".to_string()),
+                (Mood::Stare, "じーっ…急に3連打、サボりたいだけじゃにゃいの？".to_string()),
+                (Mood::Shy, "いち、に、さん…耳がくすぐったいにゃ…".to_string()),
+                (Mood::Think, format!("本日{daily_pokes}回目のタップにゃ、コーヒー淹れよっかにゃ〜")),
+            ],
+        };
+        return pick_non_repeating_owned(pool, avoid);
     }
 
     if let Some(tr) = track {
         if fastrand::f64() < 0.25 {
             let s = tr.format_short();
-            return (
-                Mood::Music,
-                match lang {
-                    Language::ZhCn => format!("耳机里正放着 {s} 呢，本猫跟着晃脑袋中，喵~"),
-                    Language::ZhTw => format!("耳機裡正放著 {s} 呢，本貓跟著晃腦袋中，喵~"),
-                    Language::En => format!("Jamming to {s} right now, nya~"),
-                    Language::Ja => format!("今 {s} を聴きながらノリノリにゃ〜"),
-                },
-            );
+            let msg = match lang {
+                Language::ZhCn => format!("耳机里正放着 {s} 呢，本猫跟着晃脑袋中，喵~"),
+                Language::ZhTw => format!("耳機裡正放著 {s} 呢，本貓跟著晃腦袋中，喵~"),
+                Language::En => format!("Jamming to {s} right now, nya~"),
+                Language::Ja => format!("今 {s} を聴きながらノリノリにゃ〜"),
+            };
+            if avoid != Some(msg.as_str()) {
+                return (Mood::Music, msg);
+            }
         }
     }
 
     let hw_str = format_hw_summary(lang, hw);
-    let quips: [(Mood, String); 15] = match lang {
-        Language::ZhCn => [
+    let quips: Vec<(Mood, String)> = match lang {
+        Language::ZhCn => vec![
             (Mood::Wink, format!("戳我干嘛？当前 {hw_str}，还挺稳的嘛，喵~")),
             (Mood::Stare, "别光顾着戳猫，刚才敲的代码编译过了没，喵？".to_string()),
             (Mood::Peace, "比个耶！今天折腾系统还算顺利吧，喵！".to_string()),
@@ -1112,7 +1362,7 @@ pub fn pick_localized_quip(
             (Mood::Love, "给认真写代码的你比个心！今天也辛苦啦，喵~".to_string()),
             (Mood::Coffee, "端杯热咖啡续续命，记得起身伸个懒腰喝口水哦，喵~".to_string()),
         ],
-        Language::ZhTw => [
+        Language::ZhTw => vec![
             (Mood::Wink, format!("戳我幹嘛？目前 {hw_str}，還挺穩的嘛，喵~")),
             (Mood::Stare, "別光顧著戳貓，剛才敲的程式碼編譯過了沒，喵？".to_string()),
             (Mood::Peace, "比個耶！今天折騰系統還算順利吧，喵！".to_string()),
@@ -1129,7 +1379,7 @@ pub fn pick_localized_quip(
             (Mood::Love, "給認真寫程式碼的你比個心！今天也辛苦啦，喵~".to_string()),
             (Mood::Coffee, "端杯熱咖啡續續命，記得起身伸個懶腰喝口水喔，喵~".to_string()),
         ],
-        Language::En => [
+        Language::En => vec![
             (Mood::Wink, format!("Why poke me? {hw_str} — running smooth, nya~")),
             (Mood::Stare, "Quit poking the cat — did your last build even compile, nya?".to_string()),
             (Mood::Peace, "Peace sign! Hope your workflow is going smoothly today, nya!".to_string()),
@@ -1146,7 +1396,7 @@ pub fn pick_localized_quip(
             (Mood::Love, "Sending you a big heart for working so hard today, nya~".to_string()),
             (Mood::Coffee, "Sipping a hot coffee — remember to stretch and hydrate too, nya~".to_string()),
         ],
-        Language::Ja => [
+        Language::Ja => vec![
             (Mood::Wink, format!("つついてどうしたにゃ？{hw_str}、快調だにゃ〜")),
             (Mood::Stare, "猫をつついてる場合かにゃ？さっきのコード通ったかにゃ？".to_string()),
             (Mood::Peace, "ピース！今日も開発は順調かにゃ？".to_string()),
@@ -1164,8 +1414,7 @@ pub fn pick_localized_quip(
             (Mood::Coffee, "ホットコーヒーで一息ついてるにゃ、キミも少し休憩してにゃ〜".to_string()),
         ],
     };
-    let idx = fastrand::usize(..quips.len());
-    quips[idx].clone()
+    pick_non_repeating_owned(quips, avoid)
 }
 
 #[cfg(test)]
@@ -1194,7 +1443,12 @@ mod tests {
             let ui = ui_strings(l);
             assert!(!ui.app_title.is_empty());
             assert!(!ui.row_language.is_empty());
+            assert!(!ui.ai_dialog_title.is_empty());
+            assert!(!ui.btn_copy_fix.is_empty());
+            assert!(!ui.btn_copied.is_empty());
+            assert!(!ui.btn_close.is_empty());
             assert!(!msg_welcome(l).is_empty());
+            assert!(!msg_welcome(l).to_ascii_lowercase().contains("180hz"));
         }
     }
 }

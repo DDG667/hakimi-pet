@@ -4,12 +4,16 @@ pub mod theme;
 
 use crate::core::pet::{PetState, SurfaceLayout};
 use crate::render::sprites::SpriteStore;
-use crate::render::text::{MenuHitTarget, MenuRenderInput, TextRenderer};
+use crate::render::text::{
+    AiDialogHitTarget, AiDialogRenderInput, MenuHitTarget, MenuRenderInput, TextRenderer,
+};
 use tiny_skia::{Color, FilterQuality, Pixmap, PixmapPaint, Transform};
 
 pub struct FrameLayout {
     pub layout: SurfaceLayout,
     pub menu_targets: Vec<MenuHitTarget>,
+    pub dialog_targets: Vec<AiDialogHitTarget>,
+    pub dialog_max_scroll_y: i32,
     pub phys_w: u32,
     pub phys_h: u32,
 }
@@ -31,10 +35,12 @@ impl Renderer {
 
     pub fn compute_frame_layout(&mut self, pet: &PetState, monitor_scale: f64) -> FrameLayout {
         if pet.is_hidden() {
-            let layout = pet.compute_layout(None, None);
+            let layout = pet.compute_layout(None, None, None);
             return FrameLayout {
                 layout,
                 menu_targets: Vec::new(),
+                dialog_targets: Vec::new(),
+                dialog_max_scroll_y: 0,
                 phys_w: 1,
                 phys_h: 1,
             };
@@ -43,10 +49,13 @@ impl Renderer {
         let av = pet.avatar_size();
         self.sprites.set_target_size(av, monitor_scale);
 
-        let bubble_size = pet
-            .bubble
-            .as_ref()
-            .map(|b| self.text.measure_bubble_size(&b.text, monitor_scale));
+        let bubble_size = if pet.ai_dialog.is_some() {
+            None
+        } else {
+            pet.bubble
+                .as_ref()
+                .map(|b| self.text.measure_bubble_size(&b.text, monitor_scale))
+        };
 
         let (menu_size, menu_targets) = if pet.menu_open {
             let input = MenuRenderInput {
@@ -70,7 +79,23 @@ impl Renderer {
             (None, Vec::new())
         };
 
-        let layout = pet.compute_layout(bubble_size, menu_size);
+        let (dialog_size, dialog_targets, dialog_max_scroll_y) = if let Some(dlg) = &pet.ai_dialog {
+            let input = AiDialogRenderInput {
+                lang: pet.lang(),
+                dialog: dlg,
+                hovered_idx: pet.ai_dialog_hover,
+            };
+            let d = self.text.get_ai_dialog(&input, monitor_scale);
+            (
+                Some((d.graphic.logical_w, d.graphic.logical_h)),
+                d.targets.clone(),
+                d.max_scroll_y,
+            )
+        } else {
+            (None, Vec::new(), 0)
+        };
+
+        let layout = pet.compute_layout(bubble_size, menu_size, dialog_size);
         let phys_w = ((layout.surf_w as f64) * monitor_scale)
             .round()
             .max(1.0) as u32;
@@ -81,6 +106,8 @@ impl Renderer {
         FrameLayout {
             layout,
             menu_targets,
+            dialog_targets,
+            dialog_max_scroll_y,
             phys_w,
             phys_h,
         }
@@ -219,6 +246,37 @@ impl Renderer {
             }
         }
 
+        // 4. AI Detailed Diagnosis Dialog
+        if let (Some(dlg), Some(rect)) = (&pet.ai_dialog, frame.layout.dialog_rect) {
+            let px = ((rect.x as f64) * monitor_scale).round() as i32;
+            let py = ((rect.y as f64) * monitor_scale).round() as i32;
+            if let Some(d) = self.text.last_cached_dialog() {
+                self.canvas.draw_pixmap(
+                    px,
+                    py,
+                    d.graphic.pixmap.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                let input = AiDialogRenderInput {
+                    lang: pet.lang(),
+                    dialog: dlg,
+                    hovered_idx: pet.ai_dialog_hover,
+                };
+                let d = self.text.get_ai_dialog(&input, monitor_scale);
+                self.canvas.draw_pixmap(
+                    px,
+                    py,
+                    d.graphic.pixmap.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+
         self.canvas.data()
     }
 }
@@ -332,6 +390,37 @@ mod tests {
             assert_eq!(mdl_frame.menu_targets.len(), expected_models);
             let m_rgba = renderer.render_frame(&pet, &mdl_frame, 1.6, 0);
             assert_eq!(m_rgba.len(), (mdl_frame.phys_w * mdl_frame.phys_h * 4) as usize);
+        }
+
+        // Verify AI Diagnosis Dialog across all 4 languages (including scrollable content & copied state)
+        use crate::core::pet::{AiDialogAction, AiDialogState};
+        pet.menu_open = false;
+        let long_detail = (1..=30)
+            .map(|i| format!("Step {i}: Run `cargo check --all-targets` and inspect diagnostics."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for lang_code in ["zh-CN", "zh-TW", "en", "ja"] {
+            pet.config.language = lang_code.to_string();
+            let ui = crate::core::i18n::ui_strings(pet.lang());
+            pet.ai_dialog = Some(AiDialogState {
+                title: ui.ai_dialog_title.to_string(),
+                summary: "编译出错啦，喵~".to_string(),
+                detail: long_detail.clone(),
+                copy_text: long_detail.clone(),
+                copied: lang_code == "en",
+                scroll_y: 40,
+                max_scroll_y: 0,
+            });
+            let dlg_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(dlg_frame.dialog_targets.len(), 3);
+            assert_eq!(dlg_frame.dialog_targets[0].action, AiDialogAction::Close);
+            assert_eq!(dlg_frame.dialog_targets[1].action, AiDialogAction::Copy);
+            assert_eq!(dlg_frame.dialog_targets[2].action, AiDialogAction::Close);
+            assert!(dlg_frame.dialog_max_scroll_y > 0, "expected scrollable detail");
+            assert!(dlg_frame.layout.dialog_rect.is_some());
+            assert!(dlg_frame.layout.bubble_rect.is_none());
+            let d_rgba = renderer.render_frame(&pet, &dlg_frame, 1.6, 0);
+            assert_eq!(d_rgba.len(), (dlg_frame.phys_w * dlg_frame.phys_h * 4) as usize);
         }
     }
 }

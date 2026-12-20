@@ -8,13 +8,15 @@ use crate::core::config::{
 };
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_welcome};
 use crate::core::mood::Mood;
-use crate::core::pet::{MenuAction, PetState, Rect, SliderKind, StateOutcome, SurfaceLayout};
+use crate::core::pet::{
+    AiDialogAction, MenuAction, PetState, Rect, SliderKind, StateOutcome, SurfaceLayout,
+};
 use crate::core::update::{UpdateStatus, check_latest_release};
 use crate::platform::{HwStatus, TrackInfo};
 use crate::platform::linux::ipc::{IpcEvent, PidLock, spawn_ipc_server};
 use crate::platform::linux::media::spawn_mpris_listener;
 use crate::platform::linux::sysmon::{LinuxSysMon, read_ram_pct};
-use crate::render::text::MenuHitTarget;
+use crate::render::text::{AiDialogHitTarget, MenuHitTarget};
 use crate::render::{Renderer, copy_rgba_to_bgra};
 use calloop::channel::{self, Event as ChannelEvent};
 use calloop::signals::{Signal, Signals};
@@ -130,6 +132,7 @@ struct App {
 
     last_layout: Option<SurfaceLayout>,
     last_menu_targets: Vec<MenuHitTarget>,
+    last_dialog_targets: Vec<AiDialogHitTarget>,
     last_input_rects: Vec<Rect>,
     last_margins: (i32, i32),
     last_surf_size: (i32, i32),
@@ -154,6 +157,9 @@ struct App {
     bubble_timer_token: Option<RegistrationToken>,
     menu_leave_token: Option<RegistrationToken>,
     anim_timer_token: Option<RegistrationToken>,
+    scroll_passthrough: bool,
+    scroll_passthrough_token: Option<RegistrationToken>,
+    last_scroll_restore: Option<Instant>,
 }
 
 pub fn run_daemon() -> Result<(), String> {
@@ -340,6 +346,7 @@ pub fn run_daemon() -> Result<(), String> {
         dirty: true,
         last_layout: None,
         last_menu_targets: Vec::new(),
+        last_dialog_targets: Vec::new(),
         last_input_rects: Vec::new(),
         last_margins: (
             init_frame.layout.eff_margin_right,
@@ -363,6 +370,9 @@ pub fn run_daemon() -> Result<(), String> {
         bubble_timer_token: None,
         menu_leave_token: None,
         anim_timer_token: None,
+        scroll_passthrough: false,
+        scroll_passthrough_token: None,
+        last_scroll_restore: None,
     };
 
     app.schedule_bubble_timer(Duration::from_secs(6));
@@ -596,6 +606,80 @@ impl App {
         None
     }
 
+    fn hit_dialog_target(&self, x: f64, y: f64) -> Option<(usize, AiDialogAction)> {
+        let lay = self.last_layout.as_ref()?;
+        let d_rect = lay.dialog_rect?;
+        if !d_rect.contains(x, y) {
+            return None;
+        }
+        let lx = x - d_rect.x as f64;
+        let ly = y - d_rect.y as f64;
+        for (idx, target) in self.last_dialog_targets.iter().enumerate() {
+            if target.rect.contains(lx, ly) {
+                return Some((idx, target.action));
+            }
+        }
+        None
+    }
+
+    fn set_empty_input_region_now(&mut self) {
+        if let Ok(region) = Region::new(&self.compositor) {
+            self.layer
+                .wl_surface()
+                .set_input_region(Some(region.wl_region()));
+            self.layer.commit();
+            self.last_input_rects.clear();
+        }
+    }
+
+    fn restore_input_region_now(&mut self) {
+        let target = if self.pet.is_hidden() {
+            Vec::new()
+        } else {
+            self.last_layout
+                .as_ref()
+                .map(|l| l.input_rects.clone())
+                .unwrap_or_default()
+        };
+        if self.last_input_rects != target {
+            if let Ok(region) = Region::new(&self.compositor) {
+                for r in &target {
+                    region.add(r.x, r.y, r.w, r.h);
+                }
+                self.layer
+                    .wl_surface()
+                    .set_input_region(Some(region.wl_region()));
+                self.layer.commit();
+            }
+            self.last_input_rects = target;
+        }
+    }
+
+    fn activate_scroll_passthrough(&mut self) {
+        self.scroll_passthrough = true;
+        self.set_empty_input_region_now();
+        if let Some(tok) = self.scroll_passthrough_token.take() {
+            self.loop_handle.remove(tok);
+        }
+        let dur = if self
+            .last_scroll_restore
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_millis(900)
+        };
+        if let Ok(tok) = self.loop_handle.insert_source(Timer::from_duration(dur), |_, _, app| {
+            app.scroll_passthrough_token = None;
+            app.scroll_passthrough = false;
+            app.last_scroll_restore = Some(Instant::now());
+            app.restore_input_region_now();
+            TimeoutAction::Drop
+        }) {
+            self.scroll_passthrough_token = Some(tok);
+        }
+    }
+
     fn slider_ratio_at_x(&self, kind: SliderKind, x: f64) -> Option<f32> {
         let lay = self.last_layout.as_ref()?;
         let m_rect = lay.menu_rect?;
@@ -652,6 +736,9 @@ impl App {
     fn redraw_core(&mut self, request_commit: bool) {
         self.dirty = false;
         let frame = self.renderer.compute_frame_layout(&self.pet, self.scale);
+        if let Some(dlg) = self.pet.ai_dialog.as_mut() {
+            dlg.max_scroll_y = frame.dialog_max_scroll_y;
+        }
         let float_px = self.pet.current_float_px();
         let rgba = self
             .renderer
@@ -691,7 +778,7 @@ impl App {
             self.layer.wl_surface().set_buffer_scale(self.int_scale);
         }
 
-        let target_input_rects = if self.pet.is_hidden() {
+        let target_input_rects = if self.pet.is_hidden() || self.scroll_passthrough {
             Vec::new()
         } else {
             frame.layout.input_rects.clone()
@@ -730,6 +817,7 @@ impl App {
         }
 
         self.last_menu_targets = frame.menu_targets;
+        self.last_dialog_targets = frame.dialog_targets;
         self.last_layout = Some(frame.layout);
     }
 }
@@ -954,6 +1042,7 @@ impl PointerHandler for App {
                     if self.pet.dragging {
                         self.set_cursor(Shape::Grabbing);
                     } else if self.hit_menu_target(ev.position.0, ev.position.1).is_some()
+                        || self.hit_dialog_target(ev.position.0, ev.position.1).is_some()
                         || (self.pet.bubble_is_actionable()
                             && self
                                 .last_layout
@@ -983,6 +1072,10 @@ impl PointerHandler for App {
                     }
                     if self.pet.menu_hover.is_some() && self.pet.active_slider.is_none() {
                         self.pet.menu_hover = None;
+                        self.dirty = true;
+                    }
+                    if self.pet.ai_dialog_hover.is_some() {
+                        self.pet.ai_dialog_hover = None;
                         self.dirty = true;
                     }
                 }
@@ -1030,6 +1123,17 @@ impl PointerHandler for App {
                         let new_hover = self.hit_menu_target(mx, my).map(|(i, _, _)| i);
                         if new_hover != self.pet.menu_hover {
                             self.pet.menu_hover = new_hover;
+                            self.dirty = true;
+                        }
+                        self.set_cursor(if new_hover.is_some() {
+                            Shape::Pointer
+                        } else {
+                            Shape::Default
+                        });
+                    } else if self.pet.ai_dialog.is_some() {
+                        let new_hover = self.hit_dialog_target(mx, my).map(|(i, _)| i);
+                        if new_hover != self.pet.ai_dialog_hover {
+                            self.pet.ai_dialog_hover = new_hover;
                             self.dirty = true;
                         }
                         self.set_cursor(if new_hover.is_some() {
@@ -1086,6 +1190,21 @@ impl PointerHandler for App {
                                     self.apply_outcome(out);
                                     self.set_cursor(Shape::Default);
                                 }
+                            }
+                            continue;
+                        }
+
+                        if self.pet.ai_dialog.is_some()
+                            && self
+                                .last_layout
+                                .as_ref()
+                                .and_then(|l| l.dialog_rect)
+                                .is_some_and(|r| r.contains(px, py))
+                        {
+                            if let Some((_, action)) = self.hit_dialog_target(px, py) {
+                                let out = self.pet.execute_ai_dialog_action(action);
+                                self.apply_outcome(out);
+                                self.set_cursor(Shape::Default);
                             }
                             continue;
                         }
@@ -1162,65 +1281,99 @@ impl PointerHandler for App {
                         }
                     }
                 }
-                PointerEventKind::Axis { vertical, .. } => {
+                PointerEventKind::Axis {
+                    horizontal,
+                    vertical,
+                    ..
+                } => {
                     let delta = axis_scroll_steps(vertical);
-                    if delta.abs() > 0.01 {
-                        enum WheelHit {
-                            Slider(SliderKind),
-                            Action(MenuAction),
+                    let h_delta = axis_scroll_steps(horizontal);
+                    if delta.abs() <= 0.01 && h_delta.abs() <= 0.01 {
+                        continue;
+                    }
+                    let over_scrollable_dialog = self
+                        .pet
+                        .ai_dialog
+                        .as_ref()
+                        .is_some_and(|d| d.max_scroll_y > 0)
+                        && self
+                            .last_layout
+                            .as_ref()
+                            .and_then(|l| l.dialog_rect)
+                            .is_some_and(|r| r.contains(self.pointer_pos.0, self.pointer_pos.1));
+                    if over_scrollable_dialog && delta.abs() > 0.01 {
+                        if self.pet.scroll_ai_dialog((delta * 32.0).round() as i32) {
+                            self.dirty = true;
                         }
-                        let hit = match self.hit_menu_target(self.pointer_pos.0, self.pointer_pos.1)
-                        {
-                            Some((_, MenuHitTarget::Slider { kind, .. }, _)) => {
-                                Some(WheelHit::Slider(*kind))
+                        continue;
+                    }
+                    if self.pet.menu_open {
+                        if delta.abs() > 0.01 {
+                            enum WheelHit {
+                                Slider(SliderKind),
+                                Action(MenuAction),
                             }
-                            Some((_, MenuHitTarget::Click { action, .. }, _)) => match action {
-                                MenuAction::OpenAiProviders => Some(WheelHit::Action(
-                                    if delta < 0.0 {
-                                        MenuAction::CycleAiProviderPrev
-                                    } else {
-                                        MenuAction::CycleAiProvider
-                                    },
-                                )),
-                                MenuAction::OpenAiFormats => Some(WheelHit::Action(
-                                    if delta < 0.0 {
-                                        MenuAction::CycleAiFormatPrev
-                                    } else {
-                                        MenuAction::CycleAiFormat
-                                    },
-                                )),
-                                MenuAction::OpenAiModels => Some(WheelHit::Action(
-                                    if delta < 0.0 {
-                                        MenuAction::CycleAiModelPrev
-                                    } else {
-                                        MenuAction::CycleAiModel
-                                    },
-                                )),
-                                MenuAction::CycleAiMemoryTurns => Some(WheelHit::Action(
-                                    if delta < 0.0 {
-                                        MenuAction::CycleAiMemoryTurnsPrev
-                                    } else {
-                                        MenuAction::CycleAiMemoryTurns
-                                    },
-                                )),
-                                _ => None,
-                            },
-                            None => None,
-                        };
-                        match hit {
-                            Some(WheelHit::Slider(kind)) => {
-                                let step = if delta < 0.0 { 0.04 } else { -0.04 };
-                                let cur_ratio = self.pet.slider_ratio(kind);
-                                let mut out = self.pet.apply_slider_value(kind, cur_ratio + step);
-                                out.save_config = true;
-                                self.apply_outcome(out);
+                            let hit =
+                                match self.hit_menu_target(self.pointer_pos.0, self.pointer_pos.1) {
+                                    Some((_, MenuHitTarget::Slider { kind, .. }, _)) => {
+                                        Some(WheelHit::Slider(*kind))
+                                    }
+                                    Some((_, MenuHitTarget::Click { action, .. }, _)) => {
+                                        match action {
+                                            MenuAction::OpenAiProviders => Some(WheelHit::Action(
+                                                if delta < 0.0 {
+                                                    MenuAction::CycleAiProviderPrev
+                                                } else {
+                                                    MenuAction::CycleAiProvider
+                                                },
+                                            )),
+                                            MenuAction::OpenAiFormats => Some(WheelHit::Action(
+                                                if delta < 0.0 {
+                                                    MenuAction::CycleAiFormatPrev
+                                                } else {
+                                                    MenuAction::CycleAiFormat
+                                                },
+                                            )),
+                                            MenuAction::OpenAiModels => Some(WheelHit::Action(
+                                                if delta < 0.0 {
+                                                    MenuAction::CycleAiModelPrev
+                                                } else {
+                                                    MenuAction::CycleAiModel
+                                                },
+                                            )),
+                                            MenuAction::CycleAiMemoryTurns => Some(WheelHit::Action(
+                                                if delta < 0.0 {
+                                                    MenuAction::CycleAiMemoryTurnsPrev
+                                                } else {
+                                                    MenuAction::CycleAiMemoryTurns
+                                                },
+                                            )),
+                                            _ => None,
+                                        }
+                                    }
+                                    None => None,
+                                };
+                            match hit {
+                                Some(WheelHit::Slider(kind)) => {
+                                    let step = if delta < 0.0 { 0.04 } else { -0.04 };
+                                    let cur_ratio = self.pet.slider_ratio(kind);
+                                    let mut out =
+                                        self.pet.apply_slider_value(kind, cur_ratio + step);
+                                    out.save_config = true;
+                                    self.apply_outcome(out);
+                                }
+                                Some(WheelHit::Action(act)) => {
+                                    let out = self.pet.execute_menu_action(act);
+                                    self.apply_outcome(out);
+                                }
+                                None => {}
                             }
-                            Some(WheelHit::Action(act)) => {
-                                let out = self.pet.execute_menu_action(act);
-                                self.apply_outcome(out);
-                            }
-                            None => {}
                         }
+                    } else if !self.pet.dragging
+                        && !self.left_pressed
+                        && self.pet.active_slider.is_none()
+                    {
+                        self.activate_scroll_passthrough();
                     }
                 }
             }

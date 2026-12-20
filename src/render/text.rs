@@ -7,7 +7,7 @@ use crate::core::i18n::{
     ui_strings,
 };
 use crate::core::mood::BubbleStyle;
-use crate::core::pet::{MenuAction, MenuPage, Rect, SliderKind};
+use crate::core::pet::{AiDialogAction, AiDialogState, MenuAction, MenuPage, Rect, SliderKind};
 use crate::core::update::{APP_AUTHOR, APP_REPO_SHORT, APP_VERSION, UpdateStatus};
 use crate::platform::HwStatus;
 use crate::render::theme::{self, col};
@@ -46,6 +46,36 @@ pub enum MenuHitTarget {
 pub struct CachedMenu {
     pub graphic: CachedGraphic,
     pub targets: Vec<MenuHitTarget>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiDialogHitTarget {
+    pub rect: Rect,
+    pub action: AiDialogAction,
+}
+
+pub struct CachedDialog {
+    pub graphic: CachedGraphic,
+    pub targets: Vec<AiDialogHitTarget>,
+    pub max_scroll_y: i32,
+}
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct AiDialogKey {
+    lang: Language,
+    title: String,
+    summary: String,
+    detail: String,
+    copied: bool,
+    scroll_y: i32,
+    hovered_idx: Option<usize>,
+    scale_120: u32,
+}
+
+pub struct AiDialogRenderInput<'a> {
+    pub lang: Language,
+    pub dialog: &'a AiDialogState,
+    pub hovered_idx: Option<usize>,
 }
 
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -147,6 +177,8 @@ pub struct TextRenderer {
     bubble_cache: HashMap<BubbleKey, CachedGraphic>,
     menu_cache: HashMap<MenuKey, CachedMenu>,
     last_menu_key: Option<MenuKey>,
+    dialog_cache: HashMap<AiDialogKey, CachedDialog>,
+    last_dialog_key: Option<AiDialogKey>,
 }
 
 impl TextRenderer {
@@ -157,6 +189,8 @@ impl TextRenderer {
             bubble_cache: HashMap::new(),
             menu_cache: HashMap::new(),
             last_menu_key: None,
+            dialog_cache: HashMap::new(),
+            last_dialog_key: None,
         }
     }
 
@@ -164,6 +198,35 @@ impl TextRenderer {
         self.last_menu_key
             .as_ref()
             .and_then(|k| self.menu_cache.get(k))
+    }
+
+    pub fn last_cached_dialog(&self) -> Option<&CachedDialog> {
+        self.last_dialog_key
+            .as_ref()
+            .and_then(|k| self.dialog_cache.get(k))
+    }
+
+    pub fn get_ai_dialog(&mut self, input: &AiDialogRenderInput<'_>, scale: f64) -> &CachedDialog {
+        let scale_120 = (scale * 120.0).round().max(60.0) as u32;
+        let key = AiDialogKey {
+            lang: input.lang,
+            title: input.dialog.title.clone(),
+            summary: input.dialog.summary.clone(),
+            detail: input.dialog.detail.clone(),
+            copied: input.dialog.copied,
+            scroll_y: input.dialog.scroll_y,
+            hovered_idx: input.hovered_idx,
+            scale_120,
+        };
+        if !self.dialog_cache.contains_key(&key) {
+            let dlg = self.render_ai_dialog(input, scale as f32);
+            if self.dialog_cache.len() > 8 {
+                self.dialog_cache.clear();
+            }
+            self.dialog_cache.insert(key.clone(), dlg);
+        }
+        self.last_dialog_key = Some(key.clone());
+        &self.dialog_cache[&key]
     }
 
     pub fn measure_bubble_size(&mut self, text: &str, scale: f64) -> (i32, i32) {
@@ -2152,6 +2215,257 @@ impl TextRenderer {
         }
     }
 
+    fn render_ai_dialog(&mut self, input: &AiDialogRenderInput<'_>, scale: f32) -> CachedDialog {
+        let ui = ui_strings(input.lang);
+        let shadow = SHADOW_PAD * scale;
+        let card_w = 376.0 * scale;
+        let pad = 14.0 * scale;
+        let radius = 20.0 * scale;
+        let inner_w = card_w - pad * 2.0;
+
+        let header_h = 30.0 * scale;
+        let gap = 8.0 * scale;
+        let footer_h = 34.0 * scale;
+
+        let summary_text = input.dialog.summary.trim();
+        let detail_text = input.dialog.detail.trim();
+        let show_summary = !summary_text.is_empty() && summary_text != detail_text;
+
+        let summary_layout = if show_summary {
+            let (sb, _sw, sh) =
+                self.shape_text(summary_text, 12.0 * scale, 17.0 * scale, inner_w - 22.0 * scale, Weight::MEDIUM);
+            let box_h = sh + 12.0 * scale;
+            Some((sb, box_h))
+        } else {
+            None
+        };
+
+        let body_pad = 10.0 * scale;
+        let (db, _dw, detail_h) = self.shape_text(
+            if detail_text.is_empty() { "..." } else { detail_text },
+            12.0 * scale,
+            17.5 * scale,
+            inner_w - 26.0 * scale,
+            Weight::NORMAL,
+        );
+        let body_view_h = detail_h.min(250.0 * scale);
+        let body_box_h = body_view_h + body_pad * 2.0;
+        let max_scroll_y = ((detail_h - body_view_h).max(0.0) / scale).ceil() as i32;
+        let clamped_scroll = input.dialog.scroll_y.clamp(0, max_scroll_y);
+
+        let card_h = pad
+            + header_h
+            + gap
+            + summary_layout.as_ref().map(|(_, h)| *h + gap).unwrap_or(0.0)
+            + body_box_h
+            + gap
+            + footer_h
+            + pad;
+
+        let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
+        draw_rounded_stroke(
+            &mut pixmap,
+            RoundRect {
+                x: shadow,
+                y: shadow,
+                w: card_w,
+                h: card_h,
+                r: radius,
+            },
+            col(theme::BUBBLE_ROAST_BORDER),
+            1.4 * scale,
+        );
+
+        let x0 = shadow + pad;
+        let mut cur_y = shadow + pad;
+        let mut targets = Vec::new();
+
+        // Header: title + close '✕' pill button (idx 0)
+        let close_sz = 28.0 * scale;
+        let close_x = x0 + inner_w - close_sz;
+        let close_bg = if input.hovered_idx == Some(0) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            close_x,
+            cur_y + (header_h - close_sz) * 0.5,
+            close_sz,
+            close_sz,
+            close_sz * 0.5,
+            close_bg,
+        );
+        let (xb, xw, _) = self.shape_text("✕", 11.5 * scale, 16.0 * scale, close_sz, Weight::BOLD);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &xb,
+            &mut pixmap,
+            close_x + (close_sz - xw) * 0.5,
+            cur_y + (header_h - 16.0 * scale) * 0.5,
+            theme::TEXT_SECONDARY,
+        );
+        targets.push(AiDialogHitTarget {
+            rect: scaled_rect(close_x, cur_y + (header_h - close_sz) * 0.5, close_sz, close_sz, scale),
+            action: AiDialogAction::Close,
+        });
+
+        let (tb, _, _) = self.shape_text(
+            &input.dialog.title,
+            13.0 * scale,
+            18.0 * scale,
+            inner_w - close_sz - 10.0 * scale,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &tb,
+            &mut pixmap,
+            x0 + 2.0 * scale,
+            cur_y + 6.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        cur_y += header_h + gap;
+
+        // Optional summary strip
+        if let Some((sb, sh)) = summary_layout {
+            draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, sh, 12.0 * scale, col(theme::SURFACE_TONAL));
+            draw_filled_rounded(
+                &mut pixmap,
+                x0 + 4.0 * scale,
+                cur_y + 6.0 * scale,
+                3.0 * scale,
+                (sh - 12.0 * scale).max(6.0 * scale),
+                1.5 * scale,
+                col(theme::PRIMARY),
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &sb,
+                &mut pixmap,
+                x0 + 13.0 * scale,
+                cur_y + 6.0 * scale,
+                theme::TEXT_PRIMARY,
+            );
+            cur_y += sh + gap;
+        }
+
+        // Scrollable inset detail container
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            inner_w,
+            body_box_h,
+            12.0 * scale,
+            col([18, 21, 33, 245]),
+        );
+        draw_rounded_stroke(
+            &mut pixmap,
+            RoundRect {
+                x: x0,
+                y: cur_y,
+                w: inner_w,
+                h: body_box_h,
+                r: 12.0 * scale,
+            },
+            col(theme::OUTLINE_SUBTLE),
+            0.9 * scale,
+        );
+        let clip_y_min = (cur_y + body_pad).floor() as i32;
+        let clip_y_max = (cur_y + body_pad + body_view_h).ceil() as i32;
+        draw_buffer_glyphs_clipped(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &db,
+            &mut pixmap,
+            x0 + body_pad,
+            cur_y + body_pad - (clamped_scroll as f32 * scale),
+            theme::TEXT_PRIMARY,
+            clip_y_min,
+            clip_y_max,
+        );
+
+        if max_scroll_y > 0 {
+            let track_w = 3.5 * scale;
+            let track_x = x0 + inner_w - 6.0 * scale;
+            let track_y = cur_y + body_pad;
+            let track_h = body_view_h;
+            draw_filled_rounded(&mut pixmap, track_x, track_y, track_w, track_h, track_w * 0.5, col(theme::SLIDER_TRACK_BG));
+            let thumb_h = ((body_view_h / detail_h) * track_h).clamp(18.0 * scale, track_h);
+            let frac = clamped_scroll as f32 / max_scroll_y as f32;
+            let thumb_y = track_y + (track_h - thumb_h) * frac;
+            draw_filled_rounded(&mut pixmap, track_x, thumb_y, track_w, thumb_h, track_w * 0.5, col(theme::PRIMARY));
+        }
+
+        cur_y += body_box_h + gap;
+
+        // Footer: Copy (idx 1) | Close (idx 2)
+        let btn_gap = 8.0 * scale;
+        let btn_w = (inner_w - btn_gap) * 0.5;
+        let copy_bg = if input.hovered_idx == Some(1) {
+            col(theme::PRIMARY_CONTAINER_HOVER)
+        } else {
+            col(theme::PRIMARY_CONTAINER)
+        };
+        draw_filled_rounded(&mut pixmap, x0, cur_y, btn_w, footer_h, 17.0 * scale, copy_bg);
+        let copy_lbl = if input.dialog.copied {
+            ui.btn_copied
+        } else {
+            ui.btn_copy_fix
+        };
+        let (cb, cw, _) = self.shape_text(copy_lbl, 11.5 * scale, 16.0 * scale, btn_w - 8.0 * scale, Weight::BOLD);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &cb,
+            &mut pixmap,
+            x0 + (btn_w - cw) * 0.5,
+            cur_y + 9.0 * scale,
+            [230, 236, 255],
+        );
+        targets.push(AiDialogHitTarget {
+            rect: scaled_rect(x0, cur_y, btn_w, footer_h, scale),
+            action: AiDialogAction::Copy,
+        });
+
+        let close_btn_x = x0 + btn_w + btn_gap;
+        let close_btn_bg = if input.hovered_idx == Some(2) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(&mut pixmap, close_btn_x, cur_y, btn_w, footer_h, 17.0 * scale, close_btn_bg);
+        let (clb, clw, _) = self.shape_text(ui.btn_close, 11.5 * scale, 16.0 * scale, btn_w - 8.0 * scale, Weight::MEDIUM);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &clb,
+            &mut pixmap,
+            close_btn_x + (btn_w - clw) * 0.5,
+            cur_y + 9.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(AiDialogHitTarget {
+            rect: scaled_rect(close_btn_x, cur_y, btn_w, footer_h, scale),
+            action: AiDialogAction::Close,
+        });
+
+        CachedDialog {
+            graphic: CachedGraphic {
+                pixmap,
+                logical_w,
+                logical_h,
+            },
+            targets,
+            max_scroll_y,
+        }
+    }
+
     fn render_about(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
         let ui = ui_strings(input.lang);
         let shadow = SHADOW_PAD * scale;
@@ -2698,8 +3012,26 @@ fn draw_buffer_glyphs(
     origin_y: f32,
     text_rgb: [u8; 3],
 ) {
+    let ph = pixmap.height() as i32;
+    draw_buffer_glyphs_clipped(font_system, swash_cache, buffer, pixmap, origin_x, origin_y, text_rgb, 0, ph);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_buffer_glyphs_clipped(
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+    buffer: &Buffer,
+    pixmap: &mut Pixmap,
+    origin_x: f32,
+    origin_y: f32,
+    text_rgb: [u8; 3],
+    clip_y_min: i32,
+    clip_y_max: i32,
+) {
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
+    let y_lo = clip_y_min.max(0);
+    let y_hi = clip_y_max.min(ph);
     let pixels = pixmap.pixels_mut();
 
     for run in buffer.layout_runs() {
@@ -2720,7 +3052,7 @@ fn draw_buffer_glyphs(
                 SwashContent::Mask => {
                     for row in 0..gh {
                         let py = gy0 + row;
-                        if py < 0 || py >= ph {
+                        if py < y_lo || py >= y_hi {
                             continue;
                         }
                         for col in 0..gw {
@@ -2740,7 +3072,7 @@ fn draw_buffer_glyphs(
                 SwashContent::SubpixelMask => {
                     for row in 0..gh {
                         let py = gy0 + row;
-                        if py < 0 || py >= ph {
+                        if py < y_lo || py >= y_hi {
                             continue;
                         }
                         for col in 0..gw {
@@ -2764,7 +3096,7 @@ fn draw_buffer_glyphs(
                 SwashContent::Color => {
                     for row in 0..gh {
                         let py = gy0 + row;
-                        if py < 0 || py >= ph {
+                        if py < y_lo || py >= y_hi {
                             continue;
                         }
                         for col in 0..gw {

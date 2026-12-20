@@ -4,6 +4,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
     ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
@@ -13,6 +14,37 @@ use windows::Win32::System::Com::{
 };
 use windows::core::Interface;
 
+fn is_junk_title(title: &str) -> bool {
+    let tl = title.trim().to_ascii_lowercase();
+    tl.is_empty()
+        || tl.starts_with("http://")
+        || tl.starts_with("https://")
+        || tl.starts_with("blob:")
+        || tl.starts_with("about:")
+}
+
+fn read_session_track(
+    session: &windows::Media::Control::GlobalSystemMediaTransportControlsSession,
+) -> Option<TrackInfo> {
+    session
+        .TryGetMediaPropertiesAsync()
+        .and_then(|op| op.get())
+        .ok()
+        .and_then(|props| {
+            let title = props.Title().ok()?.to_string();
+            let title = title.trim().to_string();
+            if is_junk_title(&title) {
+                return None;
+            }
+            let artist = props
+                .Artist()
+                .ok()
+                .map(|a| a.to_string().trim().to_string())
+                .filter(|s| !s.is_empty());
+            Some(TrackInfo { title, artist })
+        })
+}
+
 fn query_smtc_state() -> (bool, Option<TrackInfo>) {
     let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
         return (false, None);
@@ -20,6 +52,52 @@ fn query_smtc_state() -> (bool, Option<TrackInfo>) {
     let Ok(mgr) = op.get() else {
         return (false, None);
     };
+
+    struct RankedSession {
+        score: (bool, bool),
+        source_id: String,
+        track: Option<TrackInfo>,
+    }
+    let mut best: Option<RankedSession> = None;
+    if let Ok(sessions) = mgr.GetSessions() {
+        for session in sessions {
+            let playing = session
+                .GetPlaybackInfo()
+                .and_then(|info| info.PlaybackStatus())
+                .is_ok_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+            if !playing {
+                continue;
+            }
+            let track = read_session_track(&session);
+            let has_title = track.is_some();
+            let has_both = track
+                .as_ref()
+                .is_some_and(|t| t.artist.as_deref().is_some_and(|a| !a.is_empty()));
+            let source_id = session
+                .SourceAppUserModelId()
+                .map(|s| s.to_string().to_ascii_lowercase())
+                .unwrap_or_default();
+            let score = (has_both, has_title);
+            let replace = match &best {
+                None => true,
+                Some(cur) => {
+                    score > cur.score || (score == cur.score && source_id.as_str() < cur.source_id.as_str())
+                }
+            };
+            if replace {
+                best = Some(RankedSession {
+                    score,
+                    source_id,
+                    track,
+                });
+            }
+        }
+        if let Some(b) = best {
+            return (true, b.track);
+        }
+        return (false, None);
+    }
+
     let Ok(session) = mgr.GetCurrentSession() else {
         return (false, None);
     };
@@ -27,29 +105,11 @@ fn query_smtc_state() -> (bool, Option<TrackInfo>) {
         .GetPlaybackInfo()
         .and_then(|info| info.PlaybackStatus())
         .is_ok_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-
     let track = if playing {
-        session
-            .TryGetMediaPropertiesAsync()
-            .and_then(|op| op.get())
-            .ok()
-            .and_then(|props| {
-                let title = props.Title().ok()?.to_string();
-                let title = title.trim().to_string();
-                if title.is_empty() {
-                    return None;
-                }
-                let artist = props
-                    .Artist()
-                    .ok()
-                    .map(|a| a.to_string().trim().to_string())
-                    .filter(|s| !s.is_empty());
-                Some(TrackInfo { title, artist })
-            })
+        read_session_track(&session)
     } else {
         None
     };
-
     (playing, track)
 }
 
@@ -60,6 +120,20 @@ unsafe fn query_wasapi_active_audio() -> bool {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+
+        // Check endpoint mute and master volume
+        if let Ok(ep_vol) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+            if ep_vol.GetMute().is_ok_and(|m| m.as_bool()) {
+                return Ok(false);
+            }
+            if ep_vol
+                .GetMasterVolumeLevelScalar()
+                .is_ok_and(|v| v <= 0.001)
+            {
+                return Ok(false);
+            }
+        }
+
         let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
         let sessions = mgr.GetSessionEnumerator()?;
         let count = sessions.GetCount()?;
@@ -82,6 +156,15 @@ unsafe fn query_wasapi_active_audio() -> bool {
                 if vol.GetMute().is_ok_and(|m| m.as_bool()) {
                     continue;
                 }
+                if vol.GetMasterVolume().is_ok_and(|v| v <= 0.001) {
+                    continue;
+                }
+            }
+            // Filter out silent active sessions (e.g. idle Chrome/Discord/Electron)
+            if let Ok(meter) = ctrl.cast::<IAudioMeterInformation>() {
+                if meter.GetPeakValue().unwrap_or(0.0) <= 0.001 {
+                    continue;
+                }
             }
             return Ok(true);
         }
@@ -100,18 +183,59 @@ where
     std::thread::Builder::new()
         .name("hakimi-win-media".to_string())
         .spawn(move || {
-            let mut last = (false, None);
+            let mut last: (bool, Option<TrackInfo>) = (false, None);
+            let mut wasapi_streak: u8 = 0;
+            let mut stop_miss_streak: u8 = 0;
             loop {
                 let (smtc_playing, track) = query_smtc_state();
-                let wasapi_active = if smtc_playing {
+                let raw_active = if smtc_playing {
+                    wasapi_streak = 0;
                     true
                 } else {
-                    unsafe { query_wasapi_active_audio() }
+                    let wa = unsafe { query_wasapi_active_audio() };
+                    if wa {
+                        wasapi_streak = wasapi_streak.saturating_add(1);
+                        // Require 2 consecutive polls (~2s) or confirm after 700ms for WASAPI-only start
+                        if wasapi_streak >= 2 {
+                            true
+                        } else {
+                            std::thread::sleep(Duration::from_millis(700));
+                            let confirm = unsafe { query_wasapi_active_audio() };
+                            if confirm {
+                                wasapi_streak = 2;
+                                true
+                            } else {
+                                wasapi_streak = 0;
+                                false
+                            }
+                        }
+                    } else {
+                        wasapi_streak = 0;
+                        false
+                    }
                 };
-                let cur = (smtc_playing || wasapi_active, track);
-                if cur != last {
-                    last = cur.clone();
-                    on_change(cur.0, cur.1);
+
+                let emit = if raw_active {
+                    stop_miss_streak = 0;
+                    Some((true, track))
+                } else if last.0 {
+                    stop_miss_streak = stop_miss_streak.saturating_add(1);
+                    if stop_miss_streak >= 2 {
+                        stop_miss_streak = 0;
+                        Some((false, None))
+                    } else {
+                        None
+                    }
+                } else {
+                    stop_miss_streak = 0;
+                    Some((false, None))
+                };
+
+                if let Some(cur) = emit {
+                    if cur != last {
+                        last = cur.clone();
+                        on_change(cur.0, cur.1);
+                    }
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }

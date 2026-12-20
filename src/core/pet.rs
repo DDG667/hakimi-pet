@@ -10,14 +10,14 @@ use crate::core::config::{
     LATE_NIGHT_COOLDOWN_SEC, MANUAL_POSE_GRACE_SEC, TILT_PAD_X, local_hour_minute,
 };
 use crate::core::i18n::{
-    self, Language, format_hw_summary, msg_ai_clipboard_invalid, msg_ai_copied,
+    self, Language, format_hw_summary, msg_ai_clipboard_invalid,
     msg_ai_diagnosing, msg_ai_key_pasted, msg_ai_memory_cleared, msg_ai_model_clipboard_invalid,
     msg_ai_model_pasted, msg_ai_not_configured_hint, msg_ai_test_failed, msg_ai_testing,
     msg_ai_thinking, msg_ai_toggled, msg_ai_url_pasted, msg_bubble_ask_ai_hint,
-    msg_bubble_copy_hint, msg_gpu_hot, msg_late_night, msg_now_playing, msg_pomo_cancel,
+    msg_gpu_hot, msg_late_night, msg_now_playing, msg_pomo_cancel,
     msg_pomo_done, msg_pomo_start, msg_pomo_stop, msg_ram_high, msg_reset_pos,
     msg_update_available, msg_update_failed, msg_update_up_to_date, msg_wake,
-    pick_drag_drop_reaction,
+    pick_drag_drop_reaction, ui_strings,
 };
 use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
 use crate::core::mood::{AWAKE_IDLE_MOODS, ALL_MOODS, BubbleStyle, Mood};
@@ -115,10 +115,26 @@ pub enum MenuAction {
     CheckUpdate,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiDialogAction {
+    Copy,
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiDialogState {
+    pub title: String,
+    pub summary: String,
+    pub detail: String,
+    pub copy_text: String,
+    pub copied: bool,
+    pub scroll_y: i32,
+    pub max_scroll_y: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BubbleAction {
     Diagnose(FailedCmdContext),
-    CopyText(String),
     OpenUrl(String),
 }
 
@@ -143,6 +159,7 @@ pub struct SurfaceLayout {
     pub bubble_left_aligned: bool,
     pub bubble_tail_x_in_bubble: i32,
     pub menu_rect: Option<Rect>,
+    pub dialog_rect: Option<Rect>,
     pub eff_margin_right: i32,
     pub eff_margin_bottom: i32,
     pub input_rects: Vec<Rect>,
@@ -215,7 +232,11 @@ pub struct PetState {
     pub ai_history: Vec<ChatMessage>,
     pub ai_session_id: String,
     pub ai_diagnose_hint_seen: bool,
+    pub ai_dialog: Option<AiDialogState>,
+    pub ai_dialog_hover: Option<usize>,
     pub last_drag_quip: Option<&'static str>,
+    pub last_poke_quip: Option<String>,
+    pub last_toasted_track: Option<(String, Instant)>,
     pub update_status: UpdateStatus,
 }
 
@@ -264,7 +285,11 @@ impl PetState {
             ai_history: Vec::new(),
             ai_session_id: generate_opencode_session_id(),
             ai_diagnose_hint_seen: false,
+            ai_dialog: None,
+            ai_dialog_hover: None,
             last_drag_quip: None,
+            last_poke_quip: None,
+            last_toasted_track: None,
             update_status: UpdateStatus::Idle,
         };
         state.clamp_margins();
@@ -355,11 +380,6 @@ impl PetState {
         let action = self.bubble.as_ref().and_then(|b| b.action.clone());
         match action {
             None => self.hide_bubble(),
-            Some(BubbleAction::CopyText(text)) => {
-                let mut out = self.show_message(msg_ai_copied(self.lang()), Mood::Sparkle, 4);
-                out.copy_to_clipboard = Some(text);
-                out
-            }
             Some(BubbleAction::OpenUrl(url)) => {
                 let mut out = self.hide_bubble();
                 out.open_url = Some(url);
@@ -541,6 +561,49 @@ impl PetState {
         })
     }
 
+    pub fn close_ai_dialog(&mut self) -> StateOutcome {
+        if self.ai_dialog.is_none() {
+            return StateOutcome::default();
+        }
+        self.ai_dialog = None;
+        self.ai_dialog_hover = None;
+        StateOutcome {
+            needs_redraw: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn execute_ai_dialog_action(&mut self, action: AiDialogAction) -> StateOutcome {
+        match action {
+            AiDialogAction::Close => self.close_ai_dialog(),
+            AiDialogAction::Copy => {
+                let Some(dlg) = self.ai_dialog.as_mut() else {
+                    return StateOutcome::default();
+                };
+                dlg.copied = true;
+                let text = dlg.copy_text.clone();
+                StateOutcome {
+                    needs_redraw: true,
+                    copy_to_clipboard: Some(text),
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
+    pub fn scroll_ai_dialog(&mut self, delta_px: i32) -> bool {
+        let Some(dlg) = self.ai_dialog.as_mut() else {
+            return false;
+        };
+        let next = (dlg.scroll_y + delta_px).clamp(0, dlg.max_scroll_y.max(0));
+        if next != dlg.scroll_y {
+            dlg.scroll_y = next;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn on_ai_result(&mut self, res: AiResult) -> StateOutcome {
         if self.ai_in_flight_id != Some(res.id) {
             return StateOutcome::default();
@@ -551,21 +614,36 @@ impl PetState {
         }
         match res.reply {
             Ok(reply) if res.is_diagnose_bubble => {
-                let copy_payload = reply
+                let detail = reply
                     .detail
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| reply.bubble.clone());
-                let display = format!("{}\n{}", reply.bubble, msg_bubble_copy_hint(self.lang()));
-                self.show_message_with_action(
-                    display,
-                    reply.mood,
-                    res.duration_secs.max(12),
-                    false,
-                    Some(BubbleAction::CopyText(copy_payload)),
-                )
+                let summary = reply.bubble.clone();
+                self.set_mood(reply.mood);
+                self.trigger_bounce();
+                self.last_interaction = Instant::now();
+                self.bubble = None;
+                self.menu_open = false;
+                self.menu_hover = None;
+                self.active_slider = None;
+                self.ai_dialog = Some(AiDialogState {
+                    title: ui_strings(self.lang()).ai_dialog_title.to_string(),
+                    summary,
+                    detail: detail.clone(),
+                    copy_text: detail,
+                    copied: false,
+                    scroll_y: 0,
+                    max_scroll_y: 0,
+                });
+                self.ai_dialog_hover = None;
+                StateOutcome {
+                    needs_redraw: true,
+                    cancel_bubble_timer: true,
+                    ..Default::default()
+                }
             }
             Ok(reply) => {
                 let mut save_mem = false;
@@ -729,6 +807,8 @@ impl PetState {
         self.menu_hover = None;
         self.active_slider = None;
         self.bubble = None;
+        self.ai_dialog = None;
+        self.ai_dialog_hover = None;
         self.drag_tilt_rad = 0.0;
         out.cancel_bubble_timer = true;
         if self.stealth {
@@ -801,7 +881,7 @@ impl PetState {
         self.last_interaction = now;
         self.daily_pokes = self.daily_pokes.saturating_add(1);
         if let Some(prev) = self.last_poke {
-            if now.duration_since(prev) <= Duration::from_secs(4) {
+            if now.duration_since(prev) <= Duration::from_secs(5) {
                 self.poke_streak = self.poke_streak.saturating_add(1);
             } else {
                 self.poke_streak = 1;
@@ -817,10 +897,26 @@ impl PetState {
             self.poke_streak,
             self.daily_pokes,
             self.track.as_ref(),
+            self.last_poke_quip.as_deref(),
         );
+        self.last_poke_quip = Some(msg.clone());
+        let streak_bonus = if matches!(self.poke_streak, 10 | 20 | 30 | 50 | 100) {
+            0.45
+        } else if self.poke_streak >= 12 {
+            0.35
+        } else if self.poke_streak >= 7 {
+            0.25
+        } else if self.poke_streak >= 4 {
+            0.15
+        } else {
+            0.0
+        };
+        let effective_chance =
+            (self.config.ai.poke_chance + streak_bonus).min(self.config.ai.poke_chance.max(0.88));
         if self.config.ai.react_to_poke
             && self.config.ai.is_ambient_ready()
-            && fastrand::f32() < self.config.ai.poke_chance
+            && self.config.ai.poke_chance > 0.0
+            && fastrand::f32() < effective_chance
         {
             let hw_summary = format_hw_summary(self.lang(), &self.hw_status);
             let track = self.track.as_ref().map(|t| t.format_short());
@@ -857,6 +953,8 @@ impl PetState {
             self.menu_open = !self.menu_open;
             if self.menu_open {
                 self.menu_page = MenuPage::QuickActions;
+                self.ai_dialog = None;
+                self.ai_dialog_hover = None;
             }
             self.menu_hover = None;
             self.active_slider = None;
@@ -887,6 +985,8 @@ impl PetState {
         self.menu_hover = None;
         self.active_slider = None;
         self.bubble = None;
+        self.ai_dialog = None;
+        self.ai_dialog_hover = None;
         self.manual_pose_until = None;
         self.bounce_started = None;
         self.drag_tilt_rad = 0.0;
@@ -1473,30 +1573,36 @@ impl PetState {
             && !self.is_hidden()
         {
             if let Some(tr) = self.track.clone() {
-                let fallback = msg_now_playing(self.lang(), &tr);
-                if self.config.ai.react_to_media {
-                    if let Some(req) = self.try_build_ambient_ai(
-                        AiTrigger::MediaChanged {
-                            track: tr.format_short(),
-                        },
-                        fallback.clone(),
-                        Mood::Music,
-                        5,
-                        false,
-                    ) {
-                        let mut mood_changed = false;
-                        if state_changed && self.bubble.is_none() {
-                            self.set_mood(Mood::Music);
-                            mood_changed = true;
+                let recently_toasted = self.last_toasted_track.as_ref().is_some_and(|(t, at)| {
+                    t == &tr.title && at.elapsed() < Duration::from_secs(45)
+                });
+                if !recently_toasted {
+                    self.last_toasted_track = Some((tr.title.clone(), Instant::now()));
+                    let fallback = msg_now_playing(self.lang(), &tr);
+                    if self.config.ai.react_to_media {
+                        if let Some(req) = self.try_build_ambient_ai(
+                            AiTrigger::MediaChanged {
+                                track: tr.format_short(),
+                            },
+                            fallback.clone(),
+                            Mood::Music,
+                            5,
+                            false,
+                        ) {
+                            let mut mood_changed = false;
+                            if state_changed && self.bubble.is_none() {
+                                self.set_mood(Mood::Music);
+                                mood_changed = true;
+                            }
+                            return StateOutcome {
+                                needs_redraw: mood_changed,
+                                ai_request: Some(req),
+                                ..Default::default()
+                            };
                         }
-                        return StateOutcome {
-                            needs_redraw: mood_changed,
-                            ai_request: Some(req),
-                            ..Default::default()
-                        };
                     }
+                    return self.show_message(fallback, Mood::Music, 4);
                 }
-                return self.show_message(fallback, Mood::Music, 4);
             }
         }
 
@@ -1520,6 +1626,7 @@ impl PetState {
                 self.menu_open = false;
                 self.menu_hover = None;
                 self.active_slider = None;
+                self.ai_dialog_hover = None;
             }
             return StateOutcome {
                 needs_redraw: true,
@@ -2069,6 +2176,7 @@ impl PetState {
         &self,
         bubble_size: Option<(i32, i32)>,
         menu_size: Option<(i32, i32)>,
+        dialog_size: Option<(i32, i32)>,
     ) -> SurfaceLayout {
         const GAP: i32 = 6;
         const FLOAT_HEADROOM: i32 = 6;
@@ -2114,6 +2222,40 @@ impl PetState {
             m_rect = Some(Rect::new(mx, my, mw, mh));
         }
 
+        let mut d_rect: Option<Rect> = None;
+        if let Some((dw, dh)) = dialog_size {
+            let top_space = self.screen_h - self.margin_bottom - slot_h;
+            let left_space = self.screen_w - self.margin_right - av;
+            let (dx, dy) = if !near_top && top_space >= dh + GAP {
+                let x = if near_left {
+                    ax + TILT_PAD_X
+                } else {
+                    ax + TILT_PAD_X + av - dw
+                };
+                (x, ay - GAP - dh)
+            } else if !near_left && left_space >= dw + GAP {
+                (ax + TILT_PAD_X - GAP - dw, ay + slot_h - dh)
+            } else if self.margin_right >= dw + GAP {
+                (
+                    ax + TILT_PAD_X + av + GAP,
+                    if near_top { ay } else { ay + slot_h - dh },
+                )
+            } else {
+                let x = if near_left {
+                    ax + TILT_PAD_X
+                } else {
+                    ax + TILT_PAD_X + av - dw
+                };
+                let y = if near_top {
+                    ay + slot_h + GAP
+                } else {
+                    ay - GAP - dh
+                };
+                (x, y)
+            };
+            d_rect = Some(Rect::new(dx, dy, dw, dh));
+        }
+
         let mut min_x = ax;
         let mut min_y = ay;
         let mut max_x = ax + slot_w;
@@ -2131,6 +2273,12 @@ impl PetState {
             max_x = max_x.max(r.x + r.w);
             max_y = max_y.max(r.y + r.h);
         }
+        if let Some(r) = d_rect {
+            min_x = min_x.min(r.x);
+            min_y = min_y.min(r.y);
+            max_x = max_x.max(r.x + r.w);
+            max_y = max_y.max(r.y + r.h);
+        }
 
         ax -= min_x;
         ay -= min_y;
@@ -2138,6 +2286,7 @@ impl PetState {
         let avatar_visual_x = ax + TILT_PAD_X;
         let bubble_rect = b_rect.map(|r| Rect::new(r.x - min_x, r.y - min_y, r.w, r.h));
         let menu_rect = m_rect.map(|r| Rect::new(r.x - min_x, r.y - min_y, r.w, r.h));
+        let dialog_rect = d_rect.map(|r| Rect::new(r.x - min_x, r.y - min_y, r.w, r.h));
 
         let bubble_tail_x_in_bubble = bubble_rect
             .map(|br| {
@@ -2162,6 +2311,9 @@ impl PetState {
         if let Some(r) = menu_rect {
             input_rects.push(r);
         }
+        if let Some(r) = dialog_rect {
+            input_rects.push(r);
+        }
 
         SurfaceLayout {
             surf_w,
@@ -2173,6 +2325,7 @@ impl PetState {
             bubble_left_aligned: near_left,
             bubble_tail_x_in_bubble,
             menu_rect,
+            dialog_rect,
             eff_margin_right,
             eff_margin_bottom,
             input_rects,
@@ -2238,13 +2391,14 @@ mod tests {
             let expected_right = pet.margin_right;
             let expected_bottom = pet.margin_bottom;
 
-            for (b, m) in [
-                (None, None),
-                (Some((240, 64)), None),
-                (Some((240, 64)), Some((264, 320))),
-                (None, Some((264, 320))),
+            for (b, m, d) in [
+                (None, None, None),
+                (Some((240, 64)), None, None),
+                (Some((240, 64)), Some((264, 320)), None),
+                (None, Some((264, 320)), None),
+                (None, None, Some((392, 260))),
             ] {
-                let lay = pet.compute_layout(b, m);
+                let lay = pet.compute_layout(b, m, d);
                 let avatar_screen_right =
                     lay.eff_margin_right + (lay.surf_w - (lay.avatar_visual_x + av));
                 let avatar_screen_bottom =
@@ -2262,7 +2416,7 @@ mod tests {
             pet.short_click();
         }
         assert_eq!(pet.poke_streak, 6);
-        assert_eq!(pet.current_mood, Mood::Angry);
+        assert!(pet.bubble.is_some());
 
         pet.toggle_pomodoro(Some(25));
         assert!(pet.pomodoro_remaining_secs().is_some());
@@ -2604,14 +2758,78 @@ mod tests {
             user_prompt: "diag".to_string(),
         });
         assert!(done_out.needs_redraw);
-        assert!(pet.bubble_is_actionable());
-        assert!(pet.bubble.as_ref().unwrap().text.contains("复制"));
+        assert!(done_out.cancel_bubble_timer);
+        assert!(pet.bubble.is_none());
+        let dlg = pet.ai_dialog.as_ref().expect("expected AI diagnosis dialog");
+        assert_eq!(dlg.detail, "Run `cargo test -- --nocapture` to inspect.");
+        assert_eq!(dlg.summary, "断言挂了，喵~");
+        assert!(!dlg.copied);
 
-        let copy_out = pet.on_bubble_click();
+        // Scroll clamps properly
+        if let Some(d) = pet.ai_dialog.as_mut() {
+            d.max_scroll_y = 80;
+        }
+        assert!(pet.scroll_ai_dialog(50));
+        assert_eq!(pet.ai_dialog.as_ref().unwrap().scroll_y, 50);
+        assert!(pet.scroll_ai_dialog(999));
+        assert_eq!(pet.ai_dialog.as_ref().unwrap().scroll_y, 80);
+        assert!(pet.scroll_ai_dialog(-999));
+        assert_eq!(pet.ai_dialog.as_ref().unwrap().scroll_y, 0);
+        assert!(!pet.scroll_ai_dialog(-10));
+
+        // Copy keeps dialog open and marks copied = true
+        let copy_out = pet.execute_ai_dialog_action(AiDialogAction::Copy);
         assert_eq!(
             copy_out.copy_to_clipboard.as_deref(),
             Some("Run `cargo test -- --nocapture` to inspect.")
         );
+        assert!(pet.ai_dialog.as_ref().unwrap().copied);
+
+        // Close dismisses dialog
+        let close_out = pet.execute_ai_dialog_action(AiDialogAction::Close);
+        assert!(close_out.needs_redraw);
+        assert!(pet.ai_dialog.is_none());
+    }
+
+    #[test]
+    fn poke_streak_varies_moods_and_never_repeats_consecutive_quips() {
+        use std::collections::HashSet;
+        let mut pet = PetState::new(16, 12, false, AppConfig::default());
+        let mut moods = HashSet::new();
+        let mut prev_text: Option<String> = None;
+        for i in 1..=25 {
+            pet.short_click();
+            assert_eq!(pet.poke_streak, i);
+            let txt = pet.bubble.as_ref().unwrap().text.clone();
+            if let Some(ref p) = prev_text {
+                assert_ne!(&txt, p, "repeated consecutive quip at streak {i}: {txt}");
+            }
+            prev_text = Some(txt);
+            moods.insert(pet.current_mood);
+        }
+        assert!(moods.len() >= 4, "expected varied moods across 25 pokes, got {moods:?}");
+    }
+
+    #[test]
+    fn media_toast_suppresses_duplicate_track_within_45s() {
+        let mut pet = PetState::new(16, 12, false, AppConfig::default());
+        let tr = TrackInfo {
+            title: "Test Song".to_string(),
+            artist: Some("Artist".to_string()),
+        };
+        let out1 = pet.on_media_state(true, Some(tr.clone()));
+        assert!(out1.needs_redraw);
+        assert!(pet.bubble.is_some());
+        assert_eq!(pet.current_mood, Mood::Music);
+
+        // Pause and resume same song quickly: mood returns to Music, toast suppressed
+        pet.bubble = None;
+        let _ = pet.on_media_state(false, None);
+        assert_eq!(pet.current_mood, Mood::Wink);
+        let out2 = pet.on_media_state(true, Some(tr));
+        assert!(out2.needs_redraw);
+        assert_eq!(pet.current_mood, Mood::Music);
+        assert!(pet.bubble.is_none(), "expected duplicate toast suppressed");
     }
 
     #[test]

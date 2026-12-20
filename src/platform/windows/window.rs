@@ -8,13 +8,13 @@ use crate::core::config::{
 };
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_tray_tip, msg_welcome};
 use crate::core::mood::Mood;
-use crate::core::pet::{MenuAction, PetState, Rect, SliderKind, StateOutcome};
+use crate::core::pet::{AiDialogAction, MenuAction, PetState, Rect, SliderKind, StateOutcome};
 use crate::core::update::{UpdateStatus, check_latest_release};
 use crate::platform::TrackInfo;
 use crate::platform::windows::ipc::{IpcEvent, SingleInstanceGuard, spawn_ipc_server};
 use crate::platform::windows::media::spawn_media_listener;
 use crate::platform::windows::sysmon::query_hw_status;
-use crate::render::text::MenuHitTarget;
+use crate::render::text::{AiDialogHitTarget, MenuHitTarget};
 use crate::render::{Renderer, copy_rgba_to_bgra};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -25,26 +25,31 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, W
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-    ReleaseDC, SelectObject,
+    ReleaseDC, ScreenToClient, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::MK_CONTROL;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    IsWindowEnabled, ReleaseCapture, SetCapture,
+};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetCursorPos, GetMessageW, IDC_ARROW, IDC_HAND, IDC_SIZEALL, KillTimer, LoadCursorW,
-    LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOWNOACTIVATE, SetCursor, SetTimer, ShowWindow, SystemParametersInfoW,
-    SPI_GETWORKAREA, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DESTROY,
+    CS_HREDRAW, CS_VREDRAW, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT,
+    ChildWindowFromPointEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GW_HWNDNEXT, GWL_EXSTYLE, GetCursorPos, GetMessageW, GetWindow, GetWindowLongW,
+    GetWindowRect, IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, IsIconic, IsWindowVisible,
+    KillTimer, LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SetCursor, SetTimer, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, IDI_APPLICATION,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_ANIM: usize = 1;
@@ -73,9 +78,11 @@ struct WinApp {
     tx: Sender<WinMsg>,
     hwnd_slot: Arc<AtomicIsize>,
     last_menu_targets: Vec<MenuHitTarget>,
+    last_dialog_targets: Vec<AiDialogHitTarget>,
     last_avatar_rect: Rect,
     last_bubble_rect: Option<Rect>,
     last_menu_rect: Option<Rect>,
+    last_dialog_rect: Option<Rect>,
     last_win_pos: (i32, i32),
     left_pressed: bool,
     press_screen: POINT,
@@ -207,9 +214,11 @@ pub fn run_daemon() -> Result<(), String> {
         tx: ai_tx,
         hwnd_slot: hwnd_slot.clone(),
         last_menu_targets: Vec::new(),
+        last_dialog_targets: Vec::new(),
         last_avatar_rect: Rect::new(0, 0, 160, 142),
         last_bubble_rect: None,
         last_menu_rect: None,
+        last_dialog_rect: None,
         last_win_pos: (0, 0),
         left_pressed: false,
         press_screen: POINT { x: 0, y: 0 },
@@ -417,8 +426,26 @@ impl WinApp {
         None
     }
 
+    fn hit_dialog_target(&self, lx: f64, ly: f64) -> Option<(usize, AiDialogAction)> {
+        let dr = self.last_dialog_rect?;
+        if !dr.contains(lx, ly) {
+            return None;
+        }
+        let dx = lx - dr.x as f64;
+        let dy = ly - dr.y as f64;
+        for (idx, t) in self.last_dialog_targets.iter().enumerate() {
+            if t.rect.contains(dx, dy) {
+                return Some((idx, t.action));
+            }
+        }
+        None
+    }
+
     fn render_layered(&mut self) {
         let frame = self.renderer.compute_frame_layout(&self.pet, self.scale);
+        if let Some(dlg) = self.pet.ai_dialog.as_mut() {
+            dlg.max_scroll_y = frame.dialog_max_scroll_y;
+        }
         let float_px = self.pet.current_float_px();
         let rgba = self
             .renderer
@@ -491,9 +518,11 @@ impl WinApp {
         }
 
         self.last_menu_targets = frame.menu_targets;
+        self.last_dialog_targets = frame.dialog_targets;
         self.last_avatar_rect = frame.layout.avatar_rect;
         self.last_bubble_rect = frame.layout.bubble_rect;
         self.last_menu_rect = frame.layout.menu_rect;
+        self.last_dialog_rect = frame.layout.dialog_rect;
         self.last_win_pos = (win_x, win_y);
     }
 
@@ -651,6 +680,15 @@ unsafe extern "system" fn wnd_proc(
                 }
                 return 0;
             }
+            if app.pet.ai_dialog.is_some()
+                && app.last_dialog_rect.is_some_and(|dr| dr.contains(lx, ly))
+            {
+                if let Some((_, action)) = app.hit_dialog_target(lx, ly) {
+                    let out = app.pet.execute_ai_dialog_action(action);
+                    app.apply_outcome(out);
+                }
+                return 0;
+            }
             if let Some(br) = app.last_bubble_rect {
                 if br.contains(lx, ly) {
                     let out = app.pet.on_bubble_click();
@@ -722,6 +760,13 @@ unsafe extern "system" fn wnd_proc(
                     app.pet.menu_hover = hit;
                     app.render_layered();
                 }
+            } else if app.pet.ai_dialog.is_some() {
+                let hit = app.hit_dialog_target(lx, ly).map(|(i, _)| i);
+                app.hover_cursor = hit.is_some();
+                if hit != app.pet.ai_dialog_hover {
+                    app.pet.ai_dialog_hover = hit;
+                    app.render_layered();
+                }
             } else {
                 app.hover_cursor = app.pet.bubble_is_actionable()
                     && app.last_bubble_rect.is_some_and(|br| br.contains(lx, ly));
@@ -763,15 +808,24 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEWHEEL => {
             let keys = (wparam & 0xffff) as u32;
             let wheel_delta = ((wparam >> 16) as i16) as f32;
-            if (keys & MK_CONTROL) != 0 {
+            let sx = (lparam & 0xffff) as i16 as i32;
+            let sy = ((lparam >> 16) & 0xffff) as i16 as i32;
+            let mlx = (sx - app.last_win_pos.0) as f64 / app.scale;
+            let mly = (sy - app.last_win_pos.1) as f64 / app.scale;
+
+            if app.pet.ai_dialog.as_ref().is_some_and(|d| d.max_scroll_y > 0)
+                && app.last_dialog_rect.is_some_and(|dr| dr.contains(mlx, mly))
+                && wheel_delta.abs() > 0.0
+            {
+                let step_px = -(wheel_delta / 120.0 * 36.0).round() as i32;
+                if app.pet.scroll_ai_dialog(step_px) {
+                    app.render_layered();
+                }
+            } else if (keys & MK_CONTROL) != 0 {
                 let step = if wheel_delta > 0.0 { 0.05 } else { -0.05 };
                 let out = app.pet.adjust_scale(step);
                 app.apply_outcome(out);
             } else if app.pet.menu_open && wheel_delta.abs() > 0.0 {
-                let sx = (lparam & 0xffff) as i16 as i32;
-                let sy = ((lparam >> 16) & 0xffff) as i16 as i32;
-                let mlx = (sx - app.last_win_pos.0) as f64 / app.scale;
-                let mly = (sy - app.last_win_pos.1) as f64 / app.scale;
                 let up = wheel_delta > 0.0;
                 enum WinWheelHit {
                     Slider(SliderKind),
@@ -820,6 +874,16 @@ unsafe extern "system" fn wnd_proc(
                     }
                     None => {}
                 }
+            } else if !app.pet.menu_open {
+                forward_wheel_to_window_below(hwnd, sx, sy, WM_MOUSEWHEEL, wparam, lparam);
+            }
+            0
+        }
+        WM_MOUSEHWHEEL => {
+            if !app.pet.menu_open {
+                let sx = (lparam & 0xffff) as i16 as i32;
+                let sy = ((lparam >> 16) & 0xffff) as i16 as i32;
+                forward_wheel_to_window_below(hwnd, sx, sy, WM_MOUSEHWHEEL, wparam, lparam);
             }
             0
         }
@@ -858,3 +922,54 @@ unsafe extern "system" fn wnd_proc(
 }
 
 const WM_RBUTTONUP_CODE: u32 = 0x0205;
+
+unsafe fn forward_wheel_to_window_below(
+    self_hwnd: HWND,
+    sx: i32,
+    sy: i32,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) {
+    let mut cur = GetWindow(self_hwnd, GW_HWNDNEXT);
+    while !cur.is_null() {
+        if IsWindowVisible(cur) != 0
+            && IsWindowEnabled(cur) != 0
+            && IsIconic(cur) == 0
+            && (GetWindowLongW(cur, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT) == 0
+        {
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(cur, &mut r) != 0
+                && sx >= r.left
+                && sx < r.right
+                && sy >= r.top
+                && sy < r.bottom
+            {
+                let mut target = cur;
+                for _ in 0..16 {
+                    let mut pt = POINT { x: sx, y: sy };
+                    if ScreenToClient(target, &mut pt) == 0 {
+                        break;
+                    }
+                    let child = ChildWindowFromPointEx(
+                        target,
+                        pt,
+                        CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT,
+                    );
+                    if child.is_null() || child == target {
+                        break;
+                    }
+                    target = child;
+                }
+                PostMessageW(target, msg, wparam, lparam);
+                break;
+            }
+        }
+        cur = GetWindow(cur, GW_HWNDNEXT);
+    }
+}

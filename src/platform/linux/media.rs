@@ -12,6 +12,7 @@ use zbus::{MatchRule, names::BusName};
 
 #[derive(Clone, Default)]
 struct PlayerState {
+    bus_name: String,
     playing: bool,
     track: Option<TrackInfo>,
 }
@@ -57,13 +58,54 @@ where
     }
 }
 
+fn is_junk_title(title: &str) -> bool {
+    let tl = title.trim().to_ascii_lowercase();
+    tl.is_empty()
+        || tl.starts_with("http://")
+        || tl.starts_with("https://")
+        || tl.starts_with("blob:")
+        || tl.starts_with("about:")
+}
+
+fn is_browser_player(bus_name: &str) -> bool {
+    let bl = bus_name.to_ascii_lowercase();
+    [
+        "firefox",
+        "chromium",
+        "chrome",
+        "brave",
+        "vivaldi",
+        "edge",
+        "zen",
+        "librewolf",
+        "waterfox",
+        "opera",
+    ]
+    .iter()
+    .any(|k| bl.contains(k))
+}
+
+fn strip_media_ext(title: &str) -> String {
+    let t = title.trim();
+    const EXTS: &[&str] = &[
+        ".mkv", ".mp4", ".mp3", ".flac", ".webm", ".opus", ".m4a", ".wav", ".avi", ".ogg",
+    ];
+    let tl = t.to_ascii_lowercase();
+    for ext in EXTS {
+        if tl.ends_with(ext) && t.len() > ext.len() {
+            return t[..t.len() - ext.len()].trim_end().to_string();
+        }
+    }
+    t.to_string()
+}
+
 fn parse_metadata_value(val: &OwnedValue) -> Option<TrackInfo> {
     let dict = <HashMap<String, OwnedValue>>::try_from(val.clone()).ok()?;
     let title = dict
         .get("xesam:title")
         .and_then(|v| <String>::try_from(v.clone()).ok())
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())?;
+        .filter(|s| !is_junk_title(s))?;
 
     let artist = dict.get("xesam:artist").and_then(|v| {
         if let Ok(list) = <Vec<String>>::try_from(v.clone()) {
@@ -85,14 +127,17 @@ fn parse_metadata_value(val: &OwnedValue) -> Option<TrackInfo> {
     Some(TrackInfo { title, artist })
 }
 
-fn query_player_state(conn: &Connection, dest: &str) -> PlayerState {
+fn query_player_state(conn: &Connection, dest: &str, bus_name: &str) -> PlayerState {
     let Ok(proxy) = Proxy::new(
         conn,
         dest,
         "/org/mpris/MediaPlayer2",
         "org.freedesktop.DBus.Properties",
     ) else {
-        return PlayerState::default();
+        return PlayerState {
+            bus_name: bus_name.to_string(),
+            ..Default::default()
+        };
     };
     let playing = proxy
         .call::<_, _, OwnedValue>("Get", &("org.mpris.MediaPlayer2.Player", "PlaybackStatus"))
@@ -105,40 +150,195 @@ fn query_player_state(conn: &Connection, dest: &str) -> PlayerState {
         .ok()
         .and_then(|v| parse_metadata_value(&v));
 
-    PlayerState { playing, track }
+    PlayerState {
+        bus_name: bus_name.to_string(),
+        playing,
+        track,
+    }
 }
 
 fn summarize_players(players: &HashMap<String, PlayerState>) -> (bool, Option<TrackInfo>) {
-    let mut playing_track = None;
-    let mut any_playing = false;
+    struct RankedPlayer<'a> {
+        score: (bool, bool, bool),
+        bus_name: &'a str,
+        track: Option<TrackInfo>,
+    }
+    let mut best: Option<RankedPlayer<'_>> = None;
     for st in players.values() {
-        if st.playing {
-            any_playing = true;
-            if playing_track.is_none() {
-                playing_track = st.track.clone();
+        if !st.playing {
+            continue;
+        }
+        let has_title = st.track.is_some();
+        let has_both = st
+            .track
+            .as_ref()
+            .is_some_and(|t| t.artist.as_deref().is_some_and(|a| !a.is_empty()));
+        let dedicated = !is_browser_player(&st.bus_name);
+        let score = (has_both, has_title, dedicated);
+        let replace = match &best {
+            None => true,
+            Some(cur) => {
+                score > cur.score || (score == cur.score && st.bus_name.as_str() < cur.bus_name)
             }
+        };
+        if replace {
+            best = Some(RankedPlayer {
+                score,
+                bus_name: st.bus_name.as_str(),
+                track: st.track.clone(),
+            });
         }
     }
-    (any_playing, playing_track)
+    match best {
+        Some(b) => (true, b.track),
+        None => (false, None),
+    }
 }
 
 fn is_ignored_role(role: &str) -> bool {
     matches!(
         role.trim().to_ascii_lowercase().as_str(),
-        "event" | "notification" | "phone" | "a11y" | "test"
+        "event"
+            | "notification"
+            | "phone"
+            | "communication"
+            | "a11y"
+            | "accessibility"
+            | "test"
+            | "filter"
+            | "production"
+            | "capture"
     )
 }
 
-fn is_ignored_app(app: &str, bin: &str) -> bool {
+fn is_known_media_player(app: &str, bin: &str) -> bool {
     let combined = format!("{} {}", app.to_ascii_lowercase(), bin.to_ascii_lowercase());
-    ["dunst", "mako", "swaync", "speech-dispatcher", "canberra", "knotify"]
-        .iter()
-        .any(|k| combined.contains(k))
+    [
+        "qqmusic",
+        "netease",
+        "yesplaymusic",
+        "spotify",
+        "mpv",
+        "vlc",
+        "celluloid",
+        "haruna",
+        "amberol",
+        "audacious",
+        "deadbeef",
+        "rhythmbox",
+        "cmus",
+        "feeluown",
+        "strawberry",
+        "clementine",
+        "elisa",
+        "kodi",
+    ]
+    .iter()
+    .any(|k| combined.contains(k))
+}
+
+fn is_ignored_app(app: &str, bin: &str) -> bool {
+    if is_known_media_player(app, bin) {
+        return false;
+    }
+    let combined = format!("{} {}", app.to_ascii_lowercase(), bin.to_ascii_lowercase());
+    if [
+        "dunst",
+        "mako",
+        "swaync",
+        "speech-dispatcher",
+        "canberra",
+        "knotify",
+        "discord",
+        "vesktop",
+        "teamspeak",
+        "mumble",
+        "zoom",
+        "slack",
+        "telegram",
+        "wechat",
+        "skype",
+        "signal",
+        "pavucontrol",
+        "easyeffects",
+        "jamesdsp",
+        "carla",
+        "helvum",
+        "qpwgraph",
+        "pipewire",
+        "wireplumber",
+        "xdg-desktop-portal",
+        "gnome-shell",
+        "plasmashell",
+        "fcitx",
+        "ibus",
+        "orca",
+        "espeak",
+        "festival",
+        "waybar",
+    ]
+    .iter()
+    .any(|k| combined.contains(k))
+    {
+        return true;
+    }
+    combined
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| matches!(tok, "qq" | "obs" | "element"))
+}
+
+fn is_monitor_or_loopback(props: &serde_json::Map<String, Value>) -> bool {
+    if props
+        .get("node.loopback")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+        || props
+            .get("stream.monitor")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+    {
+        return true;
+    }
+    props
+        .get("media.name")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.to_ascii_lowercase().contains("peak detect"))
+}
+
+fn has_nonzero_volume(obj: &Value) -> bool {
+    let Some(vol) = obj.get("volume").and_then(|v| v.as_object()) else {
+        return true;
+    };
+    if vol.is_empty() {
+        return true;
+    }
+    vol.values().any(|ch| {
+        ch.get("value")
+            .and_then(|v| v.as_u64())
+            .is_some_and(|n| n > 0)
+    })
+}
+
+fn parse_pactl_sinks_audibility(sinks_raw: &str) -> HashMap<u64, bool> {
+    let mut map = HashMap::new();
+    let Ok(Value::Array(sinks)) = serde_json::from_str::<Value>(sinks_raw) else {
+        return map;
+    };
+    for sink in sinks {
+        let Some(idx) = sink.get("index").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let mute = sink.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
+        let state = sink.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        let audible = !mute && state != "SUSPENDED" && has_nonzero_volume(&sink);
+        map.insert(idx, audible);
+    }
+    map
 }
 
 fn is_generic_stream_title(title: &str, app_name: &str) -> bool {
     let t = title.trim();
-    if t.is_empty() || t.eq_ignore_ascii_case(app_name.trim()) {
+    if is_junk_title(t) || t.eq_ignore_ascii_case(app_name.trim()) {
         return true;
     }
     let tl = t.to_ascii_lowercase();
@@ -153,24 +353,46 @@ fn is_generic_stream_title(title: &str, app_name: &str) -> bool {
             | "stream"
     ) || tl.starts_with("av://")
         || tl.starts_with("lavfi")
+        || tl.contains("peak detect")
 }
 
+#[cfg(test)]
 pub fn parse_pactl_sink_inputs_json(raw: &str) -> (bool, Option<TrackInfo>) {
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
+    parse_pactl_with_sinks(raw, None)
+}
+
+pub fn parse_pactl_with_sinks(
+    sink_inputs_raw: &str,
+    sinks_raw: Option<&str>,
+) -> (bool, Option<TrackInfo>) {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(sink_inputs_raw) else {
         return (false, None);
     };
+    let sink_audibility = sinks_raw
+        .map(parse_pactl_sinks_audibility)
+        .unwrap_or_default();
     let mut active = false;
     let mut best_track: Option<TrackInfo> = None;
 
     for item in items {
         let corked = item.get("corked").and_then(|v| v.as_bool()).unwrap_or(false);
         let mute = item.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
-        if corked || mute {
+        if corked || mute || !has_nonzero_volume(&item) {
             continue;
+        }
+        if !sink_audibility.is_empty() {
+            if let Some(sink_idx) = item.get("sink").and_then(|v| v.as_u64()) {
+                if sink_audibility.get(&sink_idx) == Some(&false) {
+                    continue;
+                }
+            }
         }
         let Some(props) = item.get("properties").and_then(|v| v.as_object()) else {
             continue;
         };
+        if is_monitor_or_loopback(props) {
+            continue;
+        }
 
         let role = props
             .get("media.role")
@@ -212,7 +434,7 @@ pub fn parse_pactl_sink_inputs_json(raw: &str) -> (bool, Option<TrackInfo>) {
                         if a.is_empty() { None } else { Some(a.to_string()) }
                     });
                 best_track = Some(TrackInfo {
-                    title: candidate.to_string(),
+                    title: strip_media_ext(candidate),
                     artist,
                 });
             }
@@ -220,6 +442,31 @@ pub fn parse_pactl_sink_inputs_json(raw: &str) -> (bool, Option<TrackInfo>) {
     }
 
     (active, best_track)
+}
+
+fn pw_info_is_muted_or_silent(info: &serde_json::Map<String, Value>) -> bool {
+    let Some(props_arr) = info
+        .get("params")
+        .and_then(|p| p.get("Props"))
+        .and_then(|v| v.as_array())
+    else {
+        return false;
+    };
+    for p in props_arr {
+        if p.get("mute").and_then(|v| v.as_bool()) == Some(true) {
+            return true;
+        }
+        if let Some(vols) = p.get("channelVolumes").and_then(|v| v.as_array()) {
+            if !vols.is_empty()
+                && vols
+                    .iter()
+                    .all(|v| v.as_f64().is_some_and(|x| x <= 0.0001))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn parse_pw_dump_json(raw: &str) -> (bool, Option<TrackInfo>) {
@@ -234,12 +481,15 @@ fn parse_pw_dump_json(raw: &str) -> (bool, Option<TrackInfo>) {
             continue;
         };
         let state = info.get("state").and_then(|v| v.as_str()).unwrap_or("");
-        if state != "running" {
+        if state != "running" || pw_info_is_muted_or_silent(info) {
             continue;
         }
         let Some(props) = info.get("props").and_then(|v| v.as_object()) else {
             continue;
         };
+        if is_monitor_or_loopback(props) {
+            continue;
+        }
         let media_class = props
             .get("media.class")
             .and_then(|v| v.as_str())
@@ -276,7 +526,7 @@ fn parse_pw_dump_json(raw: &str) -> (bool, Option<TrackInfo>) {
                 .trim();
             if !is_generic_stream_title(candidate, app_name) {
                 best_track = Some(TrackInfo {
-                    title: candidate.to_string(),
+                    title: strip_media_ext(candidate),
                     artist: if app_name.trim().is_empty() {
                         None
                     } else {
@@ -298,7 +548,15 @@ fn query_audio_streams() -> (bool, Option<TrackInfo>) {
     {
         if out.status.success() {
             let raw = String::from_utf8_lossy(&out.stdout);
-            return parse_pactl_sink_inputs_json(&raw);
+            let sinks_raw = Command::new("pactl")
+                .env("LC_ALL", "C")
+                .args(["-f", "json", "list", "sinks"])
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+            return parse_pactl_with_sinks(&raw, sinks_raw.as_deref());
         }
     }
     if let Ok(out) = Command::new("pw-dump")
@@ -319,7 +577,59 @@ where
     F: Fn(bool, Option<TrackInfo>) + Send + Sync + 'static,
 {
     let hub = Arc::new(Mutex::new(MediaHubState::default()));
-    let cb = Arc::new(on_change);
+    let (db_tx, db_rx) = mpsc::channel::<(bool, Option<TrackInfo>)>();
+    let cb = Arc::new(move |playing: bool, track: Option<TrackInfo>| {
+        let _ = db_tx.send((playing, track));
+    });
+
+    // Debounce stop transitions (1500ms grace) to avoid flicker on seek/track-switch
+    std::thread::Builder::new()
+        .name("hakimi-media-debounce".to_string())
+        .spawn(move || {
+            let mut emitted: Option<(bool, Option<TrackInfo>)> = None;
+            let mut pending_stop: Option<Option<TrackInfo>> = None;
+            loop {
+                let evt = if pending_stop.is_some() {
+                    match db_rx.recv_timeout(Duration::from_millis(1500)) {
+                        Ok(v) => Some(v),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let tr = pending_stop.take().flatten();
+                            let next = (false, tr);
+                            if emitted.as_ref() != Some(&next) {
+                                emitted = Some(next.clone());
+                                on_change(next.0, next.1);
+                            }
+                            None
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    match db_rx.recv() {
+                        Ok(v) => Some(v),
+                        Err(_) => break,
+                    }
+                };
+                if let Some((playing, track)) = evt {
+                    if playing {
+                        pending_stop = None;
+                        let next = (true, track);
+                        if emitted.as_ref() != Some(&next) {
+                            emitted = Some(next.clone());
+                            on_change(next.0, next.1);
+                        }
+                    } else if emitted.as_ref().is_some_and(|e| e.0) {
+                        pending_stop = Some(track);
+                    } else {
+                        let next = (false, track);
+                        if emitted.as_ref() != Some(&next) {
+                            emitted = Some(next.clone());
+                            on_change(next.0, next.1);
+                        }
+                    }
+                }
+            }
+        })
+        .ok();
 
     // 1. D-Bus MPRIS listener (rich track metadata + instant state)
     let mpris_hub = hub.clone();
@@ -341,7 +651,7 @@ where
                     if s.starts_with("org.mpris.MediaPlayer2.") {
                         if let Ok(bus_name) = BusName::try_from(s) {
                             if let Ok(owner) = dbus.get_name_owner(bus_name) {
-                                let st = query_player_state(&conn, owner.as_str());
+                                let st = query_player_state(&conn, owner.as_str(), s);
                                 players.insert(owner.to_string(), st);
                             }
                         }
@@ -417,7 +727,7 @@ where
                                 players.remove(&old_owner);
                             }
                             if !new_owner.is_empty() {
-                                let st = query_player_state(&conn, &new_owner);
+                                let st = query_player_state(&conn, &new_owner, &name);
                                 players.insert(new_owner, st);
                             }
                         }
@@ -465,7 +775,7 @@ where
                             .spawn(move || {
                                 let reader = BufReader::new(stdout);
                                 for line in reader.lines().map_while(Result::ok) {
-                                    if line.contains("sink-input") {
+                                    if line.contains("sink-input") || line.contains("sink ") {
                                         let _ = ev_tx.send(());
                                     }
                                 }
@@ -475,7 +785,17 @@ where
                             // Coalesce rapid sink-input bursts & filter sub-120ms notification dings
                             std::thread::sleep(Duration::from_millis(120));
                             while ev_rx.try_recv().is_ok() {}
-                            let st = query_audio_streams();
+                            let mut st = query_audio_streams();
+                            let (already_audio, already_mpris) = {
+                                let h = hub.lock().unwrap_or_else(|e| e.into_inner());
+                                (h.audio_playing, h.mpris_playing)
+                            };
+                            if st.0 && !already_audio && !already_mpris {
+                                // Confirm audio-only start to filter brief dings / UI effects
+                                std::thread::sleep(Duration::from_millis(850));
+                                while ev_rx.try_recv().is_ok() {}
+                                st = query_audio_streams();
+                            }
                             update_hub(&hub, &*cb, |h| {
                                 h.audio_playing = st.0;
                                 h.audio_track = st.1;
@@ -527,7 +847,7 @@ mod tests {
         assert_eq!(
             track,
             Some(TrackInfo {
-                title: "Frieren EP01.mkv".to_string(),
+                title: "Frieren EP01".to_string(),
                 artist: Some("mpv".to_string())
             })
         );
@@ -571,5 +891,117 @@ mod tests {
           }
         ]"#;
         assert_eq!(parse_pactl_sink_inputs_json(generic_browser), (true, None));
+    }
+
+    #[test]
+    fn filters_silent_muted_sinks_voip_monitors_and_ranks_mpris() {
+        let zero_vol = r#"[
+          {
+            "index": 1, "sink": 10, "corked": false, "mute": false,
+            "volume": { "front-left": { "value": 0 }, "front-right": { "value": 0 } },
+            "properties": { "application.name": "mpv", "media.name": "demo.mp4" }
+          }
+        ]"#;
+        assert_eq!(parse_pactl_sink_inputs_json(zero_vol), (false, None));
+
+        let mpv_to_muted_sink = r#"[
+          {
+            "index": 2, "sink": 20, "corked": false, "mute": false,
+            "volume": { "front-left": { "value": 65536 } },
+            "properties": { "application.name": "mpv", "media.name": "anime.mkv" }
+          }
+        ]"#;
+        let muted_sinks = r#"[
+          { "index": 20, "state": "RUNNING", "mute": true, "volume": { "front-left": { "value": 32768 } } }
+        ]"#;
+        assert_eq!(
+            parse_pactl_with_sinks(mpv_to_muted_sink, Some(muted_sinks)),
+            (false, None)
+        );
+        let live_sinks = r#"[
+          { "index": 20, "state": "RUNNING", "mute": false, "volume": { "front-left": { "value": 32768 } } }
+        ]"#;
+        assert_eq!(
+            parse_pactl_with_sinks(mpv_to_muted_sink, Some(live_sinks)),
+            (
+                true,
+                Some(TrackInfo {
+                    title: "anime".to_string(),
+                    artist: Some("mpv".to_string()),
+                })
+            )
+        );
+
+        let voip_and_peak = r#"[
+          {
+            "index": 3, "corked": false, "mute": false,
+            "properties": { "application.name": "Discord", "media.name": "Playback" }
+          },
+          {
+            "index": 4, "corked": false, "mute": false,
+            "properties": { "application.name": "pavucontrol", "media.name": "Peak detect" }
+          },
+          {
+            "index": 5, "corked": false, "mute": false,
+            "properties": { "application.name": "mpv", "stream.monitor": "true", "media.name": "loop.wav" }
+          }
+        ]"#;
+        assert_eq!(parse_pactl_sink_inputs_json(voip_and_peak), (false, None));
+
+        // qqmusic must NOT be filtered as "qq"
+        let qqmusic = r#"[
+          {
+            "index": 6, "corked": false, "mute": false,
+            "properties": { "application.name": "qqmusic", "media.title": "Night Song.flac" }
+          }
+        ]"#;
+        assert_eq!(
+            parse_pactl_sink_inputs_json(qqmusic),
+            (
+                true,
+                Some(TrackInfo {
+                    title: "Night Song".to_string(),
+                    artist: Some("qqmusic".to_string()),
+                })
+            )
+        );
+
+        assert!(is_junk_title("https://example.com/video"));
+        assert!(!is_junk_title("Real Song Title"));
+
+        // Deterministic MPRIS ranking: dedicated player with title+artist beats browser tab
+        let mut players = HashMap::new();
+        players.insert(
+            ":1.1".to_string(),
+            PlayerState {
+                bus_name: "org.mpris.MediaPlayer2.firefox.instance_1".to_string(),
+                playing: true,
+                track: Some(TrackInfo {
+                    title: "Tab Video".to_string(),
+                    artist: None,
+                }),
+            },
+        );
+        players.insert(
+            ":1.2".to_string(),
+            PlayerState {
+                bus_name: "org.mpris.MediaPlayer2.spotify".to_string(),
+                playing: true,
+                track: Some(TrackInfo {
+                    title: "Main Track".to_string(),
+                    artist: Some("Composer".to_string()),
+                }),
+            },
+        );
+        assert_eq!(
+            summarize_players(&players),
+            (
+                true,
+                Some(TrackInfo {
+                    title: "Main Track".to_string(),
+                    artist: Some("Composer".to_string()),
+                })
+            )
+        );
     }
 }
