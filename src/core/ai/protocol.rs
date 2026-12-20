@@ -1,5 +1,5 @@
 use super::{AiReply, ChatMessage, ChatRole};
-use crate::core::config::AiProtocol;
+use crate::core::config::{url_matches_domain, AiProtocol};
 use crate::core::mood::Mood;
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -29,7 +29,7 @@ pub fn model_supports_temperature(model: &str) -> bool {
 pub(super) fn opencode_base_for_protocol(base_url: &str, proto: AiProtocol) -> Option<String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
-    if !lower.contains("opencode.ai/") {
+    if !url_matches_domain(trimmed, "opencode.ai") {
         return None;
     }
     if lower.contains("chat/completions")
@@ -55,7 +55,7 @@ pub(super) fn opencode_base_for_protocol(base_url: &str, proto: AiProtocol) -> O
 
 pub fn normalize_model_for_endpoint(base_url: &str, model: &str) -> String {
     let trimmed = model.trim();
-    if base_url.to_ascii_lowercase().contains("opencode.ai") {
+    if url_matches_domain(base_url, "opencode.ai") {
         let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with("opencode-go/") {
             return trimmed["opencode-go/".len()..].to_string();

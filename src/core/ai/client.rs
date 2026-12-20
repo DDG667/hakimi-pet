@@ -15,7 +15,7 @@ use super::{
     diagnose_system_prompt, lang_instruction, persona_block, AiReply, AiRequest, AiResult,
     AiTrigger, ChatMessage, ChatRole, DiagnoseInput, ALL_MOOD_LIST,
 };
-use crate::core::config::{AiConfig, AiProtocol};
+use crate::core::config::{url_matches_domain, AiConfig, AiProtocol};
 use crate::core::i18n::Language;
 use crate::core::mood::Mood;
 use serde_json::{json, Value};
@@ -62,7 +62,7 @@ fn apply_common_headers(
         "User-Agent",
         concat!("hakimi-pet/", env!("CARGO_PKG_VERSION")),
     );
-    if url_lower.contains("opencode.ai") {
+    if url_matches_domain(url_lower, "opencode.ai") {
         let sid = session_id
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
@@ -72,7 +72,7 @@ fn apply_common_headers(
             .set("x-opencode-session", &sid)
             .set("x-opencode-request", &rid);
     }
-    if url_lower.contains("openrouter.ai") {
+    if url_matches_domain(url_lower, "openrouter.ai") {
         req = req
             .set("HTTP-Referer", "https://github.com/DDG667/hakimi-pet")
             .set("X-Title", "hakimi-pet");
@@ -193,7 +193,7 @@ fn call_openai_chat(
         .set("Content-Type", "application/json")
         .set("Accept", "application/json");
     if let Some(key) = api_key {
-        if url_lower.contains("openai.azure.com") {
+        if url_matches_domain(&url_lower, "openai.azure.com") {
             req = req.set("api-key", key);
         } else {
             req = req.set("Authorization", &format!("Bearer {key}"));

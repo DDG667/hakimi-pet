@@ -393,6 +393,56 @@ fn memory_io_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+struct MemoryLockGuard {
+    _in_proc: std::sync::MutexGuard<'static, ()>,
+    #[cfg(unix)]
+    file: Option<fs::File>,
+}
+
+#[cfg(unix)]
+impl Drop for MemoryLockGuard {
+    fn drop(&mut self) {
+        if let Some(f) = &self.file {
+            use std::os::fd::AsRawFd;
+            unsafe {
+                libc::flock(f.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
+}
+
+fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
+    let in_proc = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(unix)]
+    let file = {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = ai_memory_path(scope);
+        path.parent().and_then(|dir| {
+            let _ = fs::create_dir_all(dir);
+            let lock_path = dir.join(format!(".hakimi-ai-{scope}.lock"));
+            let f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&lock_path)
+                .ok()?;
+            unsafe {
+                libc::flock(f.as_raw_fd(), libc::LOCK_EX);
+            }
+            Some(f)
+        })
+    };
+    MemoryLockGuard {
+        _in_proc: in_proc,
+        #[cfg(unix)]
+        file,
+    }
+}
+
 fn load_memory_store_unlocked(scope: &str, max_turns: usize, ttl_mins: u64) -> AiMemoryStore {
     let path = ai_memory_path(scope);
     let now = unix_now_secs();
@@ -429,11 +479,11 @@ fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore) {
         return;
     };
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     if let Ok(mut file) = opts.open(&tmp_path) {
         if file.write_all(json.as_bytes()).is_ok() && file.sync_all().is_ok() {
@@ -445,12 +495,12 @@ fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore) {
 }
 
 pub fn load_memory_store(scope: &str, max_turns: usize, ttl_mins: u64) -> AiMemoryStore {
-    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = acquire_memory_lock(scope);
     load_memory_store_unlocked(scope, max_turns, ttl_mins)
 }
 
 pub fn save_memory_store(scope: &str, store: &AiMemoryStore) {
-    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = acquire_memory_lock(scope);
     save_memory_store_unlocked(scope, store);
 }
 
@@ -463,7 +513,7 @@ pub fn append_memory_turn(
     max_user_chars: usize,
     max_asst_chars: usize,
 ) -> AiMemoryStore {
-    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = acquire_memory_lock(scope);
     let mut store = load_memory_store_unlocked(scope, max_turns, ttl_mins);
     if max_turns == 0 {
         return store;
@@ -494,15 +544,14 @@ pub fn append_memory_turn(
 }
 
 pub fn clear_memory(scope: &str) {
-    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = acquire_memory_lock(scope);
     let path = ai_memory_path(scope);
     let _ = fs::remove_file(path);
 }
 
 pub fn clear_all_memory() {
-    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let _ = fs::remove_file(ai_memory_path("ambient"));
-    let _ = fs::remove_file(ai_memory_path("chat"));
+    clear_memory("ambient");
+    clear_memory("chat");
 }
 pub fn format_ambient_reply_memory(reply: &AiReply) -> String {
     json!({

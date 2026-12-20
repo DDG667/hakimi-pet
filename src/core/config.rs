@@ -705,41 +705,8 @@ impl AiConfig {
     }
 
     pub fn is_loopback_endpoint(&self) -> bool {
-        let trimmed = self.base_url.trim();
-        let rest = trimmed
-            .strip_prefix("http://")
-            .or_else(|| trimmed.strip_prefix("https://"))
-            .or_else(|| {
-                let lower = trimmed.to_ascii_lowercase();
-                if lower.starts_with("http://") {
-                    Some(&trimmed[7..])
-                } else if lower.starts_with("https://") {
-                    Some(&trimmed[8..])
-                } else {
-                    None
-                }
-            });
-        let Some(rest) = rest else {
-            return false;
-        };
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        if authority.is_empty() || authority.contains('@') {
-            return false;
-        }
-        let host = if let Some(ipv6_rest) = authority.strip_prefix('[') {
-            let Some(end) = ipv6_rest.find(']') else {
-                return false;
-            };
-            let after = &ipv6_rest[end + 1..];
-            if !after.is_empty() && !after.starts_with(':') {
-                return false;
-            }
-            &authority[..end + 2]
-        } else {
-            authority.split(':').next().unwrap_or("")
-        };
-        let host_lower = host.to_ascii_lowercase();
-        matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+        extract_url_host(&self.base_url)
+            .is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]"))
     }
 
     pub fn resolved_api_key_with_source(&self) -> (Option<String>, ApiKeySource) {
@@ -950,6 +917,47 @@ pub fn load_config() -> AppConfig {
     cfg
 }
 
+pub fn extract_url_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("http://") {
+        &trimmed[7..]
+    } else if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = if let Some(ipv6_rest) = authority.strip_prefix('[') {
+        let end = ipv6_rest.find(']')?;
+        let after = &ipv6_rest[end + 1..];
+        if !after.is_empty() && !after.starts_with(':') {
+            return None;
+        }
+        &authority[..end + 2]
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+pub fn url_matches_domain(raw: &str, domain: &str) -> bool {
+    let Some(host) = extract_url_host(raw) else {
+        return false;
+    };
+    let target = domain.to_ascii_lowercase();
+    host == target
+        || (host.len() > target.len()
+            && host.ends_with(&target)
+            && host.as_bytes()[host.len() - target.len() - 1] == b'.')
+}
+
 pub fn save_config(cfg: &AppConfig) {
     let mut clamped = cfg.clone();
     clamped.clamp();
@@ -958,16 +966,20 @@ pub fn save_config(cfg: &AppConfig) {
         return;
     }
     let path = config_path();
-    let tmp_path = dir.join(".config.toml.tmp");
+    let tmp_path = dir.join(format!(
+        ".config.{}.{:08x}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    ));
     let Ok(toml_str) = toml::to_string_pretty(&clamped) else {
         return;
     };
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     if let Ok(mut file) = opts.open(&tmp_path) {
         if file.write_all(toml_str.as_bytes()).is_ok() && file.sync_all().is_ok() {
@@ -1078,12 +1090,23 @@ pub fn save_pos(right: i32, bottom: i32) {
         return;
     }
     let path = pos_path();
-    let tmp_path = dir.join(".hakimi-pet-pos.json.tmp");
+    let tmp_path = dir.join(format!(
+        ".hakimi-pet-pos.{}.{:08x}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    ));
     let data = SavedPos { right, bottom };
     let Ok(json) = serde_json::to_string(&data) else {
         return;
     };
-    if let Ok(mut file) = fs::File::create(&tmp_path) {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    if let Ok(mut file) = opts.open(&tmp_path) {
         if file.write_all(json.as_bytes()).is_ok() && file.sync_all().is_ok() {
             let _ = fs::rename(&tmp_path, &path);
         } else {
