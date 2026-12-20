@@ -64,7 +64,7 @@ impl PetState {
             }
         }
 
-        if state_changed && self.bubble.is_none() {
+        if state_changed && self.bubble.is_none() && !self.is_hidden() {
             self.set_mood(if playing { Mood::Music } else { Mood::Wink });
             return StateOutcome {
                 needs_redraw: true,
@@ -81,10 +81,13 @@ impl PetState {
         self.fullscreen_active = fullscreen;
         if self.config.auto_hide_fullscreen {
             if fullscreen {
+                self.cancel_pending_ai();
                 self.menu_open = false;
                 self.menu_hover = None;
                 self.active_slider = None;
                 self.confirm_clear_memory = false;
+                self.bubble = None;
+                self.ai_dialog = None;
                 self.ai_dialog_hover = None;
             }
             return StateOutcome {

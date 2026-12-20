@@ -1,8 +1,8 @@
 use super::memory::{
-    append_memory_turn_with_limits, clip_text_chars, compact_memory_store_with_ratio,
-    compose_system_with_summary, format_ambient_user_memory, format_chat_reply_memory,
-    generate_opencode_session_id, load_memory_store_with_limits, save_memory_store,
-    should_carry_chat_context, unix_now_secs, AiMemoryStore,
+    append_memory_turn_with_limits, chat_memory_generation, clip_text_chars,
+    compact_memory_store_with_ratio, compose_system_with_summary, format_ambient_user_memory,
+    format_chat_reply_memory, generate_opencode_session_id, load_memory_store_with_limits,
+    save_memory_store, should_carry_chat_context, unix_now_secs, AiMemoryStore,
 };
 use super::protocol::{
     anthropic_messages_url, build_anthropic_messages, build_gemini_contents, build_openai_messages,
@@ -522,6 +522,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             stderr_snippet: local_hint.as_deref(),
             user_note: None,
         };
+        let start_gen = chat_memory_generation();
         let user_prompt = build_diagnose_user_prompt(&diag_input);
         let reply = diagnose(
             &req.config,
@@ -531,7 +532,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             summary,
             Some(sid.as_str()),
         );
-        if mem_enabled {
+        if mem_enabled && chat_memory_generation() == start_gen {
             if let Ok(ref r) = reply {
                 let ts = unix_now_secs();
                 if carry {
@@ -632,6 +633,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         } else {
             generate_opencode_session_id()
         };
+        let start_gen = chat_memory_generation();
         let reply = diagnose_follow_up(
             &req.config,
             req.lang,
@@ -640,7 +642,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             summary_str,
             Some(sid.as_str()),
         );
-        if mem_enabled {
+        if mem_enabled && chat_memory_generation() == start_gen {
             if let Ok(ref r) = reply {
                 append_memory_turn_with_limits(
                     "chat",

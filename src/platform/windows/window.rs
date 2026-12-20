@@ -46,12 +46,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetCursor, SetTimer, ShowWindow, SystemParametersInfoW,
     TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, CWP_SKIPDISABLED,
-    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GWL_EXSTYLE, GW_HWNDNEXT, IDC_ARROW, IDC_HAND,
-    IDC_SIZEALL, IDI_APPLICATION, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, IDC_ARROW,
+    IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
+    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_ANIM: usize = 1;
@@ -132,10 +132,16 @@ fn is_foreground_fullscreen(own_hwnd: HWND) -> bool {
         if GetMonitorInfoW(mon, &mut mi) == 0 {
             return false;
         }
-        rc.left <= mi.rcMonitor.left
+        let covers_monitor = rc.left <= mi.rcMonitor.left
             && rc.top <= mi.rcMonitor.top
             && rc.right >= mi.rcMonitor.right
-            && rc.bottom >= mi.rcMonitor.bottom
+            && rc.bottom >= mi.rcMonitor.bottom;
+        if !covers_monitor {
+            return false;
+        }
+        // Exclude standard captioned maximized windows (e.g. with auto-hide taskbar).
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        (style & WS_CAPTION) != WS_CAPTION
     }
 }
 

@@ -735,7 +735,16 @@ pub fn append_memory_turn_with_session(
     store
 }
 
+static CHAT_MEMORY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn chat_memory_generation() -> u64 {
+    CHAT_MEMORY_GEN.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn clear_memory(scope: &str) {
+    if scope == "chat" {
+        CHAT_MEMORY_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
     let _guard = acquire_memory_lock(scope);
     let path = ai_memory_path(scope);
     let _ = fs::remove_file(path);

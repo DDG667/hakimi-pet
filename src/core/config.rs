@@ -838,7 +838,7 @@ impl AiConfig {
             }
         }
         let prov = normalize_provider_id(&self.provider);
-        if matches!(prov, "openai" | "custom")
+        if prov == "openai"
             && matches!(
                 self.resolved_protocol(),
                 AiProtocol::OpenAi | AiProtocol::OpenAiResponses

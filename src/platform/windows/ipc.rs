@@ -239,7 +239,8 @@ pub fn send_ipc(req: &IpcRequest) -> Result<Option<String>, String> {
         if !bytes.is_empty() {
             Some(String::from_utf8_lossy(&bytes).trim().to_string())
         } else {
-            None
+            unsafe { CloseHandle(handle) };
+            return Err("empty IPC reply".to_string());
         }
     } else {
         None
@@ -265,7 +266,7 @@ pub fn start_background() -> Result<u32, String> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x00000008;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let child = std::process::Command::new(exe)
+    let mut child = std::process::Command::new(exe)
         .arg("run")
         .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
         .spawn()
@@ -273,6 +274,9 @@ pub fn start_background() -> Result<u32, String> {
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("Windows daemon exited early with {status}"));
+        }
         if send_ipc(&IpcRequest::Ping).is_ok() {
             return Ok(child.id());
         }
@@ -293,7 +297,7 @@ pub fn stop_daemon() -> Result<bool, String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    Ok(true)
+    Err("timed out waiting for hakimi-pet to stop".to_string())
 }
 
 pub fn autostart_enable() -> Result<(), String> {

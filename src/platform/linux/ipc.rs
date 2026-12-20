@@ -155,20 +155,18 @@ fn is_hakimi_pid(pid: i32) -> bool {
     if pid <= 0 || unsafe { libc::kill(pid, 0) } != 0 {
         return false;
     }
-    if let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe")) {
-        if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
-            if name.starts_with("hakimi-pet") {
-                return true;
-            }
-        }
+    let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    let Some(name) = exe.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !name.starts_with("hakimi-pet") {
+        return false;
     }
+    // Verify it is actually the daemon (`run` subcommand), not a short-lived CLI invocation.
     if let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) {
-        if let Some(first) = cmdline.split(|&b| b == 0).next() {
-            let arg0 = String::from_utf8_lossy(first);
-            if arg0.contains("hakimi-pet") {
-                return true;
-            }
-        }
+        return cmdline.split(|&b| b == 0).skip(1).any(|arg| arg == b"run");
     }
     false
 }
@@ -274,11 +272,22 @@ pub fn stop_daemon() -> Result<bool, String> {
         std::thread::sleep(Duration::from_millis(25));
     }
 
-    if pid > 0 {
+    if pid > 0 && is_hakimi_pid(pid as i32) {
         unsafe {
             libc::kill(pid as i32, libc::SIGTERM);
         }
-        std::thread::sleep(Duration::from_millis(150));
+        let term_deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < term_deadline {
+            if unsafe { libc::kill(pid as i32, 0) } != 0 {
+                let _ = fs::remove_file(pid_path());
+                let _ = fs::remove_file(sock_path());
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        return Err(format!(
+            "hakimi-pet daemon (PID {pid}) did not exit after SIGTERM"
+        ));
     }
     let _ = fs::remove_file(pid_path());
     let _ = fs::remove_file(sock_path());

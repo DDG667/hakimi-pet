@@ -24,6 +24,7 @@ impl PetState {
                 (
                     StateOutcome {
                         needs_redraw: true,
+                        save_ai_memory: true,
                         ..Default::default()
                     },
                     None,
@@ -45,19 +46,20 @@ impl PetState {
                     self.ai_updated_at = 0;
                     self.ai_session_id = generate_opencode_session_id();
                 }
+                let mut dialog_closed = false;
                 if matches!(
                     clear_scope,
                     AiMemoryClearScope::Chat | AiMemoryClearScope::All
-                ) {
-                    if let Some(dlg) = self.ai_dialog.as_mut() {
-                        dlg.dialog_history.clear();
-                        dlg.dialog_session_id = generate_opencode_session_id();
-                    }
+                ) && self.ai_dialog.is_some()
+                {
+                    self.ai_dialog = None;
+                    self.ai_dialog_hover = None;
+                    dialog_closed = true;
                 }
                 (
                     StateOutcome {
                         clear_ai_memory: Some(clear_scope),
-                        needs_redraw: self.menu_open || self.ai_dialog.is_some(),
+                        needs_redraw: self.menu_open || self.ai_dialog.is_some() || dialog_closed,
                         ..Default::default()
                     },
                     None,

@@ -336,7 +336,7 @@ impl PetState {
             return StateOutcome::default();
         }
         self.ai_in_flight_id = None;
-        if self.stealth || (!res.is_diagnose_bubble && (self.dragging || self.is_hidden())) {
+        if self.stealth || self.is_hidden() || (!res.is_diagnose_bubble && self.dragging) {
             return StateOutcome::default();
         }
         match res.reply {
@@ -567,10 +567,24 @@ impl PetState {
         let lower = trimmed.to_ascii_lowercase();
         let msg = if lower.starts_with("http://") || lower.starts_with("https://") {
             let clean_url = trimmed.trim_end_matches('/');
+            let old_url = self
+                .config
+                .ai
+                .base_url
+                .trim()
+                .trim_end_matches('/')
+                .to_string();
+            let old_provider = self.config.ai.provider.clone();
             let preset_url = self.config.ai.preset().base_url.trim_end_matches('/');
             self.config.ai.base_url = clean_url.to_string();
+            if !old_url.eq_ignore_ascii_case(clean_url) {
+                self.config.ai.api_key.clear();
+            }
             if preset_url.is_empty() || !preset_url.eq_ignore_ascii_case(clean_url) {
                 self.config.ai.provider = "custom".to_string();
+                if !old_provider.eq_ignore_ascii_case("custom") {
+                    self.config.ai.api_format = "auto".to_string();
+                }
             }
             self.config.clamp();
             msg_ai_url_pasted(

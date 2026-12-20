@@ -106,7 +106,7 @@ fn open_clipboard_with_retry() -> Result<(), String> {
 #[cfg(target_os = "windows")]
 pub fn read_clipboard_text() -> Result<String, String> {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData};
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     const CF_UNICODETEXT: u32 = 13;
     const MAX_UTF16_UNITS: usize = 1_048_576;
 
@@ -116,12 +116,16 @@ pub fn read_clipboard_text() -> Result<String, String> {
         if handle.is_null() {
             Err("clipboard empty".to_string())
         } else {
+            let max_units = (GlobalSize(handle) / std::mem::size_of::<u16>()).min(MAX_UTF16_UNITS);
             let ptr = GlobalLock(handle) as *const u16;
-            if ptr.is_null() {
+            if ptr.is_null() || max_units == 0 {
+                if !ptr.is_null() {
+                    GlobalUnlock(handle);
+                }
                 Err("clipboard lock failed".to_string())
             } else {
                 let mut len = 0usize;
-                while len < MAX_UTF16_UNITS && *ptr.add(len) != 0 {
+                while len < max_units && *ptr.add(len) != 0 {
                     len += 1;
                 }
                 let slice = std::slice::from_raw_parts(ptr, len);

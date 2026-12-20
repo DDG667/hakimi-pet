@@ -349,8 +349,9 @@ fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
             events: libc::POLLIN,
             revents: 0,
         };
-        // Short timeout prevents hanging forever on an inherited idle pipe.
-        let timeout_ms = if buf.is_empty() { 150 } else { 50 };
+        // Wait up to 800ms for initial data (avoids hanging on idle inherited pipes),
+        // then allow up to 5s per chunk so slow producers (e.g. cargo build) aren't truncated.
+        let timeout_ms = if buf.is_empty() { 800 } else { 5_000 };
         let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
         if ready <= 0 {
             break;
@@ -380,17 +381,36 @@ fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
     if stdin.is_terminal() {
         return None;
     }
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::stdin()
-            .take(max_bytes as u64)
-            .read_to_end(&mut buf);
-        let _ = tx.send(buf);
+        let mut stdin = std::io::stdin();
+        let mut remaining = max_bytes;
+        let mut chunk = [0u8; 4096];
+        while remaining > 0 {
+            let want = remaining.min(chunk.len());
+            match stdin.read(&mut chunk[..want]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    remaining -= n;
+                    if tx.send(chunk[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
     });
-    let buf = rx
-        .recv_timeout(std::time::Duration::from_millis(200))
-        .ok()?;
+    let mut buf = Vec::new();
+    while buf.len() < max_bytes {
+        let timeout = if buf.is_empty() {
+            std::time::Duration::from_millis(800)
+        } else {
+            std::time::Duration::from_secs(5)
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(part) => buf.extend_from_slice(&part),
+            Err(_) => break,
+        }
+    }
     if buf.is_empty() {
         return None;
     }
@@ -1226,12 +1246,19 @@ fn main() -> ExitCode {
                             eprintln!("Usage: hakimi-pet config ai url <base_url>");
                             return ExitCode::FAILURE;
                         };
-                        cfg.ai.base_url = u.to_string();
+                        let clean_url = u.trim().trim_end_matches('/');
+                        let old_url = cfg.ai.base_url.trim().trim_end_matches('/').to_string();
+                        let old_provider = cfg.ai.provider.clone();
+                        cfg.ai.base_url = clean_url.to_string();
+                        if !old_url.eq_ignore_ascii_case(clean_url) {
+                            cfg.ai.api_key.clear();
+                        }
                         let preset_url = cfg.ai.preset().base_url.trim_end_matches('/');
-                        if preset_url.is_empty()
-                            || !preset_url.eq_ignore_ascii_case(u.trim().trim_end_matches('/'))
-                        {
+                        if preset_url.is_empty() || !preset_url.eq_ignore_ascii_case(clean_url) {
                             cfg.ai.provider = "custom".to_string();
+                            if !old_provider.eq_ignore_ascii_case("custom") {
+                                cfg.ai.api_format = "auto".to_string();
+                            }
                         }
                         cfg.clamp();
                         save_config(&cfg);

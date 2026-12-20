@@ -754,10 +754,8 @@ impl PetState {
                 self.ai_summary.clear();
                 self.ai_updated_at = 0;
                 self.ai_session_id = generate_opencode_session_id();
-                if let Some(dlg) = self.ai_dialog.as_mut() {
-                    dlg.dialog_history.clear();
-                    dlg.dialog_session_id = generate_opencode_session_id();
-                }
+                self.ai_dialog = None;
+                self.ai_dialog_hover = None;
                 let mut out =
                     self.show_message(msg_ai_memory_cleared(self.lang()), Mood::Sparkle, 4);
                 out.clear_ai_memory = Some(AiMemoryClearScope::All);

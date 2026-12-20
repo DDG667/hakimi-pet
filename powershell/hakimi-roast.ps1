@@ -153,7 +153,7 @@ function global:prompt {
             $parts = $cmdLine -split '\s+'
             $w1 = if ($parts.Count -ge 1) { $parts[0] } else { "" }
             if ($w1 -match '^(hakimi-fix|hfix|hakimi-ask|hask)$') {
-                if ($script:OriginalHakimiPrompt) { return & $script:OriginalHakimiPrompt }
+                if ($global:_HakimiOriginalPrompt) { return & $global:_HakimiOriginalPrompt }
                 return "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "
             }
             if ($w1 -ne "hakimi-pet") {
