@@ -160,6 +160,7 @@ pub struct StateOutcome {
     pub ai_request: Option<AiRequest>,
     pub save_ai_memory: bool,
     pub clear_ai_memory: bool,
+    pub mark_ai_diagnose_hint_seen: bool,
     pub paste_ai_clipboard: bool,
     pub paste_ai_model_clipboard: bool,
     pub open_config_file: bool,
@@ -213,6 +214,7 @@ pub struct PetState {
     pub last_ai_call: Option<Instant>,
     pub ai_history: Vec<ChatMessage>,
     pub ai_session_id: String,
+    pub ai_diagnose_hint_seen: bool,
     pub last_drag_quip: Option<&'static str>,
     pub update_status: UpdateStatus,
 }
@@ -261,6 +263,7 @@ impl PetState {
             last_ai_call: None,
             ai_history: Vec::new(),
             ai_session_id: generate_opencode_session_id(),
+            ai_diagnose_hint_seen: false,
             last_drag_quip: None,
             update_status: UpdateStatus::Idle,
         };
@@ -364,8 +367,14 @@ impl PetState {
             }
             Some(BubbleAction::Diagnose(ctx)) => {
                 let lang = self.lang();
+                let mark_seen = !self.ai_diagnose_hint_seen;
+                if mark_seen {
+                    self.ai_diagnose_hint_seen = true;
+                }
                 if !self.config.ai.is_configured() {
-                    return self.show_message(msg_ai_not_configured_hint(lang), Mood::Think, 5);
+                    let mut out = self.show_message(msg_ai_not_configured_hint(lang), Mood::Think, 5);
+                    out.mark_ai_diagnose_hint_seen = mark_seen;
+                    return out;
                 }
                 self.cancel_pending_ai();
                 let id = self.ai_seq;
@@ -373,6 +382,7 @@ impl PetState {
                 let think_dur = (self.config.ai.timeout_ms / 1000 + 2).clamp(5, 60);
                 let mut out =
                     self.show_message_inner(msg_ai_diagnosing(lang), Mood::Think, think_dur, false);
+                out.mark_ai_diagnose_hint_seen = mark_seen;
                 out.ai_request = Some(AiRequest {
                     id,
                     lang,
@@ -1979,18 +1989,27 @@ impl PetState {
                 err_ctx,
             } => {
                 let out = if let Some(ctx) = err_ctx {
-                    let display = if self.config.ai.is_configured() {
+                    let show_hint = self.config.ai.is_configured()
+                        && !self.ai_diagnose_hint_seen
+                        && !self.stealth
+                        && !self.is_hidden();
+                    let display = if show_hint {
                         format!("{text}\n{}", msg_bubble_ask_ai_hint(self.lang()))
                     } else {
                         text
                     };
-                    self.show_message_with_action(
+                    let mut out = self.show_message_with_action(
                         display,
                         mood,
                         duration.max(10),
                         true,
                         Some(BubbleAction::Diagnose(ctx)),
-                    )
+                    );
+                    if show_hint {
+                        self.ai_diagnose_hint_seen = true;
+                        out.mark_ai_diagnose_hint_seen = true;
+                    }
+                    out
                 } else {
                     self.show_message(text, mood, duration)
                 };
@@ -2508,26 +2527,61 @@ mod tests {
     fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
         use crate::core::ai::AiReply;
 
-        let mut cfg = AppConfig::default();
+        let mut cfg = AppConfig {
+            auto_hide_fullscreen: true,
+            ..Default::default()
+        };
         cfg.ai.enabled = false; // on-demand click still works even when ambient AI is off
         cfg.ai.base_url = "http://127.0.0.1:11434/v1".to_string();
         cfg.ai.model = "qwen2.5:7b".to_string();
 
+        let err_ctx = || FailedCmdContext {
+            cmd: "cargo test".to_string(),
+            exit_code: 101,
+            cwd: "/tmp/proj".to_string(),
+            local_hint: Some("assertion failed".to_string()),
+        };
+
         let mut pet = PetState::new(16, 12, false, cfg);
+        let hint = msg_bubble_ask_ai_hint(pet.lang());
+
+        // Hidden by fullscreen: must not consume the one-time onboarding hint
+        pet.fullscreen_active = true;
+        let (hidden_out, _) = pet.handle_ipc(IpcRequest::Say {
+            text: "cargo test 翻车啦".to_string(),
+            mood: Mood::Cry,
+            duration: 7,
+            err_ctx: Some(err_ctx()),
+        });
+        assert!(!pet.ai_diagnose_hint_seen);
+        assert!(!hidden_out.mark_ai_diagnose_hint_seen);
+
+        // First visible error bubble shows the one-time hint and persists seen state
+        pet.fullscreen_active = false;
         let (say_out, _) = pet.handle_ipc(IpcRequest::Say {
             text: "cargo test 翻车啦".to_string(),
             mood: Mood::Cry,
             duration: 7,
-            err_ctx: Some(FailedCmdContext {
-                cmd: "cargo test".to_string(),
-                exit_code: 101,
-                cwd: "/tmp/proj".to_string(),
-                local_hint: Some("assertion failed".to_string()),
-            }),
+            err_ctx: Some(err_ctx()),
         });
         assert!(say_out.needs_redraw);
         assert!(pet.bubble_is_actionable());
-        assert!(pet.bubble.as_ref().unwrap().text.contains("AI"));
+        assert!(pet.bubble.as_ref().unwrap().text.contains(hint));
+        assert!(say_out.mark_ai_diagnose_hint_seen);
+        assert!(pet.ai_diagnose_hint_seen);
+
+        // Subsequent error bubbles stay clean without the hint, while remaining clickable
+        let (say_out2, _) = pet.handle_ipc(IpcRequest::Say {
+            text: "cargo test 翻车啦".to_string(),
+            mood: Mood::Cry,
+            duration: 7,
+            err_ctx: Some(err_ctx()),
+        });
+        assert!(say_out2.needs_redraw);
+        assert!(!say_out2.mark_ai_diagnose_hint_seen);
+        assert!(pet.bubble_is_actionable());
+        assert_eq!(pet.bubble.as_ref().unwrap().text, "cargo test 翻车啦");
+        assert!(!pet.bubble.as_ref().unwrap().text.contains(hint));
 
         let click_out = pet.on_bubble_click();
         let req = click_out.ai_request.expect("expected DiagnoseBubble AI request");

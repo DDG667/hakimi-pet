@@ -2,8 +2,9 @@ use crate::core::ai::{
     AiResult, clear_all_memory, execute_ambient_request, load_memory_store, save_memory_store,
 };
 use crate::core::config::{
-    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, config_path, is_roast_disabled, load_config,
-    load_saved_pos, save_config, save_pos, toggle_roast_disabled,
+    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, config_path, is_ai_diagnose_hint_seen, is_roast_disabled,
+    load_config, load_saved_pos, mark_ai_diagnose_hint_seen, save_config, save_pos,
+    toggle_roast_disabled,
 };
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_welcome};
 use crate::core::mood::Mood;
@@ -199,6 +200,7 @@ pub fn run_daemon() -> Result<(), String> {
     layer.set_exclusive_zone(0);
 
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
+    pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
     pet.load_ai_memory_store(load_memory_store(
         "ambient",
         pet.config.ai.memory_turns,
@@ -426,6 +428,9 @@ impl App {
         }
         if out.clear_ai_memory {
             clear_all_memory();
+        }
+        if out.mark_ai_diagnose_hint_seen {
+            mark_ai_diagnose_hint_seen();
         }
         if let Some(clip) = out.copy_to_clipboard {
             let _ = crate::platform::write_clipboard_text(&clip);

@@ -947,6 +947,17 @@ pub fn ai_memory_path(scope: &str) -> PathBuf {
     }
 }
 
+pub fn ai_diagnose_hint_seen_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        state_dir().join("ai-diagnose-hint.seen")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        state_dir().join("hakimi-ai-diagnose-hint.seen")
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 fn current_uid() -> u32 {
     unsafe { libc::geteuid() }
@@ -1015,6 +1026,18 @@ pub fn save_pos(right: i32, bottom: i32) {
 
 pub fn is_roast_disabled() -> bool {
     roast_off_path().exists()
+}
+
+pub fn is_ai_diagnose_hint_seen() -> bool {
+    ai_diagnose_hint_seen_path().exists()
+}
+
+pub fn mark_ai_diagnose_hint_seen() {
+    let path = ai_diagnose_hint_seen_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::File::create(&path);
 }
 
 pub fn toggle_roast_disabled() -> bool {
