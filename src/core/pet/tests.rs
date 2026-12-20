@@ -230,7 +230,7 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
     assert_eq!(req3.session_id, first_sid);
 
     let clear_out = pet.execute_menu_action(MenuAction::ClearAiMemory);
-    assert!(clear_out.clear_ai_memory);
+    assert_eq!(clear_out.clear_ai_memory, Some(AiMemoryClearScope::All));
     assert_eq!(pet.ai_memory_used_turns(), 0);
     assert!(pet.ai_in_flight_id.is_none());
 
@@ -680,4 +680,56 @@ fn about_page_and_update_flow_work() {
 
     let repo_out = pet.execute_menu_action(MenuAction::OpenRepoUrl);
     assert_eq!(repo_out.open_url.as_deref(), Some(APP_REPO_URL));
+}
+
+#[test]
+fn clear_ai_memory_ipc_respects_scope() {
+    let mut pet = PetState::new(28, 36, false, AppConfig::default());
+    pet.ai_history.push(crate::core::ai::ChatMessage {
+        role: crate::core::ai::ChatRole::User,
+        content: "poke".to_string(),
+        ts: 1,
+    });
+    pet.ai_history.push(crate::core::ai::ChatMessage {
+        role: crate::core::ai::ChatRole::Assistant,
+        content: "nya".to_string(),
+        ts: 1,
+    });
+
+    // Clearing chat scope must not wipe ambient in-memory history
+    let (chat_out, _) = pet.handle_ipc(IpcRequest::ClearAiMemory {
+        scope: Some("chat".to_string()),
+    });
+    assert_eq!(chat_out.clear_ai_memory, Some(AiMemoryClearScope::Chat));
+    assert_eq!(pet.ai_history.len(), 2);
+
+    // Clearing ambient scope clears ambient in-memory history and emits Ambient only
+    let (amb_out, _) = pet.handle_ipc(IpcRequest::ClearAiMemory {
+        scope: Some("ambient".to_string()),
+    });
+    assert_eq!(amb_out.clear_ai_memory, Some(AiMemoryClearScope::Ambient));
+    assert!(pet.ai_history.is_empty());
+
+    // Omitting scope clears all
+    let (all_out, _) = pet.handle_ipc(IpcRequest::ClearAiMemory { scope: None });
+    assert_eq!(all_out.clear_ai_memory, Some(AiMemoryClearScope::All));
+
+    // JSON round-trip preserves optional scope
+    let parsed = IpcRequest::parse_json(
+        &IpcRequest::ClearAiMemory {
+            scope: Some("ambient".to_string()),
+        }
+        .to_json(),
+    )
+    .expect("parse scoped clear_ai_memory");
+    assert_eq!(
+        parsed,
+        IpcRequest::ClearAiMemory {
+            scope: Some("ambient".to_string())
+        }
+    );
+    assert_eq!(
+        IpcRequest::parse_json(r#"{"cmd":"clear_ai_memory"}"#).expect("parse legacy clear"),
+        IpcRequest::ClearAiMemory { scope: None }
+    );
 }

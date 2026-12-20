@@ -9,11 +9,25 @@ permissions:
   contents: write
 
 jobs:
+  ensure-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
+          fi
+
   linux:
+    needs: ensure-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
       - run: cargo build --release
       - name: Package & upload Linux release asset
         env:
@@ -21,7 +35,7 @@ jobs:
         run: |
           mkdir -p dist-linux
           cp target/release/hakimi-pet dist-linux/
-          cp zsh/hakimi-roast.zsh README.md dist-linux/
+          cp zsh/hakimi-roast.zsh README.md LICENSE dist-linux/
           tar -C dist-linux -czf hakimi-pet-linux-x86_64.tar.gz .
           for i in 1 2 3 4 5; do
             if gh release upload "${GITHUB_REF_NAME}" hakimi-pet-linux-x86_64.tar.gz --clobber; then
@@ -32,10 +46,12 @@ jobs:
           exit 1
 
   windows:
+    needs: ensure-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
       - run: cargo build --release
       - name: Package & upload Windows release asset
         env:
@@ -44,7 +60,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist-win | Out-Null
           Copy-Item target\release\hakimi-pet.exe dist-win\
-          Copy-Item powershell\hakimi-roast.ps1, README.md dist-win\
+          Copy-Item powershell\hakimi-roast.ps1, README.md, LICENSE dist-win\
           Compress-Archive -Path dist-win\* -DestinationPath hakimi-pet-windows-x86_64.zip -Force
           for ($i = 0; $i -lt 5; $i++) {
             gh release upload "$env:GITHUB_REF_NAME" hakimi-pet-windows-x86_64.zip --clobber

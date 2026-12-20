@@ -911,16 +911,27 @@ fn main() -> ExitCode {
                                 match m_val {
                                     Some("chat") => {
                                         crate::core::ai::clear_memory("chat");
+                                        let _ = platform::send_ipc_or_ignore(
+                                            &IpcRequest::ClearAiMemory {
+                                                scope: Some("chat".to_string()),
+                                            },
+                                        );
                                         println!("🧹 Cleared AI chat memory.");
                                     }
                                     Some("ambient") => {
                                         crate::core::ai::clear_memory("ambient");
-                                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ClearAiMemory);
+                                        let _ = platform::send_ipc_or_ignore(
+                                            &IpcRequest::ClearAiMemory {
+                                                scope: Some("ambient".to_string()),
+                                            },
+                                        );
                                         println!("🧹 Cleared AI ambient memory.");
                                     }
                                     None | Some("all") => {
                                         clear_all_memory();
-                                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ClearAiMemory);
+                                        let _ = platform::send_ipc_or_ignore(
+                                            &IpcRequest::ClearAiMemory { scope: None },
+                                        );
                                         println!("🧹 Cleared AI conversation memory (ambient + chat).");
                                     }
                                     Some(other) => {

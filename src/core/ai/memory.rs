@@ -429,12 +429,14 @@ fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore) {
     let Ok(json) = serde_json::to_string(store) else {
         return;
     };
-    if let Ok(mut file) = fs::File::create(&tmp_path) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-        }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut file) = opts.open(&tmp_path) {
         if file.write_all(json.as_bytes()).is_ok() && file.sync_all().is_ok() {
             let _ = fs::rename(&tmp_path, &path);
         } else {

@@ -3,7 +3,7 @@ use crate::core::ipc::IpcRequest;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -22,6 +22,8 @@ impl PidLock {
             .truncate(false)
             .read(true)
             .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
             .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
 
@@ -178,6 +180,8 @@ pub fn start_background() -> Result<u32, String> {
         .create(true)
         .write(true)
         .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(log_path())
         .map_err(|e| format!("cannot open log file: {e}"))?;
     let log_err = log_file
@@ -260,22 +264,34 @@ pub fn autostart_enable() -> Result<(), String> {
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let local_bin = std::path::PathBuf::from(&home).join(".local/bin/hakimi-pet");
-    let exec_cmd = if local_bin.exists() {
-        format!("{} run", local_bin.display())
+    let bin_path = if local_bin.exists() {
+        local_bin
     } else {
-        let exe = std::env::current_exe().map_err(|e| format!("cannot locate current_exe: {e}"))?;
-        format!("{} run", exe.display())
+        std::env::current_exe().map_err(|e| format!("cannot locate current_exe: {e}"))?
     };
+    let escaped_bin = bin_path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let exec_cmd = format!("\"{escaped_bin}\" run");
     let unit = format!(
         "[Unit]\nDescription=Hakimi Desktop Pet\nPartOf=graphical-session.target\nAfter=graphical-session.target\n\n[Service]\nType=simple\nExecStart={exec_cmd}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n"
     );
     fs::write(&service_path, unit).map_err(|e| format!("failed to write {}: {e}", service_path.display()))?;
-    let _ = Command::new("systemctl")
+    let reload = Command::new("systemctl")
         .args(["--user", "daemon-reload"])
-        .status();
-    let _ = Command::new("systemctl")
+        .status()
+        .map_err(|e| format!("failed to run systemctl daemon-reload: {e}"))?;
+    if !reload.success() {
+        return Err(format!("systemctl --user daemon-reload failed ({reload})"));
+    }
+    let enable = Command::new("systemctl")
         .args(["--user", "enable", "hakimi-pet.service"])
-        .status();
+        .status()
+        .map_err(|e| format!("failed to run systemctl enable: {e}"))?;
+    if !enable.success() {
+        return Err(format!("systemctl --user enable failed ({enable})"));
+    }
     Ok(())
 }
 
@@ -303,5 +319,5 @@ pub fn autostart_status() -> bool {
         .args(["--user", "is-enabled", "hakimi-pet.service"])
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(true)
+        .unwrap_or(false)
 }

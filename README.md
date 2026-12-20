@@ -269,8 +269,8 @@ react_to_late_night = true              # 允许深夜关怀触发 AI
 ```text
 hakimi-pet/
 ├── src/
-│   ├── core/        # 状态机 (pet.rs)、AI 接口 (ai.rs)、配置 (config.rs)、i18n、IPC 协议、18 种心情与台词
-│   ├── render/      # tiny-skia + 精简 cosmic-text 渲染器、懒加载立绘缓存、Tokyo Night M3 卡片
+│   ├── core/        # 状态机 (pet/)、AI 接口与记忆 (ai/)、配置 (config.rs)、i18n、IPC 协议、18 种心情与台词
+│   ├── render/      # tiny-skia + 精简 cosmic-text 渲染器 (text/)、懒加载立绘缓存、Tokyo Night M3 卡片
 │   └── platform/
 │       ├── linux/   # Wayland Layer-Shell (Niri/Hyprland/Sway)、MPRIS + PipeWire/Pulse、NVML/hwmon、systemd
 │       └── windows/ # Win32 UpdateLayeredWindow、系统托盘、SMTC + WASAPI、Named Pipe、注册表自启

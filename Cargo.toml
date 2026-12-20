@@ -2,6 +2,7 @@
 name = "hakimi-pet"
 version = "0.5.5"
 edition = "2021"
+license = "LGPL-3.0-or-later"
 description = "Lightweight cross-platform desktop pet for Wayland (Niri/Layer-Shell) and Windows"
 
 [dependencies]

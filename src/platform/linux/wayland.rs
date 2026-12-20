@@ -436,8 +436,18 @@ impl App {
         if out.save_ai_memory {
             save_memory_store("ambient", &self.pet.ai_memory_store());
         }
-        if out.clear_ai_memory {
-            clear_all_memory();
+        if let Some(scope) = out.clear_ai_memory {
+            match scope {
+                crate::core::pet::AiMemoryClearScope::Ambient => {
+                    crate::core::ai::clear_memory("ambient");
+                }
+                crate::core::pet::AiMemoryClearScope::Chat => {
+                    crate::core::ai::clear_memory("chat");
+                }
+                crate::core::pet::AiMemoryClearScope::All => {
+                    clear_all_memory();
+                }
+            }
         }
         if out.mark_ai_diagnose_hint_seen {
             mark_ai_diagnose_hint_seen();

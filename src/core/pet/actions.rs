@@ -1,4 +1,4 @@
-use super::{BubbleAction, MenuAction, MenuPage, PetState, SliderKind, StateOutcome};
+use super::{AiMemoryClearScope, BubbleAction, MenuAction, MenuPage, PetState, SliderKind, StateOutcome};
 use crate::core::ai::{AiRequest, AiTrigger, generate_opencode_session_id};
 use crate::core::config::{
     AI_FORMAT_OPTIONS, AI_PROVIDERS, AppConfig, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_RIGHT,
@@ -660,7 +660,7 @@ impl PetState {
                 self.ai_updated_at = 0;
                 self.ai_session_id = generate_opencode_session_id();
                 let mut out = self.show_message(msg_ai_memory_cleared(self.lang()), Mood::Sparkle, 4);
-                out.clear_ai_memory = true;
+                out.clear_ai_memory = Some(AiMemoryClearScope::All);
                 return out;
             }
             MenuAction::PasteAiFromClipboard => {

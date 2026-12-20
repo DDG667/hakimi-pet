@@ -698,13 +698,41 @@ impl AiConfig {
     }
 
     pub fn is_loopback_endpoint(&self) -> bool {
-        let lower = self.base_url.trim().to_ascii_lowercase();
-        lower.starts_with("http://localhost")
-            || lower.starts_with("http://127.0.0.1")
-            || lower.starts_with("http://[::1]")
-            || lower.starts_with("https://localhost")
-            || lower.starts_with("https://127.0.0.1")
-            || lower.starts_with("https://[::1]")
+        let trimmed = self.base_url.trim();
+        let rest = trimmed
+            .strip_prefix("http://")
+            .or_else(|| trimmed.strip_prefix("https://"))
+            .or_else(|| {
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.starts_with("http://") {
+                    Some(&trimmed[7..])
+                } else if lower.starts_with("https://") {
+                    Some(&trimmed[8..])
+                } else {
+                    None
+                }
+            });
+        let Some(rest) = rest else {
+            return false;
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return false;
+        }
+        let host = if let Some(ipv6_rest) = authority.strip_prefix('[') {
+            let Some(end) = ipv6_rest.find(']') else {
+                return false;
+            };
+            let after = &ipv6_rest[end + 1..];
+            if !after.is_empty() && !after.starts_with(':') {
+                return false;
+            }
+            &authority[..end + 2]
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        let host_lower = host.to_ascii_lowercase();
+        matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "[::1]")
     }
 
     pub fn resolved_api_key_with_source(&self) -> (Option<String>, ApiKeySource) {
@@ -887,10 +915,22 @@ pub fn config_path() -> PathBuf {
 
 pub fn load_config() -> AppConfig {
     let path = config_path();
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(raw) = fs::read_to_string(&path) else {
         return AppConfig::default();
     };
-    let mut cfg: AppConfig = toml::from_str(&raw).unwrap_or_default();
+    let mut cfg: AppConfig = match toml::from_str(&raw) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            let backup = path.with_extension("toml.bak");
+            let _ = fs::copy(&path, &backup);
+            eprintln!(
+                "[hakimi-pet] warning: failed to parse {}: {err} (backed up to {}, using defaults)",
+                path.display(),
+                backup.display()
+            );
+            AppConfig::default()
+        }
+    };
     cfg.clamp();
     cfg
 }
@@ -907,12 +947,14 @@ pub fn save_config(cfg: &AppConfig) {
     let Ok(toml_str) = toml::to_string_pretty(&clamped) else {
         return;
     };
-    if let Ok(mut file) = fs::File::create(&tmp_path) {
-        #[cfg(unix)]
-        if !clamped.ai.api_key.trim().is_empty() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-        }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut file) = opts.open(&tmp_path) {
         if file.write_all(toml_str.as_bytes()).is_ok() && file.sync_all().is_ok() {
             let _ = fs::rename(&tmp_path, &path);
         } else {
@@ -963,6 +1005,17 @@ fn current_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+#[cfg(not(target_os = "windows"))]
+fn runtime_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let path = PathBuf::from(dir);
+        if !path.as_os_str().is_empty() && path.is_dir() {
+            return path;
+        }
+    }
+    PathBuf::from("/tmp")
+}
+
 pub fn pid_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -970,7 +1023,7 @@ pub fn pid_path() -> PathBuf {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        PathBuf::from(format!("/tmp/hakimi_pet_{}.pid", current_uid()))
+        runtime_dir().join(format!("hakimi_pet_{}.pid", current_uid()))
     }
 }
 
@@ -981,7 +1034,7 @@ pub fn sock_path() -> PathBuf {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        PathBuf::from(format!("/tmp/hakimi_pet_{}.sock", current_uid()))
+        runtime_dir().join(format!("hakimi_pet_{}.sock", current_uid()))
     }
 }
 
@@ -992,7 +1045,7 @@ pub fn log_path() -> PathBuf {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        PathBuf::from(format!("/tmp/hakimi_pet_{}.log", current_uid()))
+        runtime_dir().join(format!("hakimi_pet_{}.log", current_uid()))
     }
 }
 

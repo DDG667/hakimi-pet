@@ -27,7 +27,7 @@ pub enum IpcRequest {
         mins: Option<u64>,
     },
     ReloadConfig,
-    ClearAiMemory,
+    ClearAiMemory { scope: Option<String> },
     SetScale(f32),
     SetLanguage(String),
     Status,
@@ -45,6 +45,7 @@ struct RawIpcPayload {
     mins: Option<u64>,
     scale: Option<f32>,
     language: Option<String>,
+    scope: Option<String>,
     err_cmd: Option<String>,
     err_code: Option<i32>,
     err_cwd: Option<String>,
@@ -103,7 +104,7 @@ impl IpcRequest {
                 "status" => return Ok(IpcRequest::Status),
                 "ping" => return Ok(IpcRequest::Ping),
                 "reload_config" => return Ok(IpcRequest::ReloadConfig),
-                "clear_ai_memory" => return Ok(IpcRequest::ClearAiMemory),
+                "clear_ai_memory" => return Ok(IpcRequest::ClearAiMemory { scope: p.scope }),
                 "set_scale" => {
                     let s = p.scale.ok_or_else(|| "missing scale".to_string())?;
                     return Ok(IpcRequest::SetScale(s));
@@ -213,7 +214,10 @@ impl IpcRequest {
             IpcRequest::Status => r#"{"cmd":"status"}"#.to_string(),
             IpcRequest::Ping => r#"{"cmd":"ping"}"#.to_string(),
             IpcRequest::ReloadConfig => r#"{"cmd":"reload_config"}"#.to_string(),
-            IpcRequest::ClearAiMemory => r#"{"cmd":"clear_ai_memory"}"#.to_string(),
+            IpcRequest::ClearAiMemory { scope } => match scope {
+                Some(sc) => serde_json::json!({"cmd": "clear_ai_memory", "scope": sc}).to_string(),
+                None => r#"{"cmd":"clear_ai_memory"}"#.to_string(),
+            },
             IpcRequest::SetScale(s) => serde_json::json!({"cmd": "set_scale", "scale": s}).to_string(),
             IpcRequest::SetLanguage(l) => serde_json::json!({"cmd": "set_language", "language": l}).to_string(),
             IpcRequest::Pomodoro { action, mins } => {

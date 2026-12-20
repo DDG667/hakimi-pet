@@ -1,4 +1,4 @@
-use super::{BubbleAction, PetState, Rect, StateOutcome, SurfaceLayout};
+use super::{AiMemoryClearScope, BubbleAction, PetState, Rect, StateOutcome, SurfaceLayout};
 use crate::core::ai::generate_opencode_session_id;
 use crate::core::config::{MANUAL_POSE_GRACE_SEC, TILT_PAD_X};
 use crate::core::i18n::{self, msg_bubble_ask_ai_hint, msg_pomo_stop};
@@ -29,14 +29,21 @@ impl PetState {
                     None,
                 )
             }
-            IpcRequest::ClearAiMemory => {
-                self.ai_history.clear();
-                self.ai_summary.clear();
-                self.ai_updated_at = 0;
-                self.ai_session_id = generate_opencode_session_id();
+            IpcRequest::ClearAiMemory { scope } => {
+                let clear_scope = match scope.as_deref() {
+                    Some("ambient") => AiMemoryClearScope::Ambient,
+                    Some("chat") => AiMemoryClearScope::Chat,
+                    _ => AiMemoryClearScope::All,
+                };
+                if matches!(clear_scope, AiMemoryClearScope::Ambient | AiMemoryClearScope::All) {
+                    self.ai_history.clear();
+                    self.ai_summary.clear();
+                    self.ai_updated_at = 0;
+                    self.ai_session_id = generate_opencode_session_id();
+                }
                 (
                     StateOutcome {
-                        clear_ai_memory: true,
+                        clear_ai_memory: Some(clear_scope),
                         needs_redraw: self.menu_open,
                         ..Default::default()
                     },

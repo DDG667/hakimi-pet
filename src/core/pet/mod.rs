@@ -174,6 +174,13 @@ pub struct SurfaceLayout {
     pub input_rects: Vec<Rect>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiMemoryClearScope {
+    Ambient,
+    Chat,
+    All,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StateOutcome {
     pub needs_redraw: bool,
@@ -185,7 +192,7 @@ pub struct StateOutcome {
     pub toggle_roast: bool,
     pub ai_request: Option<AiRequest>,
     pub save_ai_memory: bool,
-    pub clear_ai_memory: bool,
+    pub clear_ai_memory: Option<AiMemoryClearScope>,
     pub mark_ai_diagnose_hint_seen: bool,
     pub paste_ai_clipboard: bool,
     pub paste_ai_model_clipboard: bool,

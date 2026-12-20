@@ -89,6 +89,7 @@ function Invoke-HakimiPoke {
 }
 
 $script:OriginalHakimiPrompt = $function:prompt
+$script:HakimiLastHistId = -1
 
 function global:prompt {
     $ok = $?
@@ -96,10 +97,24 @@ function global:prompt {
     if (-not (Test-Path $script:HakimiRoastFlag)) {
         $lang = Get-HakimiLang
         $hist = Get-History -Count 1 -ErrorAction SilentlyContinue
-        if ($ok -and ($null -eq $code -or $code -eq 0)) {
-            if ($script:HakimiFailStreak -gt 0) {
+        $isNewCmd = $null -ne $hist -and $hist.Id -ne $script:HakimiLastHistId
+        if ($isNewCmd) {
+            $script:HakimiLastHistId = $hist.Id
+        }
+        $nativeFailed = $false
+        if ($ok -and $isNewCmd -and $null -ne $code -and $code -ne 0) {
+            $firstTok = ($hist.CommandLine.Trim() -split '\s+')[0]
+            if ($firstTok) {
+                $cmdInfo = Get-Command $firstTok -ErrorAction SilentlyContinue
+                if ($cmdInfo -and $cmdInfo.CommandType -eq 'Application') {
+                    $nativeFailed = $true
+                }
+            }
+        }
+        if ($ok -and -not $nativeFailed) {
+            if ($isNewCmd -and $script:HakimiFailStreak -gt 0) {
                 $script:HakimiFailStreak = 0
-$script:HakimiLastFailAt = [DateTime]::MinValue
+                $script:HakimiLastFailAt = [DateTime]::MinValue
                 $praise = switch ($lang) {
                     "en" { @("Finally passed, nya~", "Clean fix, good human, nya~") | Get-Random }
                     "ja" { @("やっと通ったにゃ〜", "ナイス修正にゃ〜") | Get-Random }
