@@ -7,18 +7,20 @@ use crate::core::i18n::{
     ui_strings,
 };
 use crate::core::mood::BubbleStyle;
-use crate::core::pet::{AiDialogAction, AiDialogState, MenuAction, MenuPage, Rect, SliderKind};
+use crate::core::pet::{
+    AiDialogAction, AiDialogState, AiDialogTurn, MenuAction, MenuPage, Rect, SliderKind,
+};
 use crate::core::update::{APP_AUTHOR, APP_REPO_SHORT, APP_VERSION, UpdateStatus};
 use crate::platform::HwStatus;
 use crate::render::theme::{self, col};
 use cosmic_text::{
-    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight, Wrap,
-    fontdb,
+    Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, Style as CtStyle,
+    SwashCache, SwashContent, Weight, Wrap, fontdb,
 };
 use std::collections::HashMap;
 use tiny_skia::{
-    Color, FillRule, Paint, Path, PathBuilder, Pixmap, PremultipliedColorU8, Rect as SkRect,
-    Stroke, Transform,
+    Color, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8,
+    Rect as SkRect, Stroke, Transform,
 };
 
 const SHADOW_PAD: f32 = 8.0;
@@ -65,8 +67,12 @@ struct AiDialogKey {
     lang: Language,
     title: String,
     summary: String,
-    detail: String,
+    turns: Vec<AiDialogTurn>,
     copied: bool,
+    cmd_copied: bool,
+    follow_up_open: bool,
+    loading: bool,
+    status_hint: Option<String>,
     scroll_y: i32,
     hovered_idx: Option<usize>,
     scale_120: u32,
@@ -212,8 +218,12 @@ impl TextRenderer {
             lang: input.lang,
             title: input.dialog.title.clone(),
             summary: input.dialog.summary.clone(),
-            detail: input.dialog.detail.clone(),
+            turns: input.dialog.turns.clone(),
             copied: input.dialog.copied,
+            cmd_copied: input.dialog.cmd_copied,
+            follow_up_open: input.dialog.follow_up_open,
+            loading: input.dialog.loading,
+            status_hint: input.dialog.status_hint.clone(),
             scroll_y: input.dialog.scroll_y,
             hovered_idx: input.hovered_idx,
             scale_120,
@@ -337,6 +347,83 @@ impl TextRenderer {
 
         let attrs = Attrs::new().family(Family::SansSerif).weight(weight);
         buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+
+        let mut measured_w: f32 = 0.0;
+        let mut line_count: usize = 0;
+        for run in buffer.layout_runs() {
+            measured_w = measured_w.max(run.line_w);
+            line_count += 1;
+        }
+        let measured_h = (line_count.max(1) as f32) * line_height;
+        (buffer, measured_w.ceil().max(12.0), measured_h.ceil())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shape_rich_markdown(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_w: f32,
+        base_weight: Weight,
+        base_rgb: [u8; 3],
+    ) -> (Buffer, f32, f32) {
+        let md_spans = parse_inline_markdown(text);
+        let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
+        buffer.set_wrap(Wrap::WordOrGlyph);
+        buffer.set_size(Some(max_w.max(24.0)), None);
+
+        let default_attrs = Attrs::new()
+            .family(Family::SansSerif)
+            .weight(base_weight)
+            .color(CtColor::rgb(base_rgb[0], base_rgb[1], base_rgb[2]));
+
+        let rich_spans: Vec<(&str, Attrs<'_>)> = md_spans
+            .iter()
+            .map(|span| {
+                let attrs = match span.kind {
+                    MdSpanKind::Normal => default_attrs.clone(),
+                    MdSpanKind::Bold => Attrs::new()
+                        .family(Family::SansSerif)
+                        .weight(Weight::BOLD)
+                        .color(CtColor::rgb(244, 247, 255)),
+                    MdSpanKind::Italic => Attrs::new()
+                        .family(Family::SansSerif)
+                        .weight(base_weight)
+                        .style(CtStyle::Italic)
+                        .color(CtColor::rgb(200, 211, 245)),
+                    MdSpanKind::BoldItalic => Attrs::new()
+                        .family(Family::SansSerif)
+                        .weight(Weight::BOLD)
+                        .style(CtStyle::Italic)
+                        .color(CtColor::rgb(244, 247, 255)),
+                    MdSpanKind::Code => Attrs::new()
+                        .family(Family::SansSerif)
+                        .weight(Weight::MEDIUM)
+                        .color(CtColor::rgb(125, 207, 255)),
+                    MdSpanKind::Link => Attrs::new()
+                        .family(Family::SansSerif)
+                        .weight(Weight::MEDIUM)
+                        .color(CtColor::rgb(122, 162, 247)),
+                    MdSpanKind::Strike => Attrs::new()
+                        .family(Family::SansSerif)
+                        .weight(Weight::NORMAL)
+                        .color(CtColor::rgb(
+                            theme::TEXT_SECONDARY[0],
+                            theme::TEXT_SECONDARY[1],
+                            theme::TEXT_SECONDARY[2],
+                        )),
+                };
+                (span.text.as_str(), attrs)
+            })
+            .collect();
+
+        if rich_spans.is_empty() {
+            buffer.set_text("", &default_attrs, Shaping::Advanced, None);
+        } else {
+            buffer.set_rich_text(rich_spans, &default_attrs, Shaping::Advanced, None);
+        }
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         let mut measured_w: f32 = 0.0;
@@ -2218,7 +2305,7 @@ impl TextRenderer {
     fn render_ai_dialog(&mut self, input: &AiDialogRenderInput<'_>, scale: f32) -> CachedDialog {
         let ui = ui_strings(input.lang);
         let shadow = SHADOW_PAD * scale;
-        let card_w = 376.0 * scale;
+        let card_w = 428.0 * scale;
         let pad = 14.0 * scale;
         let radius = 20.0 * scale;
         let inner_w = card_w - pad * 2.0;
@@ -2227,37 +2314,334 @@ impl TextRenderer {
         let gap = 8.0 * scale;
         let footer_h = 34.0 * scale;
 
-        let summary_text = input.dialog.summary.trim();
+        let summary_text = if input.dialog.loading {
+            ui.ai_followup_thinking
+        } else {
+            input.dialog.summary.trim()
+        };
         let detail_text = input.dialog.detail.trim();
-        let show_summary = !summary_text.is_empty() && summary_text != detail_text;
+        let show_summary =
+            input.dialog.loading || (!summary_text.is_empty() && summary_text != detail_text);
 
         let summary_layout = if show_summary {
-            let (sb, _sw, sh) =
-                self.shape_text(summary_text, 12.0 * scale, 17.0 * scale, inner_w - 22.0 * scale, Weight::MEDIUM);
+            let base_rgb = if input.dialog.loading {
+                [187, 154, 247]
+            } else {
+                theme::TEXT_PRIMARY
+            };
+            let (sb, _sw, sh) = self.shape_rich_markdown(
+                summary_text,
+                12.0 * scale,
+                17.0 * scale,
+                inner_w - 22.0 * scale,
+                Weight::MEDIUM,
+                base_rgb,
+            );
             let box_h = sh + 12.0 * scale;
             Some((sb, box_h))
         } else {
             None
         };
 
-        let body_pad = 10.0 * scale;
-        let (db, _dw, detail_h) = self.shape_text(
-            if detail_text.is_empty() { "..." } else { detail_text },
-            12.0 * scale,
-            17.5 * scale,
-            inner_w - 26.0 * scale,
-            Weight::NORMAL,
-        );
-        let body_view_h = detail_h.min(250.0 * scale);
-        let body_box_h = body_view_h + body_pad * 2.0;
-        let max_scroll_y = ((detail_h - body_view_h).max(0.0) / scale).ceil() as i32;
+        // Build all markdown blocks across conversation turns
+        let mut raw_blocks: Vec<DialogBlock> = Vec::new();
+        if input.dialog.turns.is_empty() {
+            raw_blocks.extend(parse_markdown_blocks(if detail_text.is_empty() {
+                "..."
+            } else {
+                detail_text
+            }));
+        } else {
+            for (idx, turn) in input.dialog.turns.iter().enumerate() {
+                if let Some(ref label) = turn.user_label {
+                    let lbl = label.trim();
+                    if !lbl.is_empty() {
+                        raw_blocks.push(DialogBlock::TurnDivider(lbl.to_string()));
+                    }
+                } else if idx > 0 {
+                    raw_blocks.push(DialogBlock::HorizontalRule);
+                }
+                let t = turn.detail.trim();
+                raw_blocks.extend(parse_markdown_blocks(if t.is_empty() { "..." } else { t }));
+            }
+        }
+
+        // Pre-measure blocks into vertical layout coordinates relative to body viewport (0, 0)
+        enum LaidOutKind {
+            TurnDivider {
+                label: Buffer,
+                label_w: f32,
+                box_h: f32,
+            },
+            Heading {
+                buf: Buffer,
+                level: u8,
+                text_h: f32,
+            },
+            CodeBlock {
+                lang_buf: Option<Buffer>,
+                lang_h: f32,
+                code_buf: Buffer,
+                box_h: f32,
+            },
+            Blockquote {
+                buf: Buffer,
+                box_h: f32,
+            },
+            HorizontalRule,
+            Bullet {
+                marker_buf: Buffer,
+                text_buf: Buffer,
+                indent_x: f32,
+                marker_w: f32,
+                is_ordered: bool,
+            },
+            Paragraph {
+                buf: Buffer,
+            },
+        }
+        struct LaidOutBlock {
+            y: f32,
+            h: f32,
+            kind: LaidOutKind,
+        }
+
+        let body_pad_x = 11.0 * scale;
+        let body_pad_y = 10.0 * scale;
+        let scrollbar_reserve = 7.0 * scale;
+        let content_w = (inner_w - body_pad_x * 2.0 - scrollbar_reserve).max(100.0 * scale);
+        let mut laid_out: Vec<LaidOutBlock> = Vec::with_capacity(raw_blocks.len());
+        let mut flow_y = 0.0f32;
+
+        for (i, block) in raw_blocks.into_iter().enumerate() {
+            let prev_is_bullet = i > 0
+                && matches!(
+                    laid_out.last().map(|b| &b.kind),
+                    Some(LaidOutKind::Bullet { .. })
+                );
+            match block {
+                DialogBlock::TurnDivider(label) => {
+                    if i > 0 {
+                        flow_y += 10.0 * scale;
+                    }
+                    let (lb, lw, lh) = self.shape_text(
+                        &label,
+                        10.8 * scale,
+                        15.0 * scale,
+                        content_w - 18.0 * scale,
+                        Weight::MEDIUM,
+                    );
+                    let box_h = lh + 7.0 * scale;
+                    laid_out.push(LaidOutBlock {
+                        y: flow_y,
+                        h: box_h + 10.0 * scale,
+                        kind: LaidOutKind::TurnDivider {
+                            label: lb,
+                            label_w: lw,
+                            box_h,
+                        },
+                    });
+                    flow_y += box_h + 16.0 * scale;
+                }
+                DialogBlock::Heading { level, text } => {
+                    if i > 0 {
+                        flow_y += 8.0 * scale;
+                    }
+                    let (fs, lh, rgb) = if level <= 2 {
+                        (13.2 * scale, 19.0 * scale, [187, 154, 247])
+                    } else {
+                        (12.4 * scale, 18.0 * scale, [122, 162, 247])
+                    };
+                    let (buf, _w, text_h) =
+                        self.shape_rich_markdown(&text, fs, lh, content_w, Weight::BOLD, rgb);
+                    let total_h = if level <= 2 {
+                        text_h + 5.0 * scale
+                    } else {
+                        text_h + 1.0 * scale
+                    };
+                    laid_out.push(LaidOutBlock {
+                        y: flow_y,
+                        h: total_h,
+                        kind: LaidOutKind::Heading { buf, level, text_h },
+                    });
+                    flow_y += total_h + 5.0 * scale;
+                }
+                DialogBlock::CodeBlock { lang, code } => {
+                    if i > 0 {
+                        flow_y += 4.0 * scale;
+                    }
+                    let code_pad_x = 10.0 * scale;
+                    let code_pad_y = 7.0 * scale;
+                    let (lang_buf, lang_h) = if let Some(ref l) = lang {
+                        let (lb, _lw, lh) = self.shape_text(
+                            l,
+                            9.6 * scale,
+                            13.0 * scale,
+                            content_w - code_pad_x * 2.0,
+                            Weight::MEDIUM,
+                        );
+                        (Some(lb), lh + 2.0 * scale)
+                    } else {
+                        (None, 0.0)
+                    };
+                    let (code_buf, _cw, ch) = self.shape_text(
+                        &code,
+                        11.3 * scale,
+                        16.4 * scale,
+                        content_w - code_pad_x * 2.0 - 4.0 * scale,
+                        Weight::NORMAL,
+                    );
+                    let box_h = code_pad_y * 2.0 + lang_h + ch;
+                    laid_out.push(LaidOutBlock {
+                        y: flow_y,
+                        h: box_h,
+                        kind: LaidOutKind::CodeBlock {
+                            lang_buf,
+                            lang_h,
+                            code_buf,
+                            box_h,
+                        },
+                    });
+                    flow_y += box_h + 8.0 * scale;
+                }
+                DialogBlock::Blockquote(text) => {
+                    if i > 0 {
+                        flow_y += 3.0 * scale;
+                    }
+                    let (buf, _w, th) = self.shape_rich_markdown(
+                        &text,
+                        11.8 * scale,
+                        17.2 * scale,
+                        content_w - 20.0 * scale,
+                        Weight::NORMAL,
+                        [200, 211, 245],
+                    );
+                    let box_h = th + 10.0 * scale;
+                    laid_out.push(LaidOutBlock {
+                        y: flow_y,
+                        h: box_h,
+                        kind: LaidOutKind::Blockquote { buf, box_h },
+                    });
+                    flow_y += box_h + 7.0 * scale;
+                }
+                DialogBlock::HorizontalRule => {
+                    flow_y += 4.0 * scale;
+                    laid_out.push(LaidOutBlock {
+                        y: flow_y,
+                        h: 2.0 * scale,
+                        kind: LaidOutKind::HorizontalRule,
+                    });
+                    flow_y += 8.0 * scale;
+                }
+                DialogBlock::Bullet {
+                    marker,
+                    indent,
+                    text,
+                } => {
+                    if i > 0 && !prev_is_bullet {
+                        flow_y += 2.0 * scale;
+                    }
+                    let is_ordered = marker.chars().next().is_some_and(|c| c.is_ascii_digit());
+                    let indent_x = (indent as f32) * 14.0 * scale;
+                    let marker_w = if is_ordered { 18.0 * scale } else { 12.0 * scale };
+                    let (marker_buf, _mw, _mh) = self.shape_text(
+                        &marker,
+                        11.6 * scale,
+                        17.8 * scale,
+                        marker_w + 6.0 * scale,
+                        Weight::BOLD,
+                    );
+                    let (text_buf, _tw, th) = self.shape_rich_markdown(
+                        &text,
+                        12.0 * scale,
+                        17.8 * scale,
+                        content_w - indent_x - marker_w,
+                        Weight::NORMAL,
+                        theme::TEXT_PRIMARY,
+                    );
+                    laid_out.push(LaidOutBlock {
+                        y: flow_y,
+                        h: th,
+                        kind: LaidOutKind::Bullet {
+                            marker_buf,
+                            text_buf,
+                            indent_x,
+                            marker_w,
+                            is_ordered,
+                        },
+                    });
+                    flow_y += th + 4.0 * scale;
+                }
+                DialogBlock::Paragraph(text) => {
+                    if i > 0 && prev_is_bullet {
+                        flow_y += 2.0 * scale;
+                    }
+                    let (buf, _w, th) = self.shape_rich_markdown(
+                        &text,
+                        12.0 * scale,
+                        18.2 * scale,
+                        content_w,
+                        Weight::NORMAL,
+                        theme::TEXT_PRIMARY,
+                    );
+                    laid_out.push(LaidOutBlock {
+                        y: flow_y,
+                        h: th,
+                        kind: LaidOutKind::Paragraph { buf },
+                    });
+                    flow_y += th + 6.0 * scale;
+                }
+            }
+        }
+
+        let content_h = (flow_y - 4.0 * scale).max(20.0 * scale);
+        let body_view_h = content_h.min(290.0 * scale);
+        let body_box_h = body_view_h + body_pad_y * 2.0;
+        let max_scroll_y = ((content_h - body_view_h).max(0.0) / scale).ceil() as i32;
         let clamped_scroll = input.dialog.scroll_y.clamp(0, max_scroll_y);
+
+        // Optional status hint strip
+        let hint_layout = input.dialog.status_hint.as_deref().and_then(|hint| {
+            let trimmed = hint.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let (hb, _hw, hh) = self.shape_text(
+                trimmed,
+                11.0 * scale,
+                15.5 * scale,
+                inner_w - 20.0 * scale,
+                Weight::MEDIUM,
+            );
+            let (bg, rgb) = if trimmed.starts_with('❌') {
+                ([56, 26, 40, 235], [247, 118, 142])
+            } else if trimmed.starts_with('✅') {
+                ([24, 46, 38, 235], [158, 206, 106])
+            } else {
+                (theme::SURFACE_TONAL, theme::TEXT_SECONDARY)
+            };
+            Some((hb, hh + 10.0 * scale, bg, rgb))
+        });
+
+        let drawer_row_h = 30.0 * scale;
+        let drawer_gap = 6.0 * scale;
+        let drawer_h = if input.dialog.follow_up_open {
+            drawer_row_h * 2.0 + drawer_gap
+        } else {
+            0.0
+        };
 
         let card_h = pad
             + header_h
             + gap
             + summary_layout.as_ref().map(|(_, h)| *h + gap).unwrap_or(0.0)
             + body_box_h
+            + hint_layout.as_ref().map(|(_, h, _, _)| gap + *h).unwrap_or(0.0)
+            + if input.dialog.follow_up_open {
+                gap + drawer_h
+            } else {
+                0.0
+            }
             + gap
             + footer_h
             + pad;
@@ -2280,10 +2664,11 @@ impl TextRenderer {
         let mut cur_y = shadow + pad;
         let mut targets = Vec::new();
 
-        // Header: title + close '✕' pill button (idx 0)
+        // Header: title (+ turn badge) + close '✕' pill button
         let close_sz = 28.0 * scale;
         let close_x = x0 + inner_w - close_sz;
-        let close_bg = if input.hovered_idx == Some(0) {
+        let close_idx = targets.len();
+        let close_bg = if input.hovered_idx == Some(close_idx) {
             col(theme::SURFACE_TONAL_HOVER)
         } else {
             col(theme::SURFACE_TONAL)
@@ -2312,8 +2697,13 @@ impl TextRenderer {
             action: AiDialogAction::Close,
         });
 
+        let header_title = if input.dialog.turns.len() > 1 {
+            format!("{}  ·  {}", input.dialog.title, input.dialog.turns.len())
+        } else {
+            input.dialog.title.clone()
+        };
         let (tb, _, _) = self.shape_text(
-            &input.dialog.title,
+            &header_title,
             13.0 * scale,
             18.0 * scale,
             inner_w - close_sz - 10.0 * scale,
@@ -2330,9 +2720,19 @@ impl TextRenderer {
         );
         cur_y += header_h + gap;
 
-        // Optional summary strip
+        // Optional summary / loading strip
         if let Some((sb, sh)) = summary_layout {
-            draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, sh, 12.0 * scale, col(theme::SURFACE_TONAL));
+            let strip_bg = if input.dialog.loading {
+                [46, 38, 68, 240]
+            } else {
+                theme::SURFACE_TONAL
+            };
+            let accent = if input.dialog.loading {
+                [187, 154, 247, 255]
+            } else {
+                theme::PRIMARY
+            };
+            draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, sh, 12.0 * scale, col(strip_bg));
             draw_filled_rounded(
                 &mut pixmap,
                 x0 + 4.0 * scale,
@@ -2340,7 +2740,7 @@ impl TextRenderer {
                 3.0 * scale,
                 (sh - 12.0 * scale).max(6.0 * scale),
                 1.5 * scale,
-                col(theme::PRIMARY),
+                col(accent),
             );
             draw_buffer_glyphs(
                 &mut self.font_system,
@@ -2354,7 +2754,7 @@ impl TextRenderer {
             cur_y += sh + gap;
         }
 
-        // Scrollable inset detail container
+        // Scrollable Markdown inset container
         draw_filled_rounded(
             &mut pixmap,
             x0,
@@ -2376,38 +2776,380 @@ impl TextRenderer {
             col(theme::OUTLINE_SUBTLE),
             0.9 * scale,
         );
-        let clip_y_min = (cur_y + body_pad).floor() as i32;
-        let clip_y_max = (cur_y + body_pad + body_view_h).ceil() as i32;
-        draw_buffer_glyphs_clipped(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            &db,
-            &mut pixmap,
-            x0 + body_pad,
-            cur_y + body_pad - (clamped_scroll as f32 * scale),
-            theme::TEXT_PRIMARY,
-            clip_y_min,
-            clip_y_max,
-        );
+
+        let view_w_px = ((inner_w - body_pad_x * 2.0).ceil() as u32).max(1);
+        let view_h_px = (body_view_h.ceil() as u32).max(1);
+        if let Some(mut body_pm) = Pixmap::new(view_w_px, view_h_px) {
+            let scroll_px = clamped_scroll as f32 * scale;
+            let view_h_f = view_h_px as f32;
+
+            for item in &laid_out {
+                let top = item.y - scroll_px;
+                if top + item.h < -4.0 || top > view_h_f + 4.0 {
+                    continue;
+                }
+                match &item.kind {
+                    LaidOutKind::TurnDivider {
+                        label,
+                        label_w,
+                        box_h,
+                    } => {
+                        let rule_y = top + 2.0 * scale;
+                        draw_filled_rounded(
+                            &mut body_pm,
+                            0.0,
+                            rule_y,
+                            content_w,
+                            1.0 * scale.max(1.0),
+                            0.5,
+                            col([187, 154, 247, 90]),
+                        );
+                        let pill_y = rule_y + 7.0 * scale;
+                        let pill_w = (label_w + 16.0 * scale).min(content_w);
+                        draw_filled_rounded(
+                            &mut body_pm,
+                            0.0,
+                            pill_y,
+                            pill_w,
+                            *box_h,
+                            *box_h * 0.5,
+                            col([48, 39, 72, 235]),
+                        );
+                        draw_rounded_stroke(
+                            &mut body_pm,
+                            RoundRect {
+                                x: 0.0,
+                                y: pill_y,
+                                w: pill_w,
+                                h: *box_h,
+                                r: *box_h * 0.5,
+                            },
+                            col([187, 154, 247, 120]),
+                            0.8 * scale,
+                        );
+                        draw_buffer_glyphs(
+                            &mut self.font_system,
+                            &mut self.swash_cache,
+                            label,
+                            &mut body_pm,
+                            8.0 * scale,
+                            pill_y + 3.5 * scale,
+                            [220, 200, 255],
+                        );
+                    }
+                    LaidOutKind::Heading { buf, level, text_h } => {
+                        let rgb = if *level <= 2 {
+                            [187, 154, 247]
+                        } else {
+                            [122, 162, 247]
+                        };
+                        draw_buffer_glyphs(
+                            &mut self.font_system,
+                            &mut self.swash_cache,
+                            buf,
+                            &mut body_pm,
+                            0.0,
+                            top,
+                            rgb,
+                        );
+                        if *level <= 2 {
+                            draw_filled_rounded(
+                                &mut body_pm,
+                                0.0,
+                                top + text_h + 1.5 * scale,
+                                content_w,
+                                1.0 * scale.max(1.0),
+                                0.5,
+                                col([187, 154, 247, 68]),
+                            );
+                        }
+                    }
+                    LaidOutKind::CodeBlock {
+                        lang_buf,
+                        lang_h,
+                        code_buf,
+                        box_h,
+                    } => {
+                        let pad_x = 10.0 * scale;
+                        let pad_y = 7.0 * scale;
+                        draw_filled_rounded(
+                            &mut body_pm,
+                            0.0,
+                            top,
+                            content_w,
+                            *box_h,
+                            8.0 * scale,
+                            col([12, 15, 25, 252]),
+                        );
+                        draw_rounded_stroke(
+                            &mut body_pm,
+                            RoundRect {
+                                x: 0.0,
+                                y: top,
+                                w: content_w,
+                                h: *box_h,
+                                r: 8.0 * scale,
+                            },
+                            col([125, 207, 255, 65]),
+                            0.8 * scale,
+                        );
+                        draw_filled_rounded(
+                            &mut body_pm,
+                            0.0,
+                            top + 5.0 * scale,
+                            2.6 * scale,
+                            (*box_h - 10.0 * scale).max(6.0 * scale),
+                            1.3 * scale,
+                            col([125, 207, 255, 230]),
+                        );
+                        if let Some(lb) = lang_buf {
+                            draw_buffer_glyphs(
+                                &mut self.font_system,
+                                &mut self.swash_cache,
+                                lb,
+                                &mut body_pm,
+                                pad_x + 2.0 * scale,
+                                top + pad_y - 1.0 * scale,
+                                theme::TEXT_SECONDARY,
+                            );
+                        }
+                        draw_buffer_glyphs(
+                            &mut self.font_system,
+                            &mut self.swash_cache,
+                            code_buf,
+                            &mut body_pm,
+                            pad_x + 2.0 * scale,
+                            top + pad_y + lang_h,
+                            [125, 207, 255],
+                        );
+                    }
+                    LaidOutKind::Blockquote { buf, box_h } => {
+                        draw_filled_rounded(
+                            &mut body_pm,
+                            0.0,
+                            top,
+                            content_w,
+                            *box_h,
+                            7.0 * scale,
+                            col([30, 35, 54, 210]),
+                        );
+                        draw_filled_rounded(
+                            &mut body_pm,
+                            0.0,
+                            top + 4.0 * scale,
+                            2.6 * scale,
+                            (*box_h - 8.0 * scale).max(6.0 * scale),
+                            1.3 * scale,
+                            col([187, 154, 247, 220]),
+                        );
+                        draw_buffer_glyphs(
+                            &mut self.font_system,
+                            &mut self.swash_cache,
+                            buf,
+                            &mut body_pm,
+                            11.0 * scale,
+                            top + 5.0 * scale,
+                            [200, 211, 245],
+                        );
+                    }
+                    LaidOutKind::HorizontalRule => {
+                        draw_filled_rounded(
+                            &mut body_pm,
+                            0.0,
+                            top,
+                            content_w,
+                            1.0 * scale.max(1.0),
+                            0.5,
+                            col(theme::OUTLINE_SUBTLE),
+                        );
+                    }
+                    LaidOutKind::Bullet {
+                        marker_buf,
+                        text_buf,
+                        indent_x,
+                        marker_w,
+                        is_ordered,
+                    } => {
+                        let m_rgb = if *is_ordered {
+                            [158, 206, 106]
+                        } else {
+                            [122, 162, 247]
+                        };
+                        draw_buffer_glyphs(
+                            &mut self.font_system,
+                            &mut self.swash_cache,
+                            marker_buf,
+                            &mut body_pm,
+                            *indent_x,
+                            top,
+                            m_rgb,
+                        );
+                        draw_buffer_glyphs(
+                            &mut self.font_system,
+                            &mut self.swash_cache,
+                            text_buf,
+                            &mut body_pm,
+                            indent_x + marker_w,
+                            top,
+                            theme::TEXT_PRIMARY,
+                        );
+                    }
+                    LaidOutKind::Paragraph { buf } => {
+                        draw_buffer_glyphs(
+                            &mut self.font_system,
+                            &mut self.swash_cache,
+                            buf,
+                            &mut body_pm,
+                            0.0,
+                            top,
+                            theme::TEXT_PRIMARY,
+                        );
+                    }
+                }
+            }
+
+            pixmap.draw_pixmap(
+                (x0 + body_pad_x).round() as i32,
+                (cur_y + body_pad_y).round() as i32,
+                body_pm.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+        }
 
         if max_scroll_y > 0 {
             let track_w = 3.5 * scale;
             let track_x = x0 + inner_w - 6.0 * scale;
-            let track_y = cur_y + body_pad;
+            let track_y = cur_y + body_pad_y;
             let track_h = body_view_h;
-            draw_filled_rounded(&mut pixmap, track_x, track_y, track_w, track_h, track_w * 0.5, col(theme::SLIDER_TRACK_BG));
-            let thumb_h = ((body_view_h / detail_h) * track_h).clamp(18.0 * scale, track_h);
+            draw_filled_rounded(
+                &mut pixmap,
+                track_x,
+                track_y,
+                track_w,
+                track_h,
+                track_w * 0.5,
+                col(theme::SLIDER_TRACK_BG),
+            );
+            let thumb_h = ((body_view_h / content_h) * track_h).clamp(18.0 * scale, track_h);
             let frac = clamped_scroll as f32 / max_scroll_y as f32;
             let thumb_y = track_y + (track_h - thumb_h) * frac;
-            draw_filled_rounded(&mut pixmap, track_x, thumb_y, track_w, thumb_h, track_w * 0.5, col(theme::PRIMARY));
+            draw_filled_rounded(
+                &mut pixmap,
+                track_x,
+                thumb_y,
+                track_w,
+                thumb_h,
+                track_w * 0.5,
+                col(theme::PRIMARY),
+            );
         }
 
-        cur_y += body_box_h + gap;
+        cur_y += body_box_h;
 
-        // Footer: Copy (idx 1) | Close (idx 2)
-        let btn_gap = 8.0 * scale;
-        let btn_w = (inner_w - btn_gap) * 0.5;
-        let copy_bg = if input.hovered_idx == Some(1) {
+        // Optional inline status hint strip
+        if let Some((hb, hh, bg, rgb)) = hint_layout {
+            cur_y += gap;
+            draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, hh, 10.0 * scale, col(bg));
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &hb,
+                &mut pixmap,
+                x0 + 10.0 * scale,
+                cur_y + 5.0 * scale,
+                rgb,
+            );
+            cur_y += hh;
+        }
+
+        // Optional expandable 2x2 Follow-up Drawer
+        if input.dialog.follow_up_open {
+            cur_y += gap;
+            let chip_w = (inner_w - drawer_gap) * 0.5;
+            let drawer_items: [(AiDialogAction, &str, bool); 4] = [
+                (AiDialogAction::FollowUpExplain, ui.btn_followup_explain, false),
+                (AiDialogAction::FollowUpAlternative, ui.btn_followup_alt, false),
+                (AiDialogAction::FollowUpClipboard, ui.btn_followup_clip, false),
+                (
+                    AiDialogAction::CopyTerminalAsk,
+                    ui.btn_followup_cli,
+                    input.dialog.cmd_copied,
+                ),
+            ];
+            for (i, (action, label, active)) in drawer_items.into_iter().enumerate() {
+                let row = i / 2;
+                let col_idx = i % 2;
+                let cx = x0 + (col_idx as f32) * (chip_w + drawer_gap);
+                let cy = cur_y + (row as f32) * (drawer_row_h + drawer_gap);
+                let t_idx = targets.len();
+                let hovered = input.hovered_idx == Some(t_idx) && !input.dialog.loading;
+                let bg = if active {
+                    [34, 58, 48, 240]
+                } else if hovered {
+                    theme::SURFACE_TONAL_HOVER
+                } else {
+                    theme::SURFACE_TONAL
+                };
+                draw_filled_rounded(&mut pixmap, cx, cy, chip_w, drawer_row_h, 11.0 * scale, col(bg));
+                draw_rounded_stroke(
+                    &mut pixmap,
+                    RoundRect {
+                        x: cx,
+                        y: cy,
+                        w: chip_w,
+                        h: drawer_row_h,
+                        r: 11.0 * scale,
+                    },
+                    col(if active {
+                        [158, 206, 106, 160]
+                    } else if hovered {
+                        [187, 154, 247, 180]
+                    } else {
+                        theme::OUTLINE_SUBTLE
+                    }),
+                    0.85 * scale,
+                );
+                let txt_rgb = if input.dialog.loading {
+                    theme::TEXT_SECONDARY
+                } else if active {
+                    [158, 206, 106]
+                } else {
+                    theme::TEXT_PRIMARY
+                };
+                let (lb, lw, _) = self.shape_text(
+                    label,
+                    11.0 * scale,
+                    15.0 * scale,
+                    chip_w - 10.0 * scale,
+                    Weight::MEDIUM,
+                );
+                draw_buffer_glyphs(
+                    &mut self.font_system,
+                    &mut self.swash_cache,
+                    &lb,
+                    &mut pixmap,
+                    cx + (chip_w - lw) * 0.5,
+                    cy + 7.5 * scale,
+                    txt_rgb,
+                );
+                targets.push(AiDialogHitTarget {
+                    rect: scaled_rect(cx, cy, chip_w, drawer_row_h, scale),
+                    action,
+                });
+            }
+            cur_y += drawer_h;
+        }
+
+        cur_y += gap;
+
+        // Footer: Copy | Follow-up ▾/▴ | Close
+        let btn_gap = 7.0 * scale;
+        let btn_w = (inner_w - btn_gap * 2.0) / 3.0;
+
+        let copy_idx = targets.len();
+        let copy_bg = if input.hovered_idx == Some(copy_idx) {
             col(theme::PRIMARY_CONTAINER_HOVER)
         } else {
             col(theme::PRIMARY_CONTAINER)
@@ -2418,7 +3160,8 @@ impl TextRenderer {
         } else {
             ui.btn_copy_fix
         };
-        let (cb, cw, _) = self.shape_text(copy_lbl, 11.5 * scale, 16.0 * scale, btn_w - 8.0 * scale, Weight::BOLD);
+        let (cb, cw, _) =
+            self.shape_text(copy_lbl, 11.2 * scale, 16.0 * scale, btn_w - 8.0 * scale, Weight::BOLD);
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -2433,14 +3176,72 @@ impl TextRenderer {
             action: AiDialogAction::Copy,
         });
 
-        let close_btn_x = x0 + btn_w + btn_gap;
-        let close_btn_bg = if input.hovered_idx == Some(2) {
+        let fu_x = x0 + btn_w + btn_gap;
+        let fu_idx = targets.len();
+        let fu_bg = if input.dialog.follow_up_open {
+            if input.hovered_idx == Some(fu_idx) {
+                col([88, 68, 126, 245])
+            } else {
+                col([72, 56, 108, 240])
+            }
+        } else if input.hovered_idx == Some(fu_idx) {
             col(theme::SURFACE_TONAL_HOVER)
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, close_btn_x, cur_y, btn_w, footer_h, 17.0 * scale, close_btn_bg);
-        let (clb, clw, _) = self.shape_text(ui.btn_close, 11.5 * scale, 16.0 * scale, btn_w - 8.0 * scale, Weight::MEDIUM);
+        draw_filled_rounded(&mut pixmap, fu_x, cur_y, btn_w, footer_h, 17.0 * scale, fu_bg);
+        let fu_lbl = format!(
+            "{} {}",
+            ui.btn_follow_up,
+            if input.dialog.follow_up_open {
+                "▴"
+            } else {
+                "▾"
+            }
+        );
+        let (fb, fw, _) =
+            self.shape_text(&fu_lbl, 11.2 * scale, 16.0 * scale, btn_w - 8.0 * scale, Weight::MEDIUM);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &fb,
+            &mut pixmap,
+            fu_x + (btn_w - fw) * 0.5,
+            cur_y + 9.0 * scale,
+            if input.dialog.follow_up_open {
+                [235, 224, 255]
+            } else {
+                theme::TEXT_PRIMARY
+            },
+        );
+        targets.push(AiDialogHitTarget {
+            rect: scaled_rect(fu_x, cur_y, btn_w, footer_h, scale),
+            action: AiDialogAction::ToggleFollowUp,
+        });
+
+        let close_btn_x = fu_x + btn_w + btn_gap;
+        let close_btn_idx = targets.len();
+        let close_btn_bg = if input.hovered_idx == Some(close_btn_idx) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            close_btn_x,
+            cur_y,
+            btn_w,
+            footer_h,
+            17.0 * scale,
+            close_btn_bg,
+        );
+        let (clb, clw, _) = self.shape_text(
+            ui.btn_close,
+            11.2 * scale,
+            16.0 * scale,
+            btn_w - 8.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -3037,6 +3838,10 @@ fn draw_buffer_glyphs_clipped(
     for run in buffer.layout_runs() {
         for glyph in run.glyphs.iter() {
             let physical = glyph.physical((origin_x, origin_y + run.line_y), 1.0);
+            let rgb = glyph
+                .color_opt
+                .map(|c| [c.r(), c.g(), c.b()])
+                .unwrap_or(text_rgb);
             let Some(img) = swash_cache.get_image(font_system, physical.cache_key) else {
                 continue;
             };
@@ -3065,7 +3870,7 @@ fn draw_buffer_glyphs_clipped(
                                 continue;
                             }
                             let dst = &mut pixels[(py * pw + px) as usize];
-                            blend_straight_pixel(dst, text_rgb[0], text_rgb[1], text_rgb[2], a);
+                            blend_straight_pixel(dst, rgb[0], rgb[1], rgb[2], a);
                         }
                     }
                 }
@@ -3089,7 +3894,7 @@ fn draw_buffer_glyphs_clipped(
                                 continue;
                             }
                             let dst = &mut pixels[(py * pw + px) as usize];
-                            blend_straight_pixel(dst, text_rgb[0], text_rgb[1], text_rgb[2], a);
+                            blend_straight_pixel(dst, rgb[0], rgb[1], rgb[2], a);
                         }
                     }
                 }
@@ -3137,5 +3942,530 @@ fn blend_straight_pixel(dst: &mut PremultipliedColorU8, sr: u8, sg: u8, sb: u8, 
 
     if let Some(c) = PremultipliedColorU8::from_rgba(out_r, out_g, out_b, out_a) {
         *dst = c;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MdSpanKind {
+    Normal,
+    Bold,
+    Italic,
+    BoldItalic,
+    Code,
+    Link,
+    Strike,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MdSpan {
+    text: String,
+    kind: MdSpanKind,
+}
+
+fn push_md_span(out: &mut Vec<MdSpan>, text: &str, kind: MdSpanKind) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut() {
+        if last.kind == kind {
+            last.text.push_str(text);
+            return;
+        }
+    }
+    out.push(MdSpan {
+        text: text.to_string(),
+        kind,
+    });
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric()
+}
+
+fn parse_inline_markdown(input: &str) -> Vec<MdSpan> {
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut i = 0usize;
+    let bytes = input.as_bytes();
+
+    while i < bytes.len() {
+        let rest = &input[i..];
+
+        // Backslash escape
+        if rest.starts_with('\\') && rest.len() > 1 {
+            if let Some(next_ch) = rest[1..].chars().next() {
+                if matches!(next_ch, '\\' | '*' | '_' | '`' | '~' | '[' | ']' | '#') {
+                    buf.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                    continue;
+                }
+            }
+        }
+
+        // Inline code `...`
+        if let Some(after) = rest.strip_prefix('`') {
+            if let Some(end) = after.find('`') {
+                push_md_span(&mut out, &buf, MdSpanKind::Normal);
+                buf.clear();
+                let code = &after[..end];
+                push_md_span(&mut out, code, MdSpanKind::Code);
+                i += end + 2;
+                continue;
+            }
+        }
+
+        // Link [label](url)
+        if let Some(after) = rest.strip_prefix('[') {
+            if let Some(mid) = after.find("](") {
+                let after_mid = &after[mid + 2..];
+                if let Some(end) = after_mid.find(')') {
+                    let label = &after[..mid];
+                    let url = &after_mid[..end];
+                    if !label.is_empty() && !url.contains('\n') {
+                        push_md_span(&mut out, &buf, MdSpanKind::Normal);
+                        buf.clear();
+                        push_md_span(&mut out, label, MdSpanKind::Link);
+                        i += 1 + mid + 2 + end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // ***bold italic***
+        if let Some(after) = rest.strip_prefix("***") {
+            if let Some(end) = after.find("***") {
+                if end > 0 {
+                    push_md_span(&mut out, &buf, MdSpanKind::Normal);
+                    buf.clear();
+                    push_md_span(&mut out, &after[..end], MdSpanKind::BoldItalic);
+                    i += end + 6;
+                    continue;
+                }
+            }
+        }
+
+        // **bold** or __bold__
+        let mut matched_bold = false;
+        for delim in ["**", "__"] {
+            if let Some(after) = rest.strip_prefix(delim) {
+                if let Some(end) = after.find(delim) {
+                    if end > 0 && !after[..end].starts_with(' ') {
+                        push_md_span(&mut out, &buf, MdSpanKind::Normal);
+                        buf.clear();
+                        push_md_span(&mut out, &after[..end], MdSpanKind::Bold);
+                        i += end + 4;
+                        matched_bold = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if matched_bold {
+            continue;
+        }
+
+        // ~~strike~~
+        if let Some(after) = rest.strip_prefix("~~") {
+            if let Some(end) = after.find("~~") {
+                if end > 0 {
+                    push_md_span(&mut out, &buf, MdSpanKind::Normal);
+                    buf.clear();
+                    push_md_span(&mut out, &after[..end], MdSpanKind::Strike);
+                    i += end + 4;
+                    continue;
+                }
+            }
+        }
+
+        // *italic*
+        if let Some(after) = rest.strip_prefix('*') {
+            if !after.starts_with(' ') {
+                if let Some(end) = after.find('*') {
+                    let inner = &after[..end];
+                    if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
+                        push_md_span(&mut out, &buf, MdSpanKind::Normal);
+                        buf.clear();
+                        push_md_span(&mut out, inner, MdSpanKind::Italic);
+                        i += end + 2;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // _italic_ (guarded against snake_case identifiers like foo_bar_baz)
+        if let Some(after) = rest.strip_prefix('_') {
+            let prev_is_word = input[..i].chars().next_back().is_some_and(is_word_char);
+            if !prev_is_word {
+                if let Some(end) = after.find('_') {
+                    let inner = &after[..end];
+                    let next_idx = i + end + 2;
+                    let next_is_word = input[next_idx..].chars().next().is_some_and(is_word_char);
+                    if !inner.is_empty()
+                        && !inner.starts_with(' ')
+                        && !inner.ends_with(' ')
+                        && !next_is_word
+                    {
+                        push_md_span(&mut out, &buf, MdSpanKind::Normal);
+                        buf.clear();
+                        push_md_span(&mut out, inner, MdSpanKind::Italic);
+                        i = next_idx;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let ch = rest.chars().next().unwrap();
+        buf.push(ch);
+        i += ch.len_utf8();
+    }
+
+    push_md_span(&mut out, &buf, MdSpanKind::Normal);
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DialogBlock {
+    TurnDivider(String),
+    Heading { level: u8, text: String },
+    CodeBlock { lang: Option<String>, code: String },
+    Blockquote(String),
+    HorizontalRule,
+    Bullet { marker: String, indent: u8, text: String },
+    Paragraph(String),
+}
+
+fn parse_ordered_marker(trimmed: &str) -> Option<(String, &str)> {
+    let mut digits_end = 0usize;
+    for (i, ch) in trimmed.char_indices() {
+        if ch.is_ascii_digit() {
+            digits_end = i + 1;
+        } else {
+            break;
+        }
+    }
+    if digits_end == 0 || digits_end > 3 {
+        return None;
+    }
+    let rest = &trimmed[digits_end..];
+    if let Some(after) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+        let marker = format!("{}.", &trimmed[..digits_end]);
+        return Some((marker, after.trim()));
+    }
+    None
+}
+
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    let mut count = 0usize;
+    let mut kind: Option<char> = None;
+    for ch in trimmed.chars() {
+        if ch == ' ' {
+            continue;
+        }
+        if !matches!(ch, '-' | '*' | '_') {
+            return false;
+        }
+        match kind {
+            None => kind = Some(ch),
+            Some(k) if k != ch => return false,
+            _ => {}
+        }
+        count += 1;
+    }
+    count >= 3
+}
+
+fn is_standalone_section_label(trimmed: &str) -> Option<String> {
+    if trimmed.len() > 48 || trimmed.chars().count() > 22 {
+        return None;
+    }
+    if trimmed.starts_with('【') && trimmed.ends_with('】') && trimmed.chars().count() >= 3 {
+        let inner = trimmed
+            .trim_start_matches('【')
+            .trim_end_matches('】')
+            .trim();
+        if !inner.is_empty() {
+            return Some(inner.to_string());
+        }
+    }
+    let bare = trimmed
+        .strip_suffix('：')
+        .or_else(|| trimmed.strip_suffix(':'))?
+        .trim();
+    if bare.is_empty() {
+        return None;
+    }
+    let lower = bare.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "root cause"
+            | "cause"
+            | "reason"
+            | "fix"
+            | "fix steps"
+            | "solution"
+            | "steps"
+            | "verify"
+            | "verification"
+            | "note"
+            | "notes"
+            | "summary"
+            | "原因"
+            | "根本原因"
+            | "问题"
+            | "問題"
+            | "修复"
+            | "修復"
+            | "修复步骤"
+            | "修復步驟"
+            | "解决方案"
+            | "解決方案"
+            | "验证"
+            | "驗證"
+            | "建议"
+            | "建議"
+            | "说明"
+            | "說明"
+            | "修正手順"
+            | "確認"
+            | "注意点"
+            | "注意"
+    ) {
+        Some(bare.to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_markdown_blocks(text: &str) -> Vec<DialogBlock> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
+    let mut blocks = Vec::new();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Fenced code block ```lang ... ```
+        if let Some(after_fence) = trimmed.strip_prefix("```") {
+            let lang_str = after_fence.split_whitespace().next().unwrap_or("");
+            let lang = if lang_str.is_empty() {
+                None
+            } else {
+                Some(lang_str.to_string())
+            };
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() {
+                if lines[i].trim().starts_with("```") {
+                    i += 1;
+                    break;
+                }
+                code_lines.push(lines[i]);
+                i += 1;
+            }
+            let code = code_lines.join("\n").trim_end().to_string();
+            if !code.is_empty() {
+                blocks.push(DialogBlock::CodeBlock { lang, code });
+            }
+            continue;
+        }
+
+        // Horizontal rule
+        if is_horizontal_rule(trimmed) {
+            blocks.push(DialogBlock::HorizontalRule);
+            i += 1;
+            continue;
+        }
+
+        // Markdown heading (# .. ####)
+        let hash_count = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=4).contains(&hash_count) && trimmed.as_bytes().get(hash_count) == Some(&b' ') {
+            let h_text = trimmed[hash_count + 1..].trim().to_string();
+            if !h_text.is_empty() {
+                blocks.push(DialogBlock::Heading {
+                    level: hash_count as u8,
+                    text: h_text,
+                });
+            }
+            i += 1;
+            continue;
+        }
+
+        // Standalone section label (e.g. "原因：" or "【修复】")
+        if let Some(label) = is_standalone_section_label(trimmed) {
+            blocks.push(DialogBlock::Heading {
+                level: 2,
+                text: label,
+            });
+            i += 1;
+            continue;
+        }
+
+        // Blockquote (> ...)
+        if trimmed.starts_with('>') {
+            let mut q_lines = Vec::new();
+            while i < lines.len() {
+                let qt = lines[i].trim();
+                if let Some(rest) = qt.strip_prefix('>') {
+                    let body = rest.trim();
+                    if !body.is_empty() {
+                        q_lines.push(body);
+                    }
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if !q_lines.is_empty() {
+                blocks.push(DialogBlock::Blockquote(q_lines.join(" ")));
+            }
+            continue;
+        }
+
+        // Unordered bullet (- , * , + , • )
+        let leading_spaces = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let indent = if leading_spaces >= 2 { 1 } else { 0 };
+        if let Some(body) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            blocks.push(DialogBlock::Bullet {
+                marker: "•".to_string(),
+                indent,
+                text: body.trim().to_string(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // Ordered list (1. , 2) )
+        if let Some((marker, body)) = parse_ordered_marker(trimmed) {
+            blocks.push(DialogBlock::Bullet {
+                marker,
+                indent,
+                text: body.to_string(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // Paragraph: collect consecutive plain lines
+        let mut p_lines = vec![trimmed];
+        i += 1;
+        while i < lines.len() {
+            let next_raw = lines[i];
+            let nt = next_raw.trim();
+            let hc = nt.bytes().take_while(|&b| b == b'#').count();
+            if nt.is_empty()
+                || nt.starts_with("```")
+                || nt.starts_with('>')
+                || is_horizontal_rule(nt)
+                || is_standalone_section_label(nt).is_some()
+                || ((1..=4).contains(&hc) && nt.as_bytes().get(hc) == Some(&b' '))
+                || nt.starts_with("- ")
+                || nt.starts_with("* ")
+                || nt.starts_with("+ ")
+                || nt.starts_with("• ")
+                || parse_ordered_marker(nt).is_some()
+            {
+                break;
+            }
+            p_lines.push(nt);
+            i += 1;
+        }
+        blocks.push(DialogBlock::Paragraph(p_lines.join(" ")));
+    }
+
+    blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_markdown_handles_styles_code_links_and_snake_case() {
+        let spans = parse_inline_markdown(
+            "Use `cargo test` with **bold**, *italic*, ~~old~~, [docs](https://example.com), and foo_bar_baz.",
+        );
+        assert!(spans.iter().any(|s| s.kind == MdSpanKind::Code && s.text == "cargo test"));
+        assert!(spans.iter().any(|s| s.kind == MdSpanKind::Bold && s.text == "bold"));
+        assert!(spans.iter().any(|s| s.kind == MdSpanKind::Italic && s.text == "italic"));
+        assert!(spans.iter().any(|s| s.kind == MdSpanKind::Strike && s.text == "old"));
+        assert!(spans.iter().any(|s| s.kind == MdSpanKind::Link && s.text == "docs"));
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.kind == MdSpanKind::Normal && s.text.contains("foo_bar_baz"))
+        );
+    }
+
+    #[test]
+    fn block_markdown_parses_headings_code_quotes_rules_and_lists() {
+        let md = "## 原因\n\
+缺少依赖。\n\n\
+> 提示：**先备份**配置\n\n\
+---\n\
+- 主项\n  - 子项\n\
+1. 第一步\n\n\
+```bash\n\
+cargo check --all-targets\n\
+```";
+        let blocks = parse_markdown_blocks(md);
+        assert_eq!(
+            blocks[0],
+            DialogBlock::Heading {
+                level: 2,
+                text: "原因".to_string()
+            }
+        );
+        assert_eq!(blocks[1], DialogBlock::Paragraph("缺少依赖。".to_string()));
+        assert_eq!(
+            blocks[2],
+            DialogBlock::Blockquote("提示：**先备份**配置".to_string())
+        );
+        assert_eq!(blocks[3], DialogBlock::HorizontalRule);
+        assert_eq!(
+            blocks[4],
+            DialogBlock::Bullet {
+                marker: "•".to_string(),
+                indent: 0,
+                text: "主项".to_string()
+            }
+        );
+        assert_eq!(
+            blocks[5],
+            DialogBlock::Bullet {
+                marker: "•".to_string(),
+                indent: 1,
+                text: "子项".to_string()
+            }
+        );
+        assert_eq!(
+            blocks[6],
+            DialogBlock::Bullet {
+                marker: "1.".to_string(),
+                indent: 0,
+                text: "第一步".to_string()
+            }
+        );
+        assert_eq!(
+            blocks[7],
+            DialogBlock::CodeBlock {
+                lang: Some("bash".to_string()),
+                code: "cargo check --all-targets".to_string()
+            }
+        );
     }
 }

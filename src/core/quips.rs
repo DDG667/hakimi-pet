@@ -8,11 +8,12 @@ pub fn pick_short_click_quip(
     cfg: &AppConfig,
     poke_streak: u32,
     daily_pokes: u32,
+    media_playing: bool,
     track: Option<&TrackInfo>,
     avoid: Option<&str>,
 ) -> (Mood, String) {
     let lang: Language = cfg.resolved_language();
-    if poke_streak < 3 && !cfg.custom_quips.is_empty() && fastrand::f64() < 0.25 {
+    if poke_streak < 3 && !media_playing && !cfg.custom_quips.is_empty() && fastrand::f64() < 0.25 {
         let idx = fastrand::usize(..cfg.custom_quips.len());
         let candidate = &cfg.custom_quips[idx];
         if avoid != Some(candidate.as_str()) {
@@ -21,5 +22,5 @@ pub fn pick_short_click_quip(
             return (mood, candidate.clone());
         }
     }
-    pick_localized_quip(lang, hw, poke_streak, daily_pokes, track, avoid)
+    pick_localized_quip(lang, hw, poke_streak, daily_pokes, media_playing, track, avoid)
 }

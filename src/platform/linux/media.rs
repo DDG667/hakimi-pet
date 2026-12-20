@@ -208,6 +208,19 @@ fn is_ignored_role(role: &str) -> bool {
             | "filter"
             | "production"
             | "capture"
+            | "game"
+            | "gaming"
+            | "sfx"
+            | "alert"
+            | "voice"
+            | "video-call"
+    )
+}
+
+fn is_explicit_media_role(role: &str) -> bool {
+    matches!(
+        role.trim().to_ascii_lowercase().as_str(),
+        "music" | "video"
     )
 }
 
@@ -218,6 +231,11 @@ fn is_known_media_player(app: &str, bin: &str) -> bool {
         "netease",
         "yesplaymusic",
         "spotify",
+        "spotify_player",
+        "ncspot",
+        "cloudmusic",
+        "lx-music",
+        "musicfox",
         "mpv",
         "vlc",
         "celluloid",
@@ -232,9 +250,156 @@ fn is_known_media_player(app: &str, bin: &str) -> bool {
         "clementine",
         "elisa",
         "kodi",
+        "ffplay",
+        "mplayer",
+        "smplayer",
+        "totem",
+        "clapper",
+        "showtime",
+        "lollypop",
+        "quodlibet",
+        "g4music",
+        "gapless",
+        "foobar2000",
+        "potplayer",
+        "iina",
+        "plex",
+        "jellyfin",
+        "wiliwili",
+        "bilibili",
+        "freetube",
+        "mpd",
+        "mopidy",
+        "cider",
+        "tidal",
+        "youtube-music",
+        "pear-desktop",
+        "nuclear",
+        "harmonoid",
+        "sayonara",
+        "amarok",
+        "kaffeine",
+        "dragon",
+        "parole",
+        "baka-mplayer",
+        "mocp",
+        "mpg123",
+        "ogg123",
+        "gstreamer",
+        "gst-launch",
     ]
     .iter()
     .any(|k| combined.contains(k))
+}
+
+fn is_known_browser(app: &str, bin: &str) -> bool {
+    let combined = format!("{} {}", app.to_ascii_lowercase(), bin.to_ascii_lowercase());
+    [
+        "firefox",
+        "librewolf",
+        "zen",
+        "floorp",
+        "waterfox",
+        "chromium",
+        "chrome",
+        "brave",
+        "vivaldi",
+        "msedge",
+        "edge",
+        "opera",
+        "thorium",
+        "epiphany",
+        "falkon",
+        "qutebrowser",
+        "ladybird",
+        "midori",
+    ]
+    .iter()
+    .any(|k| combined.contains(k))
+}
+
+fn is_game_stream(props: &serde_json::Map<String, Value>, app: &str, bin: &str) -> bool {
+    if is_known_media_player(app, bin) {
+        return false;
+    }
+    if bin.trim().to_ascii_lowercase().ends_with(".exe") {
+        return true;
+    }
+    let node_name = props
+        .get("node.name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let media_name = props
+        .get("media.name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let combined = format!(
+        "{} {} {} {}",
+        app.to_ascii_lowercase(),
+        bin.to_ascii_lowercase(),
+        node_name.to_ascii_lowercase(),
+        media_name.to_ascii_lowercase()
+    );
+    if [
+        "wine64",
+        "wine-preloader",
+        "wineserver",
+        "proton",
+        "gamescope",
+        "gamemode",
+        "lutris",
+        "heroic",
+        "bottles",
+        "umu-run",
+        "fmod",
+        "wwise",
+        "openal",
+        "faudio",
+        "xaudio",
+        "directsound",
+        "retroarch",
+        "dolphin-emu",
+        "pcsx2",
+        "rpcs3",
+        "ryujinx",
+        "yuzu",
+        "suyu",
+        "citra",
+        "cemu",
+        "ppsspp",
+        "duckstation",
+        "mame",
+        "scummvm",
+        "minecraft",
+        "prismlauncher",
+        "hmcl",
+        "osu!",
+        "steam",
+        "reaper",
+        "godot",
+        "unity",
+        "unreal",
+    ]
+    .iter()
+    .any(|k| combined.contains(k))
+    {
+        return true;
+    }
+    combined
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| matches!(tok, "wine" | "sdl" | "osu"))
+}
+
+fn is_likely_media_stream(
+    role: &str,
+    props: &serde_json::Map<String, Value>,
+    app: &str,
+    bin: &str,
+) -> bool {
+    if is_ignored_role(role) || is_ignored_app(app, bin) || is_game_stream(props, app, bin) {
+        return false;
+    }
+    is_known_media_player(app, bin) || is_known_browser(app, bin) || is_explicit_media_role(role)
 }
 
 fn is_ignored_app(app: &str, bin: &str) -> bool {
@@ -398,10 +563,6 @@ pub fn parse_pactl_with_sinks(
             .get("media.role")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if is_ignored_role(role) {
-            continue;
-        }
-
         let app_name = props
             .get("application.name")
             .and_then(|v| v.as_str())
@@ -410,7 +571,7 @@ pub fn parse_pactl_with_sinks(
             .get("application.process.binary")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if is_ignored_app(app_name, bin_name) {
+        if !is_likely_media_stream(role, props, app_name, bin_name) {
             continue;
         }
 
@@ -501,9 +662,6 @@ fn parse_pw_dump_json(raw: &str) -> (bool, Option<TrackInfo>) {
             .get("media.role")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if is_ignored_role(role) {
-            continue;
-        }
         let app_name = props
             .get("application.name")
             .and_then(|v| v.as_str())
@@ -512,7 +670,7 @@ fn parse_pw_dump_json(raw: &str) -> (bool, Option<TrackInfo>) {
             .get("application.process.binary")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if is_ignored_app(app_name, bin_name) {
+        if !is_likely_media_stream(role, props, app_name, bin_name) {
             continue;
         }
 
@@ -1000,6 +1158,118 @@ mod tests {
                 Some(TrackInfo {
                     title: "Main Track".to_string(),
                     artist: Some("Composer".to_string()),
+                })
+            )
+        );
+    }
+
+    #[test]
+    fn excludes_games_and_unknown_non_media_streams() {
+        let game_role = r#"[
+          {
+            "index": 10, "corked": false, "mute": false,
+            "properties": {
+              "application.name": "MyGame",
+              "application.process.binary": "mygame",
+              "media.role": "game",
+              "media.name": "Audio"
+            }
+          }
+        ]"#;
+        assert_eq!(parse_pactl_sink_inputs_json(game_role), (false, None));
+
+        let wine_game = r#"[
+          {
+            "index": 11, "corked": false, "mute": false,
+            "properties": {
+              "application.name": "ELDEN RING",
+              "application.process.binary": "wine64-preloader",
+              "media.name": "eldenring.exe"
+            }
+          }
+        ]"#;
+        assert_eq!(parse_pactl_sink_inputs_json(wine_game), (false, None));
+
+        let native_game = r#"[
+          {
+            "index": 12, "corked": false, "mute": false,
+            "properties": {
+              "application.name": "Hollow Knight",
+              "application.process.binary": "HollowKnight.x86_64",
+              "media.name": "FMOD Output"
+            }
+          }
+        ]"#;
+        assert_eq!(parse_pactl_sink_inputs_json(native_game), (false, None));
+
+        let exe_bin = r#"[
+          {
+            "index": 13, "corked": false, "mute": false,
+            "properties": {
+              "application.name": "SomeWindowsGame",
+              "application.process.binary": "game.exe"
+            }
+          }
+        ]"#;
+        assert_eq!(parse_pactl_sink_inputs_json(exe_bin), (false, None));
+
+        let unknown_music_role = r#"[
+          {
+            "index": 14, "corked": false, "mute": false,
+            "properties": {
+              "application.name": "CustomAudioPlayer",
+              "application.process.binary": "customplayer",
+              "media.role": "music",
+              "media.title": "Night Breeze.ogg"
+            }
+          }
+        ]"#;
+        assert_eq!(
+            parse_pactl_sink_inputs_json(unknown_music_role),
+            (
+                true,
+                Some(TrackInfo {
+                    title: "Night Breeze".to_string(),
+                    artist: Some("CustomAudioPlayer".to_string()),
+                })
+            )
+        );
+
+        let pw_game_and_mpv = r#"[
+          {
+            "info": {
+              "state": "running",
+              "props": {
+                "media.class": "Stream/Output/Audio",
+                "application.name": "Balatro",
+                "application.process.binary": "wine64-preloader",
+                "media.name": "balatro.exe"
+              }
+            }
+          }
+        ]"#;
+        assert_eq!(parse_pw_dump_json(pw_game_and_mpv), (false, None));
+
+        let pw_mpv = r#"[
+          {
+            "info": {
+              "state": "running",
+              "props": {
+                "media.class": "Stream/Output/Audio",
+                "application.name": "mpv",
+                "application.process.binary": "mpv",
+                "media.name": "Concert.mp4"
+              }
+            }
+          }
+        ]"#;
+        assert_eq!(
+            parse_pw_dump_json(pw_mpv),
+            (
+                true,
+                Some(TrackInfo {
+                    title: "Concert".to_string(),
+                    artist: Some("mpv".to_string()),
                 })
             )
         );

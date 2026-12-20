@@ -464,7 +464,7 @@ fn cmd_ask(
     } else {
         AiMemoryStore {
             session_id: generate_opencode_session_id(),
-            messages: Vec::new(),
+            ..Default::default()
         }
     };
     if !no_pet {
@@ -478,12 +478,14 @@ fn cmd_ask(
     }
     let user_prompt = build_ask_user_prompt(&prompt, context.as_deref());
     let tty_spin = print_thinking_tty(lang);
+    let summary = (!store.summary.trim().is_empty()).then_some(store.summary.as_str());
     let res = ai_ask(
         &cfg.ai,
         lang,
         &prompt,
         context.as_deref(),
         &store.messages,
+        summary,
         Some(store.session_id.as_str()),
     );
     clear_thinking_tty(tty_spin);
@@ -552,7 +554,7 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
     } else {
         AiMemoryStore {
             session_id: generate_opencode_session_id(),
-            messages: Vec::new(),
+            ..Default::default()
         }
     };
 
@@ -578,11 +580,13 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
     };
     let user_prompt = build_diagnose_user_prompt(&diag_input);
     let tty_spin = print_thinking_tty(lang);
+    let summary = (!store.summary.trim().is_empty()).then_some(store.summary.as_str());
     let res = ai_diagnose(
         &cfg.ai,
         lang,
         &diag_input,
         &store.messages,
+        summary,
         Some(store.session_id.as_str()),
     );
     clear_thinking_tty(tty_spin);
@@ -904,9 +908,26 @@ fn main() -> ExitCode {
                         let m_val = args.get(2).map(String::as_str);
                         match m_sub {
                             Some("clear" | "reset") => {
-                                clear_all_memory();
-                                let _ = platform::send_ipc_or_ignore(&IpcRequest::ClearAiMemory);
-                                println!("🧹 Cleared AI conversation memory (ambient + chat).");
+                                match m_val {
+                                    Some("chat") => {
+                                        crate::core::ai::clear_memory("chat");
+                                        println!("🧹 Cleared AI chat memory.");
+                                    }
+                                    Some("ambient") => {
+                                        crate::core::ai::clear_memory("ambient");
+                                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ClearAiMemory);
+                                        println!("🧹 Cleared AI ambient memory.");
+                                    }
+                                    None | Some("all") => {
+                                        clear_all_memory();
+                                        let _ = platform::send_ipc_or_ignore(&IpcRequest::ClearAiMemory);
+                                        println!("🧹 Cleared AI conversation memory (ambient + chat).");
+                                    }
+                                    Some(other) => {
+                                        eprintln!("Usage: hakimi-pet config ai memory clear [chat|ambient|all] (got '{other}')");
+                                        return ExitCode::FAILURE;
+                                    }
+                                }
                                 return ExitCode::SUCCESS;
                             }
                             Some("ttl") => {
@@ -940,20 +961,54 @@ fn main() -> ExitCode {
                                     cfg.ai.memory_turns,
                                     cfg.ai.memory_ttl_mins,
                                 );
+                                let chat_chars: usize =
+                                    chat.messages.iter().map(|m| m.content.chars().count()).sum();
+                                let amb_chars: usize = ambient
+                                    .messages
+                                    .iter()
+                                    .map(|m| m.content.chars().count())
+                                    .sum();
+                                let (chat_budget, _) = crate::core::ai::scope_context_limits("chat");
+                                let (amb_budget, _) =
+                                    crate::core::ai::scope_context_limits("ambient");
+                                let now = crate::core::ai::unix_now_secs();
+                                let fmt_age = |ts: u64| -> String {
+                                    if ts == 0 {
+                                        "n/a".to_string()
+                                    } else {
+                                        let secs = now.saturating_sub(ts);
+                                        if secs < 60 {
+                                            format!("{secs}s ago")
+                                        } else {
+                                            format!("{}m ago", secs / 60)
+                                        }
+                                    }
+                                };
                                 println!(
-                                    "AI memory:\n  max_turns: {}\n  ttl_mins:  {} ({})\n  chat:      {} turns (session {})\n  ambient:   {} turns (session {})",
+                                    "AI memory:\n  max_turns: {}\n  ttl_mins:  {} ({})\n  chat:      {} turns, {}/{} chars, summary {} chars, active {} (session {})\n  ambient:   {} turns, {}/{} chars, summary {} chars, active {} (session {})",
                                     cfg.ai.memory_turns,
                                     cfg.ai.memory_ttl_mins,
                                     if cfg.ai.memory_ttl_mins == 0 {
                                         "never expire"
                                     } else {
-                                        "active"
+                                        "sliding"
                                     },
                                     chat.messages.len() / 2,
+                                    chat_chars,
+                                    chat_budget,
+                                    chat.summary.chars().count(),
+                                    fmt_age(chat.updated_at),
                                     chat.session_id,
                                     ambient.messages.len() / 2,
+                                    amb_chars,
+                                    amb_budget,
+                                    ambient.summary.chars().count(),
+                                    fmt_age(ambient.updated_at),
                                     ambient.session_id,
                                 );
+                                if !chat.summary.trim().is_empty() {
+                                    println!("  chat summary:\n    {}", chat.summary.replace('\n', "\n    "));
+                                }
                                 if !chat.messages.is_empty() {
                                     println!("  recent chat:");
                                     let start = chat.messages.len().saturating_sub(6);
@@ -1044,18 +1099,24 @@ fn main() -> ExitCode {
                     ApiKeySource::LoopbackNoKey => "loopback (none needed)".to_string(),
                     ApiKeySource::Missing => "missing".to_string(),
                 };
-                let chat_used =
-                    load_memory_store("chat", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins)
-                        .messages
-                        .len()
-                        / 2;
-                let amb_used =
-                    load_memory_store("ambient", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins)
-                        .messages
-                        .len()
-                        / 2;
+                let chat_store =
+                    load_memory_store("chat", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins);
+                let amb_store =
+                    load_memory_store("ambient", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins);
+                let chat_used = chat_store.messages.len() / 2;
+                let amb_used = amb_store.messages.len() / 2;
+                let chat_tag = if chat_store.summary.trim().is_empty() {
+                    ""
+                } else {
+                    "+summary"
+                };
+                let amb_tag = if amb_store.summary.trim().is_empty() {
+                    ""
+                } else {
+                    "+summary"
+                };
                 println!(
-                    "AI companion: {}\n  provider: {} ({})\n  format:   {} -> {}\n  key:      {}\n  model:    {}\n  base_url: {}\n  memory:   {} turns, ttl {}m (chat: {}, ambient: {})",
+                    "AI companion: {}\n  provider: {} ({})\n  format:   {} -> {}\n  key:      {}\n  model:    {}\n  base_url: {}\n  memory:   {} turns, sliding ttl {}m (chat: {}{}, ambient: {}{})",
                     if cfg.ai.enabled { "on" } else { "off" },
                     cfg.ai.provider,
                     cfg.ai.provider_label(lang),
@@ -1067,7 +1128,9 @@ fn main() -> ExitCode {
                     cfg.ai.memory_turns,
                     cfg.ai.memory_ttl_mins,
                     chat_used,
-                    amb_used
+                    chat_tag,
+                    amb_used,
+                    amb_tag
                 );
                 ExitCode::SUCCESS
             }

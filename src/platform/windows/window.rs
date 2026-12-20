@@ -353,6 +353,11 @@ impl WinApp {
             let res_out = self.pet.apply_clipboard_ai_model(clip);
             self.apply_outcome(res_out);
         }
+        if out.follow_up_ai_clipboard {
+            let clip = crate::platform::read_clipboard_text();
+            let res_out = self.pet.apply_clipboard_ai_followup(clip);
+            self.apply_outcome(res_out);
+        }
         if out.open_config_file {
             save_config(&self.pet.config);
             let path = config_path();
@@ -445,6 +450,7 @@ impl WinApp {
         let frame = self.renderer.compute_frame_layout(&self.pet, self.scale);
         if let Some(dlg) = self.pet.ai_dialog.as_mut() {
             dlg.max_scroll_y = frame.dialog_max_scroll_y;
+            dlg.scroll_y = dlg.scroll_y.clamp(0, dlg.max_scroll_y);
         }
         let float_px = self.pet.current_float_px();
         let rgba = self
@@ -813,7 +819,8 @@ unsafe extern "system" fn wnd_proc(
             let mlx = (sx - app.last_win_pos.0) as f64 / app.scale;
             let mly = (sy - app.last_win_pos.1) as f64 / app.scale;
 
-            if app.pet.ai_dialog.as_ref().is_some_and(|d| d.max_scroll_y > 0)
+            if !app.pet.menu_open
+                && app.pet.ai_dialog.as_ref().is_some_and(|d| d.max_scroll_y > 0)
                 && app.last_dialog_rect.is_some_and(|dr| dr.contains(mlx, mly))
                 && wheel_delta.abs() > 0.0
             {

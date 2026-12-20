@@ -478,6 +478,11 @@ impl App {
             let res_out = self.pet.apply_clipboard_ai_model(clip);
             self.apply_outcome(res_out);
         }
+        if out.follow_up_ai_clipboard {
+            let clip = crate::platform::read_clipboard_text();
+            let res_out = self.pet.apply_clipboard_ai_followup(clip);
+            self.apply_outcome(res_out);
+        }
         if out.open_config_file {
             save_config(&self.pet.config);
             let path = config_path();
@@ -718,7 +723,9 @@ impl App {
                 self.layer.set_margin(0, eff_r, eff_b, 0);
                 self.last_margins = (eff_r, eff_b);
             }
-            if self.pet.config.animations && !self.pet.stealth {
+            if self.pet.ai_dialog.is_some()
+                || (self.pet.config.animations && !self.pet.stealth)
+            {
                 self.redraw_core(false);
             }
             self.drag_frame_pending = true;
@@ -738,6 +745,7 @@ impl App {
         let frame = self.renderer.compute_frame_layout(&self.pet, self.scale);
         if let Some(dlg) = self.pet.ai_dialog.as_mut() {
             dlg.max_scroll_y = frame.dialog_max_scroll_y;
+            dlg.scroll_y = dlg.scroll_y.clamp(0, dlg.max_scroll_y);
         }
         let float_px = self.pet.current_float_px();
         let rgba = self
@@ -1291,11 +1299,12 @@ impl PointerHandler for App {
                     if delta.abs() <= 0.01 && h_delta.abs() <= 0.01 {
                         continue;
                     }
-                    let over_scrollable_dialog = self
-                        .pet
-                        .ai_dialog
-                        .as_ref()
-                        .is_some_and(|d| d.max_scroll_y > 0)
+                    let over_scrollable_dialog = !self.pet.menu_open
+                        && self
+                            .pet
+                            .ai_dialog
+                            .as_ref()
+                            .is_some_and(|d| d.max_scroll_y > 0)
                         && self
                             .last_layout
                             .as_ref()

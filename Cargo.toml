@@ -1,6 +1,6 @@
 [package]
 name = "hakimi-pet"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2021"
 description = "Lightweight cross-platform desktop pet for Wayland (Niri/Layer-Shell) and Windows"
 

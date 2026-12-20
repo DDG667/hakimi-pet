@@ -163,6 +163,14 @@ pub struct UiStrings {
     pub btn_copy_fix: &'static str,
     pub btn_copied: &'static str,
     pub btn_close: &'static str,
+    pub btn_follow_up: &'static str,
+    pub btn_followup_explain: &'static str,
+    pub btn_followup_alt: &'static str,
+    pub btn_followup_clip: &'static str,
+    pub btn_followup_cli: &'static str,
+    pub ai_followup_thinking: &'static str,
+    pub ai_followup_clip_empty: &'static str,
+    pub ai_followup_cmd_hint: &'static str,
 }
 
 pub fn ui_strings(lang: Language) -> UiStrings {
@@ -231,6 +239,14 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_copy_fix: "📋 复制方案",
             btn_copied: "✅ 已复制",
             btn_close: "关闭",
+            btn_follow_up: "💬 追问",
+            btn_followup_explain: "💡 详细解释原因",
+            btn_followup_alt: "🔀 换个稳妥方案",
+            btn_followup_clip: "📋 剪贴板追问",
+            btn_followup_cli: "🖥️ 复制终端续聊",
+            ai_followup_thinking: "🤔 哈基米正在思考追问…",
+            ai_followup_clip_empty: "剪贴板为空：先复制报错日志或问题再点追问，喵~",
+            ai_followup_cmd_hint: "✅ 已复制续聊命令，粘贴到终端即可继续多轮对话",
         },
         Language::ZhTw => UiStrings {
             app_title: "🐾 哈基米",
@@ -296,6 +312,14 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_copy_fix: "📋 複製方案",
             btn_copied: "✅ 已複製",
             btn_close: "關閉",
+            btn_follow_up: "💬 追問",
+            btn_followup_explain: "💡 詳細解釋原因",
+            btn_followup_alt: "🔀 換個穩妥方案",
+            btn_followup_clip: "📋 剪貼簿追問",
+            btn_followup_cli: "🖥️ 複製終端續聊",
+            ai_followup_thinking: "🤔 哈基米正在思考追問…",
+            ai_followup_clip_empty: "剪貼簿為空：先複製報錯日誌或問題再點追問，喵~",
+            ai_followup_cmd_hint: "✅ 已複製續聊指令，貼到終端即可繼續多輪對話",
         },
         Language::En => UiStrings {
             app_title: "🐾 Hakimi",
@@ -361,6 +385,14 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_copy_fix: "📋 Copy Fix",
             btn_copied: "✅ Copied",
             btn_close: "Close",
+            btn_follow_up: "💬 Follow-up",
+            btn_followup_explain: "💡 Explain Deeper",
+            btn_followup_alt: "🔀 Alternative Fix",
+            btn_followup_clip: "📋 Ask Clipboard",
+            btn_followup_cli: "🖥️ Copy CLI Chat",
+            ai_followup_thinking: "🤔 Thinking on your follow-up…",
+            ai_followup_clip_empty: "Clipboard is empty — copy a question or error first, nya~",
+            ai_followup_cmd_hint: "✅ Copied CLI command — paste in terminal to continue",
         },
         Language::Ja => UiStrings {
             app_title: "🐾 ハキミ",
@@ -426,6 +458,14 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_copy_fix: "📋 コピー",
             btn_copied: "✅ コピー済",
             btn_close: "閉じる",
+            btn_follow_up: "💬 質問する",
+            btn_followup_explain: "💡 原因を詳しく",
+            btn_followup_alt: "🔀 別案を提案",
+            btn_followup_clip: "📋 クリップボード質問",
+            btn_followup_cli: "🖥️ 端末で続行",
+            ai_followup_thinking: "🤔 追加の質問を思考中…",
+            ai_followup_clip_empty: "クリップボードが空にゃ：質問やエラーをコピーしてから押してにゃ〜",
+            ai_followup_cmd_hint: "✅ 続行コマンドをコピー済み、端末に貼って続けてにゃ",
         },
     }
 }
@@ -1062,6 +1102,7 @@ pub fn pick_localized_quip(
     hw: &HwStatus,
     poke_streak: u32,
     daily_pokes: u32,
+    media_playing: bool,
     track: Option<&TrackInfo>,
     avoid: Option<&str>,
 ) -> (Mood, String) {
@@ -1095,6 +1136,183 @@ pub fn pick_localized_quip(
         if avoid != Some(milestone.1.as_str()) {
             return milestone;
         }
+    }
+
+    // Dedicated rich poke reactions while media is playing
+    if media_playing {
+        if poke_streak >= 6 {
+            let pool: Vec<(Mood, String)> = match lang {
+                Language::ZhCn => vec![
+                    (Mood::Music, format!("🥁 {poke_streak} 连戳打碟！你是把本猫当音游判定键了吗，喵！")),
+                    (Mood::Laugh, format!("哈哈第 {poke_streak} 下刚好踩在鼓点上，Full Combo 预定了，喵！")),
+                    (Mood::Sparkle, format!("安可！安可！{poke_streak} 连击，本猫的耳机都要跟着发光了，喵~")),
+                    (Mood::Shock, format!("哇啊啊！{poke_streak} 连击，耳机里重低音震得猫耳麻酥酥的，喵！")),
+                    (Mood::Angry, format!("哼！第 {poke_streak} 下啦，再戳本猫就要把播放器切到猫叫交响曲了，喵！")),
+                    (Mood::Peace, format!("第 {poke_streak} 下！干脆比个耶跟你一起开桌面live吧，喵~")),
+                    (Mood::Sweat, format!("慢点打拍子呀，{poke_streak} 连戳本猫的摇摆频率都跟不上啦，喵…")),
+                    (Mood::Love, format!("陪你听歌还被戳了 {poke_streak} 下，今天的live最开心了，喵~")),
+                ],
+                Language::ZhTw => vec![
+                    (Mood::Music, format!("🥁 {poke_streak} 連戳打碟！你是把本貓當音遊判定鍵了嗎，喵！")),
+                    (Mood::Laugh, format!("哈哈第 {poke_streak} 下剛好踩在鼓點上，Full Combo 預定了，喵！")),
+                    (Mood::Sparkle, format!("安可！安可！{poke_streak} 連擊，本貓的耳機都要跟著發光了，喵~")),
+                    (Mood::Shock, format!("哇啊啊！{poke_streak} 連擊，耳機裡重低音震得貓耳麻酥酥的，喵！")),
+                    (Mood::Angry, format!("哼！第 {poke_streak} 下啦，再戳本貓就要把播放器切到貓叫交響曲了，喵！")),
+                    (Mood::Peace, format!("第 {poke_streak} 下！乾脆比個耶跟你一起開桌面live吧，喵~")),
+                    (Mood::Sweat, format!("慢點打拍子呀，{poke_streak} 連戳本貓的搖擺頻率都跟不上啦，喵…")),
+                    (Mood::Love, format!("陪你聽歌還被戳了 {poke_streak} 下，今天的live最開心了，喵~")),
+                ],
+                Language::En => vec![
+                    (Mood::Music, format!("🥁 {poke_streak}x DJ taps! Am I your rhythm-game note lane now, nya?")),
+                    (Mood::Laugh, format!("Haha tap #{poke_streak} landed right on the snare — Full Combo incoming, nya!")),
+                    (Mood::Sparkle, format!("Encore! Encore! {poke_streak} combo — my headphones are glowing, nya~")),
+                    (Mood::Shock, format!("Whoa! {poke_streak} taps and the bass is rattling my cat ears, nya!")),
+                    (Mood::Angry, format!("Hmph! #{poke_streak}! One more poke and I'm switching to meow symphony, nya!")),
+                    (Mood::Peace, format!("Tap #{poke_streak}! Peace sign — let's turn the desktop into a live show, nya~")),
+                    (Mood::Sweat, format!("Easy on the BPM! {poke_streak} taps and I'm losing my head-bob groove, nya…")),
+                    (Mood::Love, format!("{poke_streak} pokes during our jam session — best concert crowd ever, nya~")),
+                ],
+                Language::Ja => vec![
+                    (Mood::Music, format!("🥁 {poke_streak}連打DJ！ボクは音ゲーのノーツじゃにゃいよ！")),
+                    (Mood::Laugh, format!("ふふっ、{poke_streak}回目ちょうどドラムにハマった！フルコンボ確定にゃ！")),
+                    (Mood::Sparkle, format!("アンコール！{poke_streak}コンボでヘッドホンまで光りそうにゃ〜")),
+                    (Mood::Shock, format!("わっ！{poke_streak}連打と重低音で猫耳がビリビリにゃ！")),
+                    (Mood::Angry, format!("ふんっ！{poke_streak}回目！次は猫語シンフォニーに曲替えするにゃ！")),
+                    (Mood::Peace, format!("{poke_streak}回目！ピースしてデスクトップライブ開催にゃ〜")),
+                    (Mood::Sweat, format!("テンポ速すぎにゃ！{poke_streak}連打で揺れリズム崩れたにゃ…")),
+                    (Mood::Love, format!("一緒に聴きながら{poke_streak}回も構われて最高にゃ〜")),
+                ],
+            };
+            return pick_non_repeating_owned(pool, avoid);
+        }
+
+        if (3..=5).contains(&poke_streak) {
+            let pool: Vec<(Mood, String)> = match lang {
+                Language::ZhCn => vec![
+                    (Mood::Music, "别连戳啦！副歌刚进来就被你打断拍子了，喵~".to_string()),
+                    (Mood::Laugh, format!("咚咚咚 {poke_streak} 下！你这是在给我打 BGM 节奏吗，喵~")),
+                    (Mood::Shock, "呜哇！刚闭眼陶醉呢，突然连戳差点把耳机甩飞，喵！".to_string()),
+                    (Mood::Paw, "举爪比划节拍！要跟着一起晃就老实打拍子，喵~".to_string()),
+                    (Mood::Shy, "哼…想分你一只耳机听的话直说就好，别一直戳嘛，喵…".to_string()),
+                    (Mood::Sweat, "喂喂，现在是听歌时间，不是敲木鱼时间哦，喵…".to_string()),
+                ],
+                Language::ZhTw => vec![
+                    (Mood::Music, "別連戳啦！副歌剛進來就被你打斷拍子了，喵~".to_string()),
+                    (Mood::Laugh, format!("咚咚咚 {poke_streak} 下！你這是在給我打 BGM 節奏嗎，喵~")),
+                    (Mood::Shock, "嗚哇！剛閉眼陶醉呢，突然連戳差點把耳機甩飛，喵！".to_string()),
+                    (Mood::Paw, "舉爪比劃節拍！要跟著一起晃就老實打拍子，喵~".to_string()),
+                    (Mood::Shy, "哼…想分你一隻耳機聽的話直說就好，別一直戳嘛，喵…".to_string()),
+                    (Mood::Sweat, "喂喂，現在是聽歌時間，不是敲木魚時間喔，喵…".to_string()),
+                ],
+                Language::En => vec![
+                    (Mood::Music, "Hey! The chorus just dropped and you threw off my groove, nya~".to_string()),
+                    (Mood::Laugh, format!("Tap-tap-tap ({poke_streak}x)! Keeping the beat for the BGM, nya~?")),
+                    (Mood::Shock, "Whoa! Eyes closed vibing and you nearly knocked my headphones off, nya!".to_string()),
+                    (Mood::Paw, "Paws keeping tempo! If you wanna jam, tap on beat properly, nya~".to_string()),
+                    (Mood::Shy, "H-hey… if you want to share an earbud just ask, don't spam-poke, nya…".to_string()),
+                    (Mood::Sweat, "Come on, this is listening time, not click-spam time, nya…".to_string()),
+                ],
+                Language::Ja => vec![
+                    (Mood::Music, "もう〜！サビのとこでリズム崩れちゃったにゃ〜".to_string()),
+                    (Mood::Laugh, format!("トントン{poke_streak}回！BGMの拍子取ってくれてるのかにゃ〜")),
+                    (Mood::Shock, "わっ！ノリノリだったのにヘッドホン飛びそうだったにゃ！".to_string()),
+                    (Mood::Paw, "肉球でカウント中！ノるならちゃんと拍に合わせてにゃ〜".to_string()),
+                    (Mood::Shy, "も、もう…片耳イヤホン貸してって言えばいいのにゃ…".to_string()),
+                    (Mood::Sweat, "今は音楽鑑賞タイムにゃ、連打タイムじゃにゃいよ…".to_string()),
+                ],
+            };
+            return pick_non_repeating_owned(pool, avoid);
+        }
+
+        let pool: Vec<(Mood, String)> = if let Some(tr) = track {
+            let s = tr.format_short();
+            match lang {
+                Language::ZhCn => vec![
+                    (Mood::Music, format!("正在循环《{s}》呢，本猫跟着晃脑袋中，喵~")),
+                    (Mood::Sparkle, format!("《{s}》的前奏一响耳朵就竖起来了，品味真不错，喵！")),
+                    (Mood::Love, format!("分你一只耳机一起听《{s}》，感觉今天心情都变好了，喵~")),
+                    (Mood::Laugh, format!("嘿嘿，本猫已经把《{s}》偷偷加入心头好歌单了，喵~")),
+                    (Mood::Peace, format!("比个耶！配着《{s}》摸鱼或者写代码都超舒服，喵！")),
+                    (Mood::Wink, format!("嘘——别打扰本猫听《{s}》的副歌啦，等会再聊，喵~")),
+                    (Mood::Coffee, format!("边听《{s}》边喝口热咖啡，这才是理想桌面生活，喵~")),
+                    (Mood::Shy, format!("被你抓到本猫跟着《{s}》小声哼歌啦…怪不好意思的，喵…")),
+                ],
+                Language::ZhTw => vec![
+                    (Mood::Music, format!("正在循環《{s}》呢，本貓跟著晃腦袋中，喵~")),
+                    (Mood::Sparkle, format!("《{s}》的前奏一響耳朵就豎起來了，品味真不錯，喵！")),
+                    (Mood::Love, format!("分你一隻耳機一起聽《{s}》，感覺今天心情都變好了，喵~")),
+                    (Mood::Laugh, format!("嘿嘿，本貓已經把《{s}》偷偷加入心頭好歌單了，喵~")),
+                    (Mood::Peace, format!("比個耶！配著《{s}》摸魚或者寫程式碼都超舒服，喵！")),
+                    (Mood::Wink, format!("噓——別打擾本貓聽《{s}》的副歌啦，等會再聊，喵~")),
+                    (Mood::Coffee, format!("邊聽《{s}》邊喝口熱咖啡，這才是理想桌面生活，喵~")),
+                    (Mood::Shy, format!("被你抓到本貓跟著《{s}》小聲哼歌啦…怪不好意思的，喵…")),
+                ],
+                Language::En => vec![
+                    (Mood::Music, format!("Head-bobbing to \"{s}\" right now, nya~")),
+                    (Mood::Sparkle, format!("My ears perked up the second \"{s}\" started — great taste, nya!")),
+                    (Mood::Love, format!("Sharing an earbud with you for \"{s}\" makes today way brighter, nya~")),
+                    (Mood::Laugh, format!("Hehe, sneaking \"{s}\" straight onto my favorite playlist, nya~")),
+                    (Mood::Peace, format!("Peace! \"{s}\" is peak cozy coding soundtrack energy, nya!")),
+                    (Mood::Wink, format!("Shh — the best part of \"{s}\" is coming up, nya~")),
+                    (Mood::Coffee, format!("Sipping warm coffee while \"{s}\" plays — pure bliss, nya~")),
+                    (Mood::Shy, format!("Y-you caught me humming along to \"{s}\"… embarrassing, nya…")),
+                ],
+                Language::Ja => vec![
+                    (Mood::Music, format!("今「{s}」を聴きながらノリノリで揺れてるにゃ〜")),
+                    (Mood::Sparkle, format!("「{s}」のイントロで耳がピンとなったにゃ、センス抜群にゃ！")),
+                    (Mood::Love, format!("片耳イヤホンで「{s}」をシェア、いい気分だにゃ〜")),
+                    (Mood::Laugh, format!("ふふっ、「{s}」をこっそりお気に入りに入れといたにゃ〜")),
+                    (Mood::Peace, format!("ピース！「{s}」をBGMに作業するの最高に快適にゃ！")),
+                    (Mood::Wink, format!("しーっ、「{s}」のサビがもうすぐ来るにゃ〜")),
+                    (Mood::Coffee, format!("「{s}」とホットコーヒーの組み合わせ、至福だにゃ〜")),
+                    (Mood::Shy, format!("「{s}」に合わせて鼻歌してたのバレたかにゃ…照れるにゃ…")),
+                ],
+            }
+        } else {
+            match lang {
+                Language::ZhCn => vec![
+                    (Mood::Music, "耳机里正放着舒服的 BGM，本猫跟着节拍晃脑袋中，喵~".to_string()),
+                    (Mood::Sparkle, "哎呀，你放的这段音频氛围感拉满啦，喵！".to_string()),
+                    (Mood::Love, "安静陪你听歌/看视频，感觉时间都变温柔了，喵~".to_string()),
+                    (Mood::Laugh, "刚晃到兴头上就被你戳一下，耳朵差点掉拍啦，喵~".to_string()),
+                    (Mood::Peace, "有好听的 BGM 陪着，今天效率翻倍，比个耶，喵！".to_string()),
+                    (Mood::Wink, "怎么啦？是不是想换首歌或者夸本猫耳机好看，喵~".to_string()),
+                    (Mood::Coffee, "听着小曲儿抿口热咖啡，记得也活动一下脖子哦，喵~".to_string()),
+                    (Mood::Shy, "呜…戴着耳机差点没听清你在戳我，要一起听吗，喵…".to_string()),
+                ],
+                Language::ZhTw => vec![
+                    (Mood::Music, "耳機裡正放著舒服的 BGM，本貓跟著節拍晃腦袋中，喵~".to_string()),
+                    (Mood::Sparkle, "哎呀，你放的這段音訊氛圍感拉滿啦，喵！".to_string()),
+                    (Mood::Love, "安靜陪你聽歌/看影片，感覺時間都變溫柔了，喵~".to_string()),
+                    (Mood::Laugh, "剛晃到興頭上就被你戳一下，耳朵差點掉拍啦，喵~".to_string()),
+                    (Mood::Peace, "有好聽的 BGM 陪著，今天效率翻倍，比個耶，喵！".to_string()),
+                    (Mood::Wink, "怎麼啦？是不是想換首歌或者誇本貓耳機好看，喵~".to_string()),
+                    (Mood::Coffee, "聽著小曲兒抿口熱咖啡，記得也活動一下脖子喔，喵~".to_string()),
+                    (Mood::Shy, "嗚…戴著耳機差點沒聽清你在戳我，要一起聽嗎，喵…".to_string()),
+                ],
+                Language::En => vec![
+                    (Mood::Music, "Vibing to this cozy BGM with my headphones on, nya~".to_string()),
+                    (Mood::Sparkle, "Ooh, whatever you're playing right now has great atmosphere, nya!".to_string()),
+                    (Mood::Love, "Just chilling beside you while this plays feels so nice, nya~".to_string()),
+                    (Mood::Laugh, "Hehe you poked me right as I nailed the head-bob beat, nya~".to_string()),
+                    (Mood::Peace, "Good audio makes every desk session twice as comfy, peace nya!".to_string()),
+                    (Mood::Wink, "What's up? Want to switch tracks or compliment my headphones, nya~".to_string()),
+                    (Mood::Coffee, "Sipping coffee to the rhythm — don't forget to stretch too, nya~".to_string()),
+                    (Mood::Shy, "Oops, barely heard your poke through my headphones… wanna listen too, nya…".to_string()),
+                ],
+                Language::Ja => vec![
+                    (Mood::Music, "心地いいBGMに合わせてヘッドホンで揺れてるにゃ〜".to_string()),
+                    (Mood::Sparkle, "今流してるの、めちゃくちゃいい雰囲気だにゃ！".to_string()),
+                    (Mood::Love, "一緒に音楽や動画を楽しみながらのんびりタイム最高にゃ〜".to_string()),
+                    (Mood::Laugh, "ちょうどノリノリだったとこにつつかれて拍がズレたにゃ〜".to_string()),
+                    (Mood::Peace, "いいBGMがあると作業もはかどるにゃ、ピース！".to_string()),
+                    (Mood::Wink, "どうしたにゃ？曲変えたいのかにゃ、それともヘッドホン似合うって？".to_string()),
+                    (Mood::Coffee, "音楽聴きながらコーヒータイム、肩も回してリラックスにゃ〜".to_string()),
+                    (Mood::Shy, "ヘッドホンしててちょっと油断してたにゃ…一緒に聴くかにゃ…".to_string()),
+                ],
+            }
+        };
+        return pick_non_repeating_owned(pool, avoid);
     }
 
     // Streak 15+: chaos/ascended phase
@@ -1447,8 +1665,42 @@ mod tests {
             assert!(!ui.btn_copy_fix.is_empty());
             assert!(!ui.btn_copied.is_empty());
             assert!(!ui.btn_close.is_empty());
+            assert!(!ui.btn_follow_up.is_empty());
+            assert!(!ui.btn_followup_explain.is_empty());
+            assert!(!ui.btn_followup_alt.is_empty());
+            assert!(!ui.btn_followup_clip.is_empty());
+            assert!(!ui.btn_followup_cli.is_empty());
+            assert!(!ui.ai_followup_thinking.is_empty());
+            assert!(!ui.ai_followup_clip_empty.is_empty());
+            assert!(!ui.ai_followup_cmd_hint.is_empty());
             assert!(!msg_welcome(l).is_empty());
             assert!(!msg_welcome(l).to_ascii_lowercase().contains("180hz"));
+        }
+    }
+
+    #[test]
+    fn media_playing_pokes_return_dedicated_varied_quips() {
+        let hw = HwStatus::default();
+        let tr = TrackInfo {
+            title: "Starlight".to_string(),
+            artist: Some("Luna".to_string()),
+        };
+        for l in [Language::ZhCn, Language::ZhTw, Language::En, Language::Ja] {
+            let (m1, q1) = pick_localized_quip(l, &hw, 1, 1, true, Some(&tr), None);
+            assert!(!q1.is_empty());
+            assert!(q1.contains("Starlight"), "expected track name in {q1}");
+            let (_, q2) = pick_localized_quip(l, &hw, 1, 2, true, Some(&tr), Some(&q1));
+            assert_ne!(q1, q2);
+            let _ = m1;
+
+            let (_, q_notrack) = pick_localized_quip(l, &hw, 1, 3, true, None, None);
+            assert!(!q_notrack.is_empty());
+
+            let (_, q_s3) = pick_localized_quip(l, &hw, 3, 4, true, Some(&tr), None);
+            assert!(!q_s3.is_empty());
+
+            let (_, q_s7) = pick_localized_quip(l, &hw, 7, 8, true, Some(&tr), None);
+            assert!(!q_s7.is_empty());
         }
     }
 }

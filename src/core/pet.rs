@@ -1,7 +1,8 @@
 use crate::core::ai::{
-    AiMemoryStore, AiRequest, AiResult, AiTrigger, ChatMessage, ChatRole, clip_text_chars,
-    count_valid_turns, format_ambient_reply_memory, generate_opencode_session_id,
-    normalize_history, unix_now_secs,
+    AMBIENT_CONTEXT_CHAR_BUDGET, AMBIENT_SUMMARY_MAX_CHARS, AiMemoryStore, AiRequest, AiResult,
+    AiTrigger, CHAT_CONTEXT_CHAR_BUDGET, ChatMessage, ChatRole, clip_text_chars,
+    compact_memory_store, dedup_consecutive_ambient_pokes, format_ambient_reply_memory,
+    format_chat_reply_memory, generate_opencode_session_id, unix_now_secs,
 };
 use crate::core::config::{
     AI_FORMAT_OPTIONS, AI_PROVIDERS, AiConfig, AppConfig, BUBBLE_FADE_IN_MS, BUBBLE_FADE_OUT_MS,
@@ -118,7 +119,18 @@ pub enum MenuAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiDialogAction {
     Copy,
+    ToggleFollowUp,
+    FollowUpExplain,
+    FollowUpAlternative,
+    FollowUpClipboard,
+    CopyTerminalAsk,
     Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AiDialogTurn {
+    pub user_label: Option<String>,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,8 +138,16 @@ pub struct AiDialogState {
     pub title: String,
     pub summary: String,
     pub detail: String,
+    pub turns: Vec<AiDialogTurn>,
     pub copy_text: String,
     pub copied: bool,
+    pub cmd_copied: bool,
+    pub follow_up_open: bool,
+    pub loading: bool,
+    pub status_hint: Option<String>,
+    pub pending_user_label: Option<String>,
+    pub dialog_session_id: String,
+    pub dialog_history: Vec<ChatMessage>,
     pub scroll_y: i32,
     pub max_scroll_y: i32,
 }
@@ -180,6 +200,7 @@ pub struct StateOutcome {
     pub mark_ai_diagnose_hint_seen: bool,
     pub paste_ai_clipboard: bool,
     pub paste_ai_model_clipboard: bool,
+    pub follow_up_ai_clipboard: bool,
     pub open_config_file: bool,
     pub copy_to_clipboard: Option<String>,
     pub check_update: bool,
@@ -230,6 +251,8 @@ pub struct PetState {
     pub ai_in_flight_id: Option<u64>,
     pub last_ai_call: Option<Instant>,
     pub ai_history: Vec<ChatMessage>,
+    pub ai_summary: String,
+    pub ai_updated_at: u64,
     pub ai_session_id: String,
     pub ai_diagnose_hint_seen: bool,
     pub ai_dialog: Option<AiDialogState>,
@@ -283,6 +306,8 @@ impl PetState {
             ai_in_flight_id: None,
             last_ai_call: None,
             ai_history: Vec::new(),
+            ai_summary: String::new(),
+            ai_updated_at: 0,
             ai_session_id: generate_opencode_session_id(),
             ai_diagnose_hint_seen: false,
             ai_dialog: None,
@@ -418,6 +443,7 @@ impl PetState {
                     showed_thinking: true,
                     config: self.config.ai.clone(),
                     history: Vec::new(),
+                    summary: String::new(),
                     session_id: generate_opencode_session_id(),
                 });
                 out
@@ -474,39 +500,62 @@ impl PetState {
         self.ai_seq = self.ai_seq.wrapping_add(1);
     }
 
-    pub fn load_ai_memory_store(&mut self, store: AiMemoryStore) {
-        self.ai_history = normalize_history(
-            &store.messages,
+    pub fn load_ai_memory_store(&mut self, mut store: AiMemoryStore) {
+        compact_memory_store(
+            &mut store,
             self.config.ai.memory_turns,
             self.config.ai.memory_ttl_mins,
             unix_now_secs(),
+            AMBIENT_CONTEXT_CHAR_BUDGET,
+            AMBIENT_SUMMARY_MAX_CHARS,
         );
-        self.ai_session_id = if store.session_id.trim().is_empty() {
-            generate_opencode_session_id()
-        } else {
-            store.session_id
-        };
+        self.ai_history = store.messages;
+        self.ai_summary = store.summary;
+        self.ai_updated_at = store.updated_at;
+        self.ai_session_id = store.session_id;
     }
 
     pub fn ai_memory_store(&self) -> AiMemoryStore {
-        AiMemoryStore {
+        let mut store = AiMemoryStore {
             session_id: self.ai_session_id.clone(),
-            messages: normalize_history(
-                &self.ai_history,
-                self.config.ai.memory_turns,
-                self.config.ai.memory_ttl_mins,
-                unix_now_secs(),
-            ),
-        }
-    }
-
-    pub fn ai_memory_used_turns(&self) -> usize {
-        count_valid_turns(
-            &self.ai_history,
+            summary: self.ai_summary.clone(),
+            updated_at: self.ai_updated_at,
+            messages: self.ai_history.clone(),
+        };
+        compact_memory_store(
+            &mut store,
             self.config.ai.memory_turns,
             self.config.ai.memory_ttl_mins,
             unix_now_secs(),
-        )
+            AMBIENT_CONTEXT_CHAR_BUDGET,
+            AMBIENT_SUMMARY_MAX_CHARS,
+        );
+        store
+    }
+
+    pub fn ai_memory_used_turns(&self) -> usize {
+        self.ai_memory_store().messages.len() / 2
+    }
+
+    fn compact_ambient_state(&mut self) {
+        let mut store = AiMemoryStore {
+            session_id: self.ai_session_id.clone(),
+            summary: self.ai_summary.clone(),
+            updated_at: self.ai_updated_at,
+            messages: std::mem::take(&mut self.ai_history),
+        };
+        compact_memory_store(
+            &mut store,
+            self.config.ai.memory_turns,
+            self.config.ai.memory_ttl_mins,
+            unix_now_secs(),
+            AMBIENT_CONTEXT_CHAR_BUDGET,
+            AMBIENT_SUMMARY_MAX_CHARS,
+        );
+        self.ai_history = store.messages;
+        self.ai_summary = store.summary;
+        self.ai_updated_at = store.updated_at;
+        self.ai_session_id = store.session_id;
     }
 
     fn try_build_ambient_ai(
@@ -537,16 +586,9 @@ impl PetState {
         self.ai_seq = self.ai_seq.wrapping_add(1);
         let id = self.ai_seq;
         self.ai_in_flight_id = Some(id);
-        let history = normalize_history(
-            &self.ai_history,
-            self.config.ai.memory_turns,
-            self.config.ai.memory_ttl_mins,
-            unix_now_secs(),
-        );
-        self.ai_history = history.clone();
-        if self.ai_session_id.trim().is_empty() {
-            self.ai_session_id = generate_opencode_session_id();
-        }
+        self.compact_ambient_state();
+        let history = self.ai_history.clone();
+        let summary = self.ai_summary.clone();
         Some(AiRequest {
             id,
             lang: self.lang(),
@@ -557,15 +599,18 @@ impl PetState {
             showed_thinking,
             config: self.config.ai.clone(),
             history,
+            summary,
             session_id: self.ai_session_id.clone(),
         })
     }
 
     pub fn close_ai_dialog(&mut self) -> StateOutcome {
-        if self.ai_dialog.is_none() {
+        let Some(dlg) = self.ai_dialog.take() else {
             return StateOutcome::default();
+        };
+        if dlg.loading {
+            self.cancel_pending_ai();
         }
-        self.ai_dialog = None;
         self.ai_dialog_hover = None;
         StateOutcome {
             needs_redraw: true,
@@ -573,7 +618,106 @@ impl PetState {
         }
     }
 
+    fn start_dialog_followup(&mut self, user_label: String, prompt: String) -> StateOutcome {
+        let lang = self.lang();
+        if !self.config.ai.is_configured() {
+            if let Some(dlg) = self.ai_dialog.as_mut() {
+                dlg.status_hint = Some(msg_ai_not_configured_hint(lang).to_string());
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            return StateOutcome::default();
+        }
+        let Some(dlg) = self.ai_dialog.as_mut() else {
+            return StateOutcome::default();
+        };
+        if dlg.loading {
+            return StateOutcome::default();
+        }
+        dlg.loading = true;
+        dlg.copied = false;
+        dlg.cmd_copied = false;
+        dlg.status_hint = None;
+        dlg.pending_user_label = Some(user_label);
+        let dialog_history = dlg.dialog_history.clone();
+        let dialog_sid = if dlg.dialog_session_id.trim().is_empty() {
+            let sid = generate_opencode_session_id();
+            dlg.dialog_session_id = sid.clone();
+            sid
+        } else {
+            dlg.dialog_session_id.clone()
+        };
+        self.cancel_pending_ai();
+        let id = self.ai_seq;
+        self.ai_in_flight_id = Some(id);
+        if !self.dragging {
+            self.set_mood(Mood::Think);
+        }
+        StateOutcome {
+            needs_redraw: true,
+            ai_request: Some(AiRequest {
+                id,
+                lang,
+                trigger: AiTrigger::DiagnoseFollowUp { prompt },
+                fallback_text: msg_ai_test_failed(lang),
+                fallback_mood: Mood::Sweat,
+                duration_secs: 12,
+                showed_thinking: true,
+                config: self.config.ai.clone(),
+                history: dialog_history,
+                summary: String::new(),
+                session_id: dialog_sid,
+            }),
+            ..Default::default()
+        }
+    }
+
+    pub fn apply_clipboard_ai_followup(&mut self, text: Result<String, String>) -> StateOutcome {
+        let lang = self.lang();
+        let ui = ui_strings(lang);
+        let Some(dlg) = self.ai_dialog.as_mut() else {
+            return StateOutcome::default();
+        };
+        if dlg.loading {
+            return StateOutcome::default();
+        }
+        let raw = text.unwrap_or_default();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            dlg.status_hint = Some(ui.ai_followup_clip_empty.to_string());
+            return StateOutcome {
+                needs_redraw: true,
+                ..Default::default()
+            };
+        }
+        let clipped = clip_text_chars(trimmed, 1800);
+        let first_line = trimmed
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(trimmed);
+        let preview = if first_line.chars().count() > 30 {
+            let mut s: String = first_line.chars().take(29).collect();
+            s.push('…');
+            s
+        } else {
+            first_line.to_string()
+        };
+        let label = format!("📋 {preview}");
+        let prompt = match lang {
+            Language::ZhCn => format!("继续基于之前的排错分析，请结合我新复制的内容回答/排查：\n\n{clipped}"),
+            Language::ZhTw => format!("繼續基於先前的排錯分析，請結合我新複製的內容回答/排查：\n\n{clipped}"),
+            Language::En => format!("Following up on the previous diagnosis, please analyze this newly copied text/output:\n\n{clipped}"),
+            Language::Ja => format!("先ほどの診断に続けて、コピーした内容も踏まえて回答・調査してください：\n\n{clipped}"),
+        };
+        self.start_dialog_followup(label, prompt)
+    }
+
     pub fn execute_ai_dialog_action(&mut self, action: AiDialogAction) -> StateOutcome {
+        let lang = self.lang();
+        let ui = ui_strings(lang);
         match action {
             AiDialogAction::Close => self.close_ai_dialog(),
             AiDialogAction::Copy => {
@@ -581,10 +725,64 @@ impl PetState {
                     return StateOutcome::default();
                 };
                 dlg.copied = true;
+                dlg.cmd_copied = false;
                 let text = dlg.copy_text.clone();
                 StateOutcome {
                     needs_redraw: true,
                     copy_to_clipboard: Some(text),
+                    ..Default::default()
+                }
+            }
+            AiDialogAction::ToggleFollowUp => {
+                let Some(dlg) = self.ai_dialog.as_mut() else {
+                    return StateOutcome::default();
+                };
+                dlg.follow_up_open = !dlg.follow_up_open;
+                dlg.status_hint = None;
+                StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
+            AiDialogAction::FollowUpExplain => {
+                let label = ui.btn_followup_explain.to_string();
+                let prompt = match lang {
+                    Language::ZhCn => "请更详细地解释刚才报错的根本原因、涉及的概念，以及以后如何避免类似问题。".to_string(),
+                    Language::ZhTw => "請更詳細地解釋剛才報錯的根本原因、涉及的概念，以及以後如何避免類似問題。".to_string(),
+                    Language::En => "Please explain the root cause of the previous error in more detail, key concepts involved, and how to prevent it next time.".to_string(),
+                    Language::Ja => "先ほどのエラーの根本原因、関連する仕組み、今後の再発防止策をもう少し詳しく教えてください。".to_string(),
+                };
+                self.start_dialog_followup(label, prompt)
+            }
+            AiDialogAction::FollowUpAlternative => {
+                let label = ui.btn_followup_alt.to_string();
+                let prompt = match lang {
+                    Language::ZhCn => "请给出另一个更稳妥、无副作用或更容易回滚的替代修复方案，并对比优缺点。".to_string(),
+                    Language::ZhTw => "請給出另一個更穩妥、無副作用或更容易回滾的替代修復方案，並對比優缺點。".to_string(),
+                    Language::En => "Please suggest a safer or easier-to-revert alternative fix, briefly comparing trade-offs.".to_string(),
+                    Language::Ja => "より安全で副作用が少なく、元に戻しやすい代替案を提案し、メリット・デメリットを簡潔に比較してください。".to_string(),
+                };
+                self.start_dialog_followup(label, prompt)
+            }
+            AiDialogAction::FollowUpClipboard => {
+                if self.ai_dialog.as_ref().is_none_or(|d| d.loading) {
+                    return StateOutcome::default();
+                }
+                StateOutcome {
+                    follow_up_ai_clipboard: true,
+                    ..Default::default()
+                }
+            }
+            AiDialogAction::CopyTerminalAsk => {
+                let Some(dlg) = self.ai_dialog.as_mut() else {
+                    return StateOutcome::default();
+                };
+                dlg.cmd_copied = true;
+                dlg.copied = false;
+                dlg.status_hint = Some(ui.ai_followup_cmd_hint.to_string());
+                StateOutcome {
+                    needs_redraw: true,
+                    copy_to_clipboard: Some("hakimi-pet ask ".to_string()),
                     ..Default::default()
                 }
             }
@@ -609,10 +807,91 @@ impl PetState {
             return StateOutcome::default();
         }
         self.ai_in_flight_id = None;
-        if self.stealth || self.dragging || self.is_hidden() {
+        if self.stealth || (!res.is_diagnose_bubble && (self.dragging || self.is_hidden())) {
             return StateOutcome::default();
         }
         match res.reply {
+            Ok(reply) if res.is_diagnose_bubble && res.is_dialog_followup => {
+                let Some(dlg) = self.ai_dialog.as_mut() else {
+                    return StateOutcome::default();
+                };
+                let detail = reply
+                    .detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| reply.bubble.clone());
+                let user_label = dlg.pending_user_label.take();
+                let ts = unix_now_secs();
+                dlg.dialog_history.push(ChatMessage {
+                    role: ChatRole::User,
+                    content: clip_text_chars(&res.user_prompt, 1600),
+                    ts,
+                });
+                dlg.dialog_history.push(ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: clip_text_chars(&format_chat_reply_memory(&reply, 2000), 2200),
+                    ts,
+                });
+                let mut d_store = AiMemoryStore {
+                    session_id: dlg.dialog_session_id.clone(),
+                    summary: String::new(),
+                    updated_at: ts,
+                    messages: std::mem::take(&mut dlg.dialog_history),
+                };
+                compact_memory_store(&mut d_store, 12, 0, ts, CHAT_CONTEXT_CHAR_BUDGET, 0);
+                dlg.dialog_history = d_store.messages;
+                if dlg.dialog_session_id.trim().is_empty() {
+                    dlg.dialog_session_id = d_store.session_id;
+                }
+                dlg.loading = false;
+                dlg.summary = reply.bubble.clone();
+                dlg.detail = detail.clone();
+                dlg.copy_text = detail.clone();
+                dlg.copied = false;
+                dlg.cmd_copied = false;
+                dlg.status_hint = None;
+                dlg.turns.push(AiDialogTurn { user_label, detail });
+                dlg.scroll_y = i32::MAX / 2;
+                if !self.dragging {
+                    self.set_mood(reply.mood);
+                    self.trigger_bounce();
+                }
+                self.last_interaction = Instant::now();
+                StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
+            Err(err_msg) if res.is_dialog_followup => {
+                let Some(dlg) = self.ai_dialog.as_mut() else {
+                    return StateOutcome::default();
+                };
+                dlg.loading = false;
+                dlg.pending_user_label = None;
+                let clean: String = err_msg.split_whitespace().collect::<Vec<_>>().join(" ");
+                let short = if clean.chars().count() > 72 {
+                    let mut s: String = clean.chars().take(71).collect();
+                    s.push('…');
+                    s
+                } else {
+                    clean
+                };
+                let msg = if short.is_empty() {
+                    res.fallback_text
+                } else {
+                    format!("❌ {short}")
+                };
+                dlg.status_hint = Some(msg);
+                if !self.dragging {
+                    self.set_mood(Mood::Sweat);
+                }
+                StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
             Ok(reply) if res.is_diagnose_bubble => {
                 let detail = reply
                     .detail
@@ -622,19 +901,50 @@ impl PetState {
                     .map(str::to_string)
                     .unwrap_or_else(|| reply.bubble.clone());
                 let summary = reply.bubble.clone();
-                self.set_mood(reply.mood);
-                self.trigger_bounce();
+                if !self.dragging {
+                    self.set_mood(reply.mood);
+                    self.trigger_bounce();
+                }
                 self.last_interaction = Instant::now();
                 self.bubble = None;
                 self.menu_open = false;
                 self.menu_hover = None;
                 self.active_slider = None;
+                let ts = unix_now_secs();
+                let dialog_session_id = if res.session_id.trim().is_empty() {
+                    generate_opencode_session_id()
+                } else {
+                    res.session_id.clone()
+                };
+                let dialog_history = vec![
+                    ChatMessage {
+                        role: ChatRole::User,
+                        content: clip_text_chars(&res.user_prompt, 1600),
+                        ts,
+                    },
+                    ChatMessage {
+                        role: ChatRole::Assistant,
+                        content: clip_text_chars(&format_chat_reply_memory(&reply, 2000), 2200),
+                        ts,
+                    },
+                ];
                 self.ai_dialog = Some(AiDialogState {
                     title: ui_strings(self.lang()).ai_dialog_title.to_string(),
                     summary,
                     detail: detail.clone(),
+                    turns: vec![AiDialogTurn {
+                        user_label: None,
+                        detail: detail.clone(),
+                    }],
                     copy_text: detail,
                     copied: false,
+                    cmd_copied: false,
+                    follow_up_open: false,
+                    loading: false,
+                    status_hint: None,
+                    pending_user_label: None,
+                    dialog_session_id,
+                    dialog_history,
                     scroll_y: 0,
                     max_scroll_y: 0,
                 });
@@ -649,6 +959,9 @@ impl PetState {
                 let mut save_mem = false;
                 if !res.is_test && self.config.ai.memory_turns > 0 {
                     let ts = unix_now_secs();
+                    if res.user_prompt.starts_with("[poke") {
+                        dedup_consecutive_ambient_pokes(&mut self.ai_history);
+                    }
                     self.ai_history.push(ChatMessage {
                         role: ChatRole::User,
                         content: clip_text_chars(&res.user_prompt, 320),
@@ -659,12 +972,8 @@ impl PetState {
                         content: format_ambient_reply_memory(&reply),
                         ts,
                     });
-                    self.ai_history = normalize_history(
-                        &self.ai_history,
-                        self.config.ai.memory_turns,
-                        self.config.ai.memory_ttl_mins,
-                        ts,
-                    );
+                    self.ai_updated_at = ts;
+                    self.compact_ambient_state();
                     save_mem = true;
                 }
                 let mut out =
@@ -802,12 +1111,13 @@ impl PetState {
             return out;
         }
         self.dragging = true;
-        self.cancel_pending_ai();
+        if self.ai_dialog.is_none() {
+            self.cancel_pending_ai();
+        }
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
         self.bubble = None;
-        self.ai_dialog = None;
         self.ai_dialog_hover = None;
         self.drag_tilt_rad = 0.0;
         out.cancel_bubble_timer = true;
@@ -851,6 +1161,16 @@ impl PetState {
         if self.stealth {
             self.drag_tilt_rad = 0.0;
             self.set_mood(Mood::Sleepy);
+            out.needs_redraw = true;
+        } else if let Some(dlg) = self.ai_dialog.as_ref() {
+            self.last_interaction = Instant::now();
+            self.drag_tilt_rad = 0.0;
+            let mood = if dlg.loading {
+                Mood::Think
+            } else {
+                self.resting_mood()
+            };
+            self.set_mood(mood);
             out.needs_redraw = true;
         } else {
             self.last_interaction = Instant::now();
@@ -896,6 +1216,7 @@ impl PetState {
             &self.config,
             self.poke_streak,
             self.daily_pokes,
+            self.media_playing,
             self.track.as_ref(),
             self.last_poke_quip.as_deref(),
         );
@@ -925,6 +1246,7 @@ impl PetState {
                     streak: self.poke_streak,
                     daily_pokes: self.daily_pokes,
                     hw_summary,
+                    media_playing: self.media_playing,
                     track,
                 },
                 msg.clone(),
@@ -953,7 +1275,6 @@ impl PetState {
             self.menu_open = !self.menu_open;
             if self.menu_open {
                 self.menu_page = MenuPage::QuickActions;
-                self.ai_dialog = None;
                 self.ai_dialog_hover = None;
             }
             self.menu_hover = None;
@@ -1376,16 +1697,7 @@ impl PetState {
             }
             MenuAction::CycleAiMemoryTurns => {
                 self.config.ai.cycle_memory_turns(true);
-                if self.config.ai.memory_turns == 0 {
-                    self.ai_history.clear();
-                } else {
-                    self.ai_history = normalize_history(
-                        &self.ai_history,
-                        self.config.ai.memory_turns,
-                        self.config.ai.memory_ttl_mins,
-                        unix_now_secs(),
-                    );
-                }
+                self.compact_ambient_state();
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
@@ -1394,16 +1706,7 @@ impl PetState {
             }
             MenuAction::CycleAiMemoryTurnsPrev => {
                 self.config.ai.cycle_memory_turns(false);
-                if self.config.ai.memory_turns == 0 {
-                    self.ai_history.clear();
-                } else {
-                    self.ai_history = normalize_history(
-                        &self.ai_history,
-                        self.config.ai.memory_turns,
-                        self.config.ai.memory_ttl_mins,
-                        unix_now_secs(),
-                    );
-                }
+                self.compact_ambient_state();
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
@@ -1412,6 +1715,8 @@ impl PetState {
             }
             MenuAction::ClearAiMemory => {
                 self.ai_history.clear();
+                self.ai_summary.clear();
+                self.ai_updated_at = 0;
                 self.ai_session_id = generate_opencode_session_id();
                 let mut out = self.show_message(msg_ai_memory_cleared(self.lang()), Mood::Sparkle, 4);
                 out.clear_ai_memory = true;
@@ -1451,6 +1756,7 @@ impl PetState {
                     showed_thinking: true,
                     config: self.config.ai.clone(),
                     history: Vec::new(),
+                    summary: String::new(),
                     session_id: generate_opencode_session_id(),
                 });
                 return out;
@@ -1996,16 +2302,7 @@ impl PetState {
             IpcRequest::ResetPos => (self.reset_position(), None),
             IpcRequest::ReloadConfig => {
                 self.config = crate::core::config::load_config();
-                if self.config.ai.memory_turns == 0 {
-                    self.ai_history.clear();
-                } else {
-                    self.ai_history = normalize_history(
-                        &self.ai_history,
-                        self.config.ai.memory_turns,
-                        self.config.ai.memory_ttl_mins,
-                        unix_now_secs(),
-                    );
-                }
+                self.compact_ambient_state();
                 self.clamp_margins();
                 (
                     StateOutcome {
@@ -2017,6 +2314,8 @@ impl PetState {
             }
             IpcRequest::ClearAiMemory => {
                 self.ai_history.clear();
+                self.ai_summary.clear();
+                self.ai_updated_at = 0;
                 self.ai_session_id = generate_opencode_session_id();
                 (
                     StateOutcome {
@@ -2491,7 +2790,9 @@ mod tests {
             showed_thinking: true,
             is_test: false,
             is_diagnose_bubble: false,
+            is_dialog_followup: false,
             user_prompt: "stale prompt".to_string(),
+            session_id: String::new(),
         });
         assert!(!stale.needs_redraw);
         assert_eq!(pet.ai_in_flight_id, Some(req.id));
@@ -2506,7 +2807,9 @@ mod tests {
             showed_thinking: true,
             is_test: false,
             is_diagnose_bubble: false,
+            is_dialog_followup: false,
             user_prompt: "failed prompt".to_string(),
+            session_id: String::new(),
         });
         assert!(fb_out.needs_redraw);
         assert!(pet.ai_in_flight_id.is_none());
@@ -2541,7 +2844,9 @@ mod tests {
             showed_thinking: true,
             is_test: false,
             is_diagnose_bubble: false,
+            is_dialog_followup: false,
             user_prompt: "first poke".to_string(),
+            session_id: String::new(),
         });
         assert!(ok_out.save_ai_memory);
         assert_eq!(pet.ai_memory_used_turns(), 1);
@@ -2650,7 +2955,9 @@ mod tests {
             showed_thinking: true,
             is_test: true,
             is_diagnose_bubble: false,
+            is_dialog_followup: false,
             user_prompt: "test".to_string(),
+            session_id: String::new(),
         });
         assert!(
             pet.bubble
@@ -2755,7 +3062,9 @@ mod tests {
             showed_thinking: true,
             is_test: false,
             is_diagnose_bubble: true,
+            is_dialog_followup: false,
             user_prompt: "diag".to_string(),
+            session_id: "ses_diag_1".to_string(),
         });
         assert!(done_out.needs_redraw);
         assert!(done_out.cancel_bubble_timer);
@@ -2785,10 +3094,147 @@ mod tests {
         );
         assert!(pet.ai_dialog.as_ref().unwrap().copied);
 
+        // Dragging pet moves dialog along instead of closing it
+        pet.enter_drag();
+        assert!(pet.ai_dialog.is_some());
+        pet.apply_drag_delta(-30, -20);
+        let end_drag_out = pet.end_drag();
+        assert!(end_drag_out.needs_redraw);
+        assert!(pet.ai_dialog.is_some());
+        assert!(pet.bubble.is_none());
+
+        // Right-click menu keeps dialog alive (hidden only while menu is open)
+        pet.right_click();
+        assert!(pet.menu_open);
+        assert!(pet.ai_dialog.is_some());
+        pet.dismiss_menu();
+        assert!(!pet.menu_open);
+        assert!(pet.ai_dialog.is_some());
+
+        // Follow-up drawer & multi-turn actions
+        pet.execute_ai_dialog_action(AiDialogAction::ToggleFollowUp);
+        assert!(pet.ai_dialog.as_ref().unwrap().follow_up_open);
+
+        let cli_out = pet.execute_ai_dialog_action(AiDialogAction::CopyTerminalAsk);
+        assert_eq!(cli_out.copy_to_clipboard.as_deref(), Some("hakimi-pet ask "));
+        assert!(pet.ai_dialog.as_ref().unwrap().cmd_copied);
+        assert!(pet.ai_dialog.as_ref().unwrap().status_hint.is_some());
+
+        let clip_req = pet.execute_ai_dialog_action(AiDialogAction::FollowUpClipboard);
+        assert!(clip_req.follow_up_ai_clipboard);
+        let empty_out = pet.apply_clipboard_ai_followup(Ok("   ".to_string()));
+        assert!(empty_out.needs_redraw);
+        assert!(!pet.ai_dialog.as_ref().unwrap().loading);
+        assert!(pet.ai_dialog.as_ref().unwrap().status_hint.is_some());
+
+        let exp_out = pet.execute_ai_dialog_action(AiDialogAction::FollowUpExplain);
+        let fu_req = exp_out.ai_request.expect("expected follow-up request");
+        assert!(matches!(fu_req.trigger, AiTrigger::DiagnoseFollowUp { .. }));
+        assert!(pet.ai_dialog.as_ref().unwrap().loading);
+
+        // Error preserves existing turns and surfaces hint
+        let err_out = pet.on_ai_result(AiResult {
+            id: fu_req.id,
+            reply: Err("rate limited".to_string()),
+            fallback_text: "fail".to_string(),
+            fallback_mood: Mood::Sweat,
+            duration_secs: 12,
+            showed_thinking: true,
+            is_test: false,
+            is_diagnose_bubble: true,
+            is_dialog_followup: true,
+            user_prompt: "explain".to_string(),
+            session_id: "ses_diag_1".to_string(),
+        });
+        assert!(err_out.needs_redraw);
+        assert!(!pet.ai_dialog.as_ref().unwrap().loading);
+        assert_eq!(pet.ai_dialog.as_ref().unwrap().turns.len(), 1);
+        assert!(pet.ai_dialog.as_ref().unwrap().status_hint.is_some());
+
+        // Successful clipboard follow-up appends Turn 2 and scrolls to bottom
+        let clip_fu = pet.apply_clipboard_ai_followup(Ok("error[E0382]: use of moved value".to_string()));
+        let fu_req2 = clip_fu.ai_request.expect("expected clipboard follow-up request");
+        let ok_fu = pet.on_ai_result(AiResult {
+            id: fu_req2.id,
+            reply: Ok(AiReply {
+                mood: Mood::Peace,
+                bubble: "所有权移动啦".to_string(),
+                detail: Some("## 原因\n- 值已被 move，改用借用 `&` 或 `.clone()`。".to_string()),
+            }),
+            fallback_text: "fail".to_string(),
+            fallback_mood: Mood::Sweat,
+            duration_secs: 12,
+            showed_thinking: true,
+            is_test: false,
+            is_diagnose_bubble: true,
+            is_dialog_followup: true,
+            user_prompt: "clip".to_string(),
+            session_id: "ses_diag_1".to_string(),
+        });
+        assert!(ok_fu.needs_redraw);
+        let dlg2 = pet.ai_dialog.as_ref().unwrap();
+        assert_eq!(dlg2.turns.len(), 2);
+        assert_eq!(dlg2.dialog_session_id, "ses_diag_1");
+        assert_eq!(dlg2.dialog_history.len(), 4);
+        assert!(dlg2.turns[1].user_label.as_deref().unwrap().contains("E0382"));
+        assert!(dlg2.scroll_y > 0);
+
+        // Follow-up still carries dedicated dialog_history even when global memory_turns == 0
+        pet.config.ai.memory_turns = 0;
+        let fu_zero = pet
+            .execute_ai_dialog_action(AiDialogAction::FollowUpAlternative)
+            .ai_request
+            .expect("expected follow-up request with memory_turns=0");
+        assert_eq!(fu_zero.history.len(), 4);
+        assert_eq!(fu_zero.session_id, "ses_diag_1");
+
         // Close dismisses dialog
         let close_out = pet.execute_ai_dialog_action(AiDialogAction::Close);
         assert!(close_out.needs_redraw);
         assert!(pet.ai_dialog.is_none());
+
+        // Stealth still clears dialog cleanly
+        pet.ai_dialog = Some(AiDialogState {
+            title: "t".to_string(),
+            summary: "s".to_string(),
+            detail: "d".to_string(),
+            turns: vec![AiDialogTurn {
+                user_label: None,
+                detail: "d".to_string(),
+            }],
+            copy_text: "d".to_string(),
+            copied: false,
+            cmd_copied: false,
+            follow_up_open: false,
+            loading: false,
+            status_hint: None,
+            pending_user_label: None,
+            dialog_session_id: String::new(),
+            dialog_history: Vec::new(),
+            scroll_y: 0,
+            max_scroll_y: 0,
+        });
+        pet.enter_stealth();
+        assert!(pet.ai_dialog.is_none());
+    }
+
+    #[test]
+    fn media_playing_pokes_use_media_quips_without_repeats() {
+        let mut pet = PetState::new(16, 12, false, AppConfig::default());
+        pet.media_playing = true;
+        pet.track = Some(TrackInfo {
+            title: "Night Sky".to_string(),
+            artist: Some("Kaito".to_string()),
+        });
+        let mut prev: Option<String> = None;
+        for _ in 0..8 {
+            pet.short_click();
+            let txt = pet.bubble.as_ref().unwrap().text.clone();
+            if let Some(ref p) = prev {
+                assert_ne!(&txt, p);
+            }
+            prev = Some(txt);
+        }
     }
 
     #[test]

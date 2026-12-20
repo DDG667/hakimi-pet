@@ -7,11 +7,11 @@
 融合 **Tokyo Night Storm + Material 3 Expressive 现代控制中心**，支持 **18 种心情 / 20 套立绘随机切换**、**180Hz 丝滑拖动**、**全栈媒体联动** 与 **Zsh / PowerShell 智能终端排错吐槽**。
 
 <p>
-  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.4">
-    <img src="https://img.shields.io/badge/Release-v0.5.4-7aa2f7?style=for-the-badge" alt="Release v0.5.4" />
+  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.5">
+    <img src="https://img.shields.io/badge/Release-v0.5.5-7aa2f7?style=for-the-badge" alt="Release v0.5.5" />
   </a>
   <a href="https://github.com/DDG667/hakimi-pet/actions/workflows/ci.yml">
-    <img src="https://github.com/DDG667/hakimi-pet/actions/workflows/ci.yml/badge.svg" alt="CI Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/DDG667/hakimi-pet/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/Rust-2021-bb9af7?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2021" />
   <img src="https://img.shields.io/badge/Platform-Wayland%20%7C%20Windows-7dcfff?style=for-the-badge" alt="Platform" />
@@ -44,7 +44,8 @@
   - **设置页**：一键切换四语（`简体中文` / `繁體中文` / `English` / `日本語`），实时拖动或滚轮微调**缩放尺寸（0.6x–1.8x）**、**正常透明度**与**打盹透明度**，开关**全屏自动隐身**、**切歌播报**、**深夜催睡提醒**与**微动效**，并内置 **关于（About）** 页（展示作者、仓库、当前版本与一键 GitHub 检测更新），即时原子写入 `config.toml`。
 - **全屏自动隐身 & 全栈媒体/硬件感知**：
   - Linux 通过 `zwlr_foreign_toplevel_manager_v1` 监听全屏游戏/视频，自动彻底隐藏并释放输入区域，退出全屏无感恢复。
-  - Linux 联合监听 **D-Bus MPRIS** 与 **PipeWire/PulseAudio（`pactl subscribe` + `pw-dump` 兜底）**，Windows 联合监听 **WinRT SMTC + WASAPI 活动音频会话**——`mpv` 等无 MPRIS/SMTC 的播放器也能自动戴耳机切入 `music` 摇摆。
+  - Linux 联合监听 **D-Bus MPRIS** 与 **PipeWire/PulseAudio（`pactl subscribe` + `pw-dump` 兜底，自动过滤游戏音效与非媒体流）**，Windows 联合监听 **WinRT SMTC + WASAPI 活动音频会话（按媒体播放器/浏览器白名单过滤）**——`mpv` 等无 MPRIS/SMTC 的播放器也能自动戴耳机切入 `music` 摇摆，听歌时戳桌宠还有专属音乐互动语录。
+  - **Markdown 多轮 AI 排错对话框**：支持标题、代码块、引用、粗体/斜体/行内代码/链接/列表渲染，拖动桌宠时对话框平滑跟随且不自动关闭，并内置「追问」抽屉（深入解释 / 替代方案 / 剪贴板追问 / 一键复制终端续聊）。
   - 零 Fork 读取 `/proc/meminfo`、`/sys/class/hwmon` 与动态加载 `libnvidia-ml.so.1`（混合显卡独显休眠时先检查 PCIe `runtime_status`，绝不唤醒独显）。
 - **智能终端联动（Zsh / PowerShell）**：零 Fork 语言缓存、命令防误报过滤、常见拼写纠错、`curl`/Git 冲突/信号崩溃/单元测试精准排错，以及长耗时命令完工弹窗提醒。
 
@@ -185,7 +186,7 @@ export HAKIMI_AI_API_KEY="sk-..."       # 优先读取此环境变量，或 OPEN
 
 - **5 种协议自动识别或手动切换**：`openai`（Chat Completions，兼容 Azure `api-key` 与 OpenRouter 请求头）、`openai-responses`（Responses API）、`anthropic`（Claude Messages API，自动识别 `/anthropic` 兼容地址）、`gemini`（Google Gemini 原生 REST API，密钥走 `x-goog-api-key` 请求头）、`ollama`（本地 `/api/chat`）。
 - **22 个内置预设（含编程订阅 Plan）**：**OpenCode Go**、**OpenCode Zen**（自动附带 `x-opencode-session` / `x-opencode-request` 会话路由头，并按模型自动分流 OpenAI Chat / Responses / Anthropic / Gemini 端点）、**智谱 Coding Plan**、**百炼 Coding Plan**、**Kimi Coding**、MiniMax、OpenAI、DeepSeek、Gemini、Claude、OpenRouter、GitHub Models、硅基流动、智谱 GLM、Kimi、通义千问、火山方舟、xAI Grok、Groq、Ollama 本地、LM Studio、自定义中转（`custom`）。
-- **连续多轮上下文记忆**：桌面日常陪伴（`ambient`）与终端问答/排错（`chat`）各自持久化最近 `memory_turns` 轮对话及稳定 `session_id`（默认 8 轮 / 120 分钟过期，Unix 权限 `0600`），右键 `AI 灵动伴侣` 可直接点击/滚轮切换轮数或一键清空，终端支持 `--new` 开新对话与 `--no-memory` 单次无痕提问。
+- **连续多轮上下文记忆**：桌面日常陪伴（`ambient`）与终端问答/排错（`chat`）各自采用**滑动活跃 TTL + 字符预算窗口 + 滚动摘要**（默认 8 轮 / 120 分钟无活动过期，Unix 权限 `0600`）：淘汰的早期轮次会自动折叠成可读摘要附加在系统提示词末尾（不破坏前缀缓存），日常连戳自动去重以免挤掉切歌/告警记忆，弹窗内追问自带独立会话历史（即使 `memory_turns = 0` 也可连贯追问），点击不同目录/命令的报错气泡还会自动隔离旧话题；支持 `config ai memory clear [chat|ambient]` 按作用域清空。
 - **右键直接配置**：打开 `右键 → 偏好设置`，点击「🤖 AI 灵动陪伴」左侧区域即可进入 **AI 灵动伴侣设置页**（右侧开关独立启停）：
   - **三套一键直选列表**：点开即可直接选择 **服务商（双列 22 项）**、**协议格式（6 项含端点说明）**、**推荐模型（支持右上角「粘贴」剪贴板自定义模型名）**；鼠标滚轮悬停在对应行时仍可快速上下切换。
   - **「📋 粘贴 Key/URL」**：自动识别剪贴板中的 `http(s)://...` 端点地址或单行 API Key 并保存（Unix 自动设 `0600` 权限）。
@@ -211,7 +212,7 @@ hakimi-pet pomodoro [start|stop|toggle|status] [分钟数]
 hakimi-pet autostart [enable|disable|status]
 hakimi-pet update
 hakimi-pet config [show|path|reset|reload|scale <0.6..1.8>|lang <zh-CN|zh-TW|en|ja|auto>]
-hakimi-pet config ai [status|on|off|providers|provider <id>|format <auto|openai|openai-responses|anthropic|gemini|ollama>|model <name>|url <base_url>|key <key>|memory [status|<0..20>|ttl <mins>|clear]|test]
+hakimi-pet config ai [status|on|off|providers|provider <id>|format <auto|openai|openai-responses|anthropic|gemini|ollama>|model <name>|url <base_url>|key <key>|memory [status|<0..20>|ttl <mins>|clear [chat|ambient]]|test]
 hakimi-pet ask [--new] [--no-memory] [--no-pet] [--json] "<问题>"
 hakimi-pet diagnose [--cmd "<命令>"] [--exit-code 1] [--err "<报错>"] [--new] [--no-memory] [--no-pet] [--json] [补充说明]
 ```

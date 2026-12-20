@@ -25,10 +25,25 @@ pub struct ChatMessage {
     pub ts: u64,
 }
 
+pub const AMBIENT_CONTEXT_CHAR_BUDGET: usize = 2_400;
+pub const CHAT_CONTEXT_CHAR_BUDGET: usize = 12_000;
+pub const AMBIENT_SUMMARY_MAX_CHARS: usize = 480;
+pub const CHAT_SUMMARY_MAX_CHARS: usize = 960;
+
+pub fn scope_context_limits(scope: &str) -> (usize, usize) {
+    if scope == "ambient" {
+        (AMBIENT_CONTEXT_CHAR_BUDGET, AMBIENT_SUMMARY_MAX_CHARS)
+    } else {
+        (CHAT_CONTEXT_CHAR_BUDGET, CHAT_SUMMARY_MAX_CHARS)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiMemoryStore {
     pub session_id: String,
+    pub summary: String,
+    pub updated_at: u64,
     pub messages: Vec<ChatMessage>,
 }
 
@@ -54,6 +69,7 @@ pub fn clip_text_chars(raw: &str, max_chars: usize) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn normalize_history(
     messages: &[ChatMessage],
     max_turns: usize,
@@ -100,6 +116,7 @@ pub fn normalize_history(
     paired
 }
 
+#[cfg(test)]
 pub fn count_valid_turns(
     messages: &[ChatMessage],
     max_turns: usize,
@@ -153,17 +170,264 @@ pub fn model_supports_temperature(model: &str) -> bool {
         || m.starts_with("gemini-4-"))
 }
 
+pub fn extract_readable_memory_line(content: &str, max_chars: usize) -> String {
+    let trimmed = content.trim();
+    let candidate = if trimmed.starts_with('{') {
+        serde_json::from_str::<Value>(trimmed)
+            .ok()
+            .and_then(|val| pick_first_str(&val, &["bubble", "text", "detail", "reply", "message"]))
+            .unwrap_or_else(|| trimmed.to_string())
+    } else {
+        trimmed.to_string()
+    };
+    let collapsed = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+    clip_text_chars(&collapsed, max_chars)
+}
+
+pub fn fold_turns_into_summary(
+    summary: &mut String,
+    evicted: &[ChatMessage],
+    max_summary_chars: usize,
+) {
+    if max_summary_chars == 0 || evicted.is_empty() {
+        return;
+    }
+    let mut lines: Vec<String> = summary
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    for pair in evicted.as_chunks::<2>().0 {
+        let u = extract_readable_memory_line(&pair[0].content, 72);
+        let a = extract_readable_memory_line(&pair[1].content, 96);
+        if u.is_empty() && a.is_empty() {
+            continue;
+        }
+        lines.push(format!("- U: {u} => A: {a}"));
+    }
+
+    while lines.len() > 1 {
+        let total = lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
+        if total <= max_summary_chars {
+            break;
+        }
+        lines.remove(0);
+    }
+
+    let joined = lines.join("\n");
+    *summary = clip_text_chars(&joined, max_summary_chars);
+}
+
+fn pair_valid_messages(messages: &[ChatMessage]) -> Vec<(ChatMessage, ChatMessage)> {
+    let mut pairs = Vec::new();
+    let mut pending_user: Option<ChatMessage> = None;
+    for msg in messages {
+        let content = msg.content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        let cleaned = ChatMessage {
+            role: msg.role,
+            content: content.to_string(),
+            ts: msg.ts,
+        };
+        match msg.role {
+            ChatRole::User => pending_user = Some(cleaned),
+            ChatRole::Assistant => {
+                if let Some(u) = pending_user.take() {
+                    pairs.push((u, cleaned));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+pub fn compact_memory_store(
+    store: &mut AiMemoryStore,
+    max_turns: usize,
+    ttl_mins: u64,
+    now_secs: u64,
+    max_chars: usize,
+    max_summary_chars: usize,
+) {
+    if max_turns == 0 {
+        store.messages.clear();
+        store.summary.clear();
+        store.updated_at = 0;
+        store.session_id = generate_opencode_session_id();
+        return;
+    }
+
+    let last_active = store
+        .updated_at
+        .max(store.messages.iter().map(|m| m.ts).max().unwrap_or(0));
+    let ttl_secs = ttl_mins.saturating_mul(60);
+    if ttl_secs > 0 && last_active > 0 && now_secs.saturating_sub(last_active) > ttl_secs {
+        store.messages.clear();
+        store.summary.clear();
+        store.updated_at = 0;
+        store.session_id = generate_opencode_session_id();
+        return;
+    }
+
+    let pairs = pair_valid_messages(&store.messages);
+    let mut kept_count = 0usize;
+    let mut kept_chars = 0usize;
+    for (u, a) in pairs.iter().rev() {
+        let pair_chars = u.content.chars().count() + a.content.chars().count();
+        if kept_count == 0
+            || (kept_count < max_turns && (max_chars == 0 || kept_chars + pair_chars <= max_chars))
+        {
+            kept_count += 1;
+            kept_chars += pair_chars;
+        } else {
+            break;
+        }
+    }
+
+    let split_idx = pairs.len().saturating_sub(kept_count);
+    let mut evicted = Vec::with_capacity(split_idx * 2);
+    let mut kept = Vec::with_capacity(kept_count * 2);
+    for (idx, (u, a)) in pairs.into_iter().enumerate() {
+        if idx < split_idx {
+            evicted.push(u);
+            evicted.push(a);
+        } else {
+            kept.push(u);
+            kept.push(a);
+        }
+    }
+
+    if !evicted.is_empty() && max_summary_chars > 0 {
+        fold_turns_into_summary(&mut store.summary, &evicted, max_summary_chars);
+    } else if store.summary.chars().count() > max_summary_chars {
+        store.summary = clip_text_chars(&store.summary, max_summary_chars);
+    }
+
+    store.messages = kept;
+    if last_active > 0 {
+        store.updated_at = last_active;
+    }
+    if store.session_id.trim().is_empty()
+        || (store.messages.is_empty() && store.summary.trim().is_empty())
+    {
+        store.session_id = generate_opencode_session_id();
+    }
+}
+
+pub fn dedup_consecutive_ambient_pokes(messages: &mut Vec<ChatMessage>) {
+    let mut pairs = pair_valid_messages(messages);
+    let mut trailing_pokes = 0usize;
+    for (u, _) in pairs.iter().rev() {
+        if u.content.starts_with("[poke") {
+            trailing_pokes += 1;
+        } else {
+            break;
+        }
+    }
+    if trailing_pokes >= 2 {
+        let remove_idx = pairs.len() - trailing_pokes;
+        pairs.remove(remove_idx);
+        let mut rebuilt = Vec::with_capacity(pairs.len() * 2);
+        for (u, a) in pairs {
+            rebuilt.push(u);
+            rebuilt.push(a);
+        }
+        *messages = rebuilt;
+    }
+}
+
+pub fn should_carry_chat_context(
+    store: &AiMemoryStore,
+    cwd: &str,
+    command: &str,
+    now_secs: u64,
+) -> bool {
+    if store.messages.is_empty() {
+        return false;
+    }
+    let last_active = store
+        .updated_at
+        .max(store.messages.iter().map(|m| m.ts).max().unwrap_or(0));
+    if last_active > 0 && now_secs.saturating_sub(last_active) > 15 * 60 {
+        return false;
+    }
+    let norm_cwd = cwd.trim().trim_end_matches('/');
+    let primary_cmd = command
+        .split_whitespace()
+        .find(|tok| !matches!(*tok, "sudo" | "env" | "command" | "exec" | "time"))
+        .unwrap_or("")
+        .trim();
+
+    let tail_start = store.messages.len().saturating_sub(4);
+    for msg in &store.messages[tail_start..] {
+        if !norm_cwd.is_empty() && norm_cwd != "." && msg.content.contains(norm_cwd) {
+            return true;
+        }
+        if primary_cmd.len() >= 2
+            && msg
+                .content
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                .any(|tok| tok.eq_ignore_ascii_case(primary_cmd))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn format_ambient_user_memory(trigger: &AiTrigger) -> String {
+    match trigger {
+        AiTrigger::Poke {
+            streak,
+            media_playing: true,
+            track: Some(t),
+            ..
+        } => format!("[poke x{streak}, listening: {t}]"),
+        AiTrigger::Poke {
+            streak,
+            media_playing: true,
+            track: None,
+            ..
+        } => format!("[poke x{streak}, listening]"),
+        AiTrigger::Poke { streak, .. } => format!("[poke x{streak}]"),
+        AiTrigger::MediaChanged { track } => format!("[media] {track}"),
+        AiTrigger::GpuHot { temp_c } => format!("[gpu_hot] {temp_c}°C"),
+        AiTrigger::RamHigh { ram_pct } => format!("[ram_high] {ram_pct}%"),
+        AiTrigger::PomodoroDone { mins } => format!("[pomodoro_done] {mins}m"),
+        AiTrigger::LateNight { hour, min } => format!("[late_night] {hour:02}:{min:02}"),
+        AiTrigger::ConnectionTest => "[connection_test]".to_string(),
+        AiTrigger::DiagnoseBubble { command, .. } => format!("[diagnose] {command}"),
+        AiTrigger::DiagnoseFollowUp { prompt } => clip_text_chars(prompt, 120),
+    }
+}
+
+fn compose_system_with_summary(base_system: &str, summary: Option<&str>) -> String {
+    match summary.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => format!("{base_system}\n\n[Earlier Context Summary]\n{s}"),
+        None => base_system.to_string(),
+    }
+}
+
 pub fn load_memory_store(scope: &str, max_turns: usize, ttl_mins: u64) -> AiMemoryStore {
     let path = ai_memory_path(scope);
     let now = unix_now_secs();
+    let (max_chars, max_summary_chars) = scope_context_limits(scope);
     let mut store = fs::read_to_string(&path)
         .ok()
         .and_then(|raw| serde_json::from_str::<AiMemoryStore>(&raw).ok())
         .unwrap_or_default();
-    store.messages = normalize_history(&store.messages, max_turns, ttl_mins, now);
-    if store.session_id.trim().is_empty() || store.messages.is_empty() {
-        store.session_id = generate_opencode_session_id();
-    }
+    compact_memory_store(
+        &mut store,
+        max_turns,
+        ttl_mins,
+        now,
+        max_chars,
+        max_summary_chars,
+    );
     store
 }
 
@@ -175,7 +439,11 @@ pub fn save_memory_store(scope: &str, store: &AiMemoryStore) {
     if fs::create_dir_all(dir).is_err() {
         return;
     }
-    let tmp_path = dir.join(format!(".hakimi-ai-{scope}.json.tmp"));
+    let tmp_path = dir.join(format!(
+        ".hakimi-ai-{scope}.{}.{:08x}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    ));
     let Ok(json) = serde_json::to_string(store) else {
         return;
     };
@@ -207,6 +475,7 @@ pub fn append_memory_turn(
         return store;
     }
     let now = unix_now_secs();
+    let (max_chars, max_summary_chars) = scope_context_limits(scope);
     store.messages.push(ChatMessage {
         role: ChatRole::User,
         content: clip_text_chars(user_text, max_user_chars),
@@ -217,10 +486,15 @@ pub fn append_memory_turn(
         content: clip_text_chars(assistant_text, max_asst_chars),
         ts: now,
     });
-    store.messages = normalize_history(&store.messages, max_turns, ttl_mins, now);
-    if store.session_id.trim().is_empty() {
-        store.session_id = generate_opencode_session_id();
-    }
+    store.updated_at = now;
+    compact_memory_store(
+        &mut store,
+        max_turns,
+        ttl_mins,
+        now,
+        max_chars,
+        max_summary_chars,
+    );
     save_memory_store(scope, &store);
     store
 }
@@ -272,6 +546,7 @@ pub enum AiTrigger {
         streak: u32,
         daily_pokes: u32,
         hw_summary: String,
+        media_playing: bool,
         track: Option<String>,
     },
     MediaChanged {
@@ -297,6 +572,9 @@ pub enum AiTrigger {
         cwd: String,
         local_hint: Option<String>,
     },
+    DiagnoseFollowUp {
+        prompt: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -310,6 +588,7 @@ pub struct AiRequest {
     pub showed_thinking: bool,
     pub config: AiConfig,
     pub history: Vec<ChatMessage>,
+    pub summary: String,
     pub session_id: String,
 }
 
@@ -323,7 +602,9 @@ pub struct AiResult {
     pub showed_thinking: bool,
     pub is_test: bool,
     pub is_diagnose_bubble: bool,
+    pub is_dialog_followup: bool,
     pub user_prompt: String,
+    pub session_id: String,
 }
 
 pub struct DiagnoseInput<'a> {
@@ -484,29 +765,47 @@ Do not wrap the response in explanations.",
         lang_name = lang_instruction(lang)
     );
 
-    let (user, default_mood) = match trigger {
+    let (raw_user, default_mood) = match trigger {
         AiTrigger::Poke {
             streak,
             daily_pokes,
             hw_summary,
+            media_playing,
             track,
         } => {
-            let track_info = track.as_deref().unwrap_or("none");
-            let streak_note = if *streak >= 5 {
-                "Since the user is spam-poking, vary your tone playfully (tease their mouse clicks, bargain for fish treats, pretend to surrender or counter-attack, or act smug/sleepy) and pick an expressive mood rather than repeating `angry`."
-            } else {
-                "Acknowledge track/hardware lightly if interesting, don't recite raw stats robotically."
-            };
-            (
-                format!(
-                    "Event: The user just poked/clicked you.\n\
+            let track_info = track.as_deref().unwrap_or("unknown");
+            if *media_playing {
+                let streak_note = if *streak >= 4 {
+                    "The user is tapping repeatedly to the beat — tease them playfully like a rhythm game or DJ session and pick a lively mood."
+                } else {
+                    "React specifically to the music/video listening vibe (head-bobbing, headphones, chorus, track title if known) instead of coding or hardware stats."
+                };
+                (
+                    format!(
+                        "Event: The user just poked/clicked you while media/audio is playing.\n\
 Poke streak: {streak}, today's total pokes: {daily_pokes}.\n\
-Hardware status: {hw_summary}.\n\
 Now playing track: {track_info}.\n\
 React in character. {streak_note}"
-                ),
-                Mood::Wink,
-            )
+                    ),
+                    Mood::Music,
+                )
+            } else {
+                let streak_note = if *streak >= 5 {
+                    "Since the user is spam-poking, vary your tone playfully (tease their mouse clicks, bargain for fish treats, pretend to surrender or counter-attack, or act smug/sleepy) and pick an expressive mood rather than repeating `angry`."
+                } else {
+                    "Acknowledge hardware lightly if interesting, don't recite raw stats robotically."
+                };
+                (
+                    format!(
+                        "Event: The user just poked/clicked you.\n\
+Poke streak: {streak}, today's total pokes: {daily_pokes}.\n\
+Hardware status: {hw_summary}.\n\
+Now playing track: none.\n\
+React in character. {streak_note}"
+                    ),
+                    Mood::Wink,
+                )
+            }
         }
         AiTrigger::MediaChanged { track } => (
             format!(
@@ -543,11 +842,26 @@ Gently nudge them to rest."
             ),
             Mood::Yawn,
         ),
-        AiTrigger::ConnectionTest | AiTrigger::DiagnoseBubble { .. } => (
+        AiTrigger::ConnectionTest
+        | AiTrigger::DiagnoseBubble { .. }
+        | AiTrigger::DiagnoseFollowUp { .. } => (
             "Event: The user just clicked the API Connection Test button and your connection succeeded!\n\
 Give a cheerful, short 1-sentence greeting confirming you are online and ready.".to_string(),
             Mood::Sparkle,
         ),
+    };
+
+    let (hour, min) = crate::core::config::local_hour_minute();
+    let day_part = match hour {
+        0..=5 => "late-night",
+        6..=11 => "morning",
+        12..=17 => "afternoon",
+        _ => "evening",
+    };
+    let user = if matches!(trigger, AiTrigger::ConnectionTest) {
+        raw_user
+    } else {
+        format!("[Time: {hour:02}:{min:02} ({day_part})]\n{raw_user}")
     };
 
     (system, user, default_mood)
@@ -640,35 +954,97 @@ pub fn build_responses_input(history: &[ChatMessage], user: &str) -> Value {
 }
 
 pub fn build_anthropic_messages(history: &[ChatMessage], user: &str) -> Vec<Value> {
-    let mut msgs = Vec::with_capacity(history.len() + 1);
+    let mut merged: Vec<(&'static str, String)> = Vec::with_capacity(history.len() + 1);
     for h in history {
+        let content = h.content.trim();
+        if content.is_empty() {
+            continue;
+        }
         let role = match h.role {
             ChatRole::User => "user",
-            ChatRole::Assistant => "assistant",
+            ChatRole::Assistant => {
+                if merged.is_empty() {
+                    continue;
+                }
+                "assistant"
+            }
         };
-        msgs.push(json!({ "role": role, "content": h.content }));
+        if let Some((last_role, last_content)) = merged.last_mut() {
+            if *last_role == role {
+                last_content.push_str("\n\n");
+                last_content.push_str(content);
+                continue;
+            }
+        }
+        merged.push((role, content.to_string()));
     }
-    msgs.push(json!({ "role": "user", "content": user }));
-    msgs
+    if let Some((last_role, last_content)) = merged.last_mut() {
+        if *last_role == "user" {
+            last_content.push_str("\n\n");
+            last_content.push_str(user);
+            return merged
+                .into_iter()
+                .map(|(role, content)| json!({ "role": role, "content": content }))
+                .collect();
+        }
+    }
+    merged.push(("user", user.to_string()));
+    merged
+        .into_iter()
+        .map(|(role, content)| json!({ "role": role, "content": content }))
+        .collect()
 }
 
 pub fn build_gemini_contents(history: &[ChatMessage], user: &str) -> Vec<Value> {
-    let mut contents = Vec::with_capacity(history.len() + 1);
+    let mut merged: Vec<(&'static str, String)> = Vec::with_capacity(history.len() + 1);
     for h in history {
+        let content = h.content.trim();
+        if content.is_empty() {
+            continue;
+        }
         let role = match h.role {
             ChatRole::User => "user",
-            ChatRole::Assistant => "model",
+            ChatRole::Assistant => {
+                if merged.is_empty() {
+                    continue;
+                }
+                "model"
+            }
         };
-        contents.push(json!({
-            "role": role,
-            "parts": [{ "text": h.content }]
-        }));
+        if let Some((last_role, last_content)) = merged.last_mut() {
+            if *last_role == role {
+                last_content.push_str("\n\n");
+                last_content.push_str(content);
+                continue;
+            }
+        }
+        merged.push((role, content.to_string()));
     }
-    contents.push(json!({
-        "role": "user",
-        "parts": [{ "text": user }]
-    }));
-    contents
+    if let Some((last_role, last_content)) = merged.last_mut() {
+        if *last_role == "user" {
+            last_content.push_str("\n\n");
+            last_content.push_str(user);
+            return merged
+                .into_iter()
+                .map(|(role, content)| {
+                    json!({
+                        "role": role,
+                        "parts": [{ "text": content }]
+                    })
+                })
+                .collect();
+        }
+    }
+    merged.push(("user", user.to_string()));
+    merged
+        .into_iter()
+        .map(|(role, content)| {
+            json!({
+                "role": role,
+                "parts": [{ "text": content }]
+            })
+        })
+        .collect()
 }
 
 fn call_llm(
@@ -1114,6 +1490,14 @@ fn pick_first_str(val: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
+fn normalize_detail_text(raw: String) -> String {
+    let mut s = raw.replace("\r\n", "\n").replace('\r', "\n");
+    if !s.contains('\n') && s.contains("\\n") {
+        s = s.replace("\\n", "\n").replace("\\t", "  ");
+    }
+    s.trim().to_string()
+}
+
 pub fn parse_ai_reply(raw: &str, default_mood: Mood) -> AiReply {
     let no_think = strip_think_blocks(raw);
     let cleaned = strip_code_fence(&no_think);
@@ -1135,7 +1519,9 @@ pub fn parse_ai_reply(raw: &str, default_mood: Mood) -> AiReply {
             .and_then(|s| Mood::from_str(s.trim()).ok())
             .unwrap_or(default_mood);
         let raw_bubble = pick_first_str(&val, &["bubble", "text", "reply", "message"]);
-        let detail = pick_first_str(&val, &["detail", "answer", "explanation"]);
+        let detail = pick_first_str(&val, &["detail", "answer", "explanation"])
+            .map(normalize_detail_text)
+            .filter(|s| !s.is_empty());
         let bubble_src = raw_bubble
             .as_deref()
             .or(detail.as_deref())
@@ -1150,8 +1536,8 @@ pub fn parse_ai_reply(raw: &str, default_mood: Mood) -> AiReply {
         }
     }
 
-    let plain = no_think.trim();
-    let bubble = sanitize_bubble(plain, 80);
+    let plain = normalize_detail_text(no_think);
+    let bubble = sanitize_bubble(&plain, 80);
     AiReply {
         mood: default_mood,
         bubble: if bubble.is_empty() {
@@ -1162,7 +1548,7 @@ pub fn parse_ai_reply(raw: &str, default_mood: Mood) -> AiReply {
         detail: if plain.is_empty() {
             None
         } else {
-            Some(plain.to_string())
+            Some(plain)
         },
     }
 }
@@ -1175,7 +1561,25 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         local_hint,
     } = req.trigger
     {
-        let store = load_memory_store("chat", req.config.memory_turns, req.config.memory_ttl_mins);
+        let now = unix_now_secs();
+        let store = if req.config.memory_turns > 0 {
+            load_memory_store("chat", req.config.memory_turns, req.config.memory_ttl_mins)
+        } else {
+            AiMemoryStore::default()
+        };
+        let carry =
+            req.config.memory_turns > 0 && should_carry_chat_context(&store, &cwd, &command, now);
+        let history: &[ChatMessage] = if carry { &store.messages } else { &[] };
+        let summary = if carry {
+            Some(store.summary.as_str())
+        } else {
+            None
+        };
+        let sid = if carry && !store.session_id.trim().is_empty() {
+            store.session_id.clone()
+        } else {
+            generate_opencode_session_id()
+        };
         let diag_input = DiagnoseInput {
             command: &command,
             exit_code,
@@ -1188,14 +1592,114 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             &req.config,
             req.lang,
             &diag_input,
-            &store.messages,
-            Some(store.session_id.as_str()),
+            history,
+            summary,
+            Some(sid.as_str()),
+        );
+        if req.config.memory_turns > 0 {
+            if let Ok(ref r) = reply {
+                let ts = unix_now_secs();
+                if carry {
+                    append_memory_turn(
+                        "chat",
+                        &user_prompt,
+                        &format_chat_reply_memory(r, 2000),
+                        req.config.memory_turns,
+                        req.config.memory_ttl_mins,
+                        1600,
+                        2200,
+                    );
+                } else {
+                    let (max_chars, max_summary_chars) = scope_context_limits("chat");
+                    let mut fresh = AiMemoryStore {
+                        session_id: sid.clone(),
+                        summary: String::new(),
+                        updated_at: ts,
+                        messages: vec![
+                            ChatMessage {
+                                role: ChatRole::User,
+                                content: clip_text_chars(&user_prompt, 1600),
+                                ts,
+                            },
+                            ChatMessage {
+                                role: ChatRole::Assistant,
+                                content: clip_text_chars(&format_chat_reply_memory(r, 2000), 2200),
+                                ts,
+                            },
+                        ],
+                    };
+                    compact_memory_store(
+                        &mut fresh,
+                        req.config.memory_turns,
+                        req.config.memory_ttl_mins,
+                        ts,
+                        max_chars,
+                        max_summary_chars,
+                    );
+                    save_memory_store("chat", &fresh);
+                }
+            }
+        }
+        return AiResult {
+            id: req.id,
+            reply,
+            fallback_text: req.fallback_text,
+            fallback_mood: req.fallback_mood,
+            duration_secs: req.duration_secs,
+            showed_thinking: req.showed_thinking,
+            is_test: false,
+            is_diagnose_bubble: true,
+            is_dialog_followup: false,
+            user_prompt,
+            session_id: sid,
+        };
+    }
+
+    if let AiTrigger::DiagnoseFollowUp { prompt } = req.trigger {
+        let store = if req.history.is_empty() && req.config.memory_turns > 0 {
+            Some(load_memory_store(
+                "chat",
+                req.config.memory_turns,
+                req.config.memory_ttl_mins,
+            ))
+        } else {
+            None
+        };
+        let history: &[ChatMessage] = if !req.history.is_empty() {
+            &req.history
+        } else if let Some(ref s) = store {
+            &s.messages
+        } else {
+            &[]
+        };
+        let summary_str = if !req.summary.trim().is_empty() {
+            Some(req.summary.as_str())
+        } else {
+            store
+                .as_ref()
+                .map(|s| s.summary.as_str())
+                .filter(|s| !s.trim().is_empty())
+        };
+        let sid = if !req.session_id.trim().is_empty() {
+            req.session_id.clone()
+        } else if let Some(ref s) = store {
+            s.session_id.clone()
+        } else {
+            generate_opencode_session_id()
+        };
+        let reply = diagnose_follow_up(
+            &req.config,
+            req.lang,
+            &prompt,
+            history,
+            summary_str,
+            Some(sid.as_str()),
         );
         if req.config.memory_turns > 0 {
             if let Ok(ref r) = reply {
                 append_memory_turn(
                     "chat",
-                    &user_prompt,
+                    &prompt,
                     &format_chat_reply_memory(r, 2000),
                     req.config.memory_turns,
                     req.config.memory_ttl_mins,
@@ -1213,12 +1717,24 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             showed_thinking: req.showed_thinking,
             is_test: false,
             is_diagnose_bubble: true,
-            user_prompt,
+            is_dialog_followup: true,
+            user_prompt: prompt,
+            session_id: sid,
         };
     }
 
     let is_test = matches!(req.trigger, AiTrigger::ConnectionTest);
-    let (system, user, default_mood) = build_ambient_prompts(&req.config, req.lang, &req.trigger);
+    let compact_user_mem = format_ambient_user_memory(&req.trigger);
+    let (base_system, user, default_mood) =
+        build_ambient_prompts(&req.config, req.lang, &req.trigger);
+    let system = compose_system_with_summary(
+        &base_system,
+        if is_test {
+            None
+        } else {
+            Some(req.summary.as_str())
+        },
+    );
     let history: &[ChatMessage] = if is_test { &[] } else { &req.history };
     let max_tokens = if is_test { 256 } else { 320 };
     let reply = call_llm(
@@ -1240,7 +1756,9 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         showed_thinking: req.showed_thinking,
         is_test,
         is_diagnose_bubble: false,
-        user_prompt: user,
+        is_dialog_followup: false,
+        user_prompt: compact_user_mem,
+        session_id: req.session_id,
     }
 }
 
@@ -1265,10 +1783,11 @@ pub fn ask(
     prompt: &str,
     context: Option<&str>,
     history: &[ChatMessage],
+    summary: Option<&str>,
     session_id: Option<&str>,
 ) -> Result<AiReply, String> {
     let persona = persona_block(cfg, lang);
-    let system = format!(
+    let base_system = format!(
         "{persona}\n\
 Reply ONLY in {lang_name}.\n\
 Output STRICT valid JSON with NO markdown fences and NO extra text:\n\
@@ -1276,6 +1795,7 @@ Output STRICT valid JSON with NO markdown fences and NO extra text:\n\
 Keep 'detail' practical and concise.",
         lang_name = lang_instruction(lang)
     );
+    let system = compose_system_with_summary(&base_system, summary);
     let user = build_ask_user_prompt(prompt, context);
     let raw = call_llm(cfg, &system, history, &user, session_id, 0.5, 900)?;
     Ok(parse_ai_reply(&raw, Mood::Think))
@@ -1302,25 +1822,53 @@ pub fn build_diagnose_user_prompt(input: &DiagnoseInput<'_>) -> String {
     user
 }
 
+fn diagnose_system_prompt(cfg: &AiConfig, lang: Language) -> String {
+    let persona = persona_block(cfg, lang);
+    let sections = match lang {
+        Language::ZhCn => "## 原因\n## 修复步骤\n## 验证",
+        Language::ZhTw => "## 原因\n## 修復步驟\n## 驗證",
+        Language::En => "## Root Cause\n## Fix Steps\n## Verify",
+        Language::Ja => "## 原因\n## 修正手順\n## 確認",
+    };
+    format!(
+        "{persona}\n\
+You are also an expert Linux/Wayland/Windows/DevOps shell troubleshooter.\n\
+Reply ONLY in {lang_name}.\n\
+Output STRICT valid JSON with NO outer markdown fences and NO extra text:\n\
+{{\"mood\":\"<one of: {ALL_MOOD_LIST}>\",\"bubble\":\"<one punchy summary <=42 CJK chars or <=90 English chars>\",\"detail\":\"<well-structured Markdown answer>\"}}\n\
+Format `detail` cleanly using Markdown:\n\
+- Use short section headings:\n{sections}\n\
+- Use concise `- ` bullet points with **bold** key terms and inline `code`.\n\
+- Put exact runnable shell commands inside fenced ```bash code blocks.\n\
+- Avoid long walls of text or repetitive preamble.",
+        lang_name = lang_instruction(lang)
+    )
+}
+
 pub fn diagnose(
     cfg: &AiConfig,
     lang: Language,
     input: &DiagnoseInput<'_>,
     history: &[ChatMessage],
+    summary: Option<&str>,
     session_id: Option<&str>,
 ) -> Result<AiReply, String> {
-    let persona = persona_block(cfg, lang);
-    let system = format!(
-        "{persona}\n\
-You are also an expert Linux/Wayland/Windows/DevOps shell troubleshooter.\n\
-Reply ONLY in {lang_name}.\n\
-Output STRICT valid JSON with NO markdown fences and NO extra text:\n\
-{{\"mood\":\"<one of: {ALL_MOOD_LIST}>\",\"bubble\":\"<one punchy summary <=42 CJK chars or <=90 English chars>\",\"detail\":\"<concise root cause and exact command(s) to fix it>\"}}",
-        lang_name = lang_instruction(lang)
-    );
-
+    let system = compose_system_with_summary(&diagnose_system_prompt(cfg, lang), summary);
     let user = build_diagnose_user_prompt(input);
     let raw = call_llm(cfg, &system, history, &user, session_id, 0.3, 1000)?;
+    Ok(parse_ai_reply(&raw, Mood::Think))
+}
+
+pub fn diagnose_follow_up(
+    cfg: &AiConfig,
+    lang: Language,
+    prompt: &str,
+    history: &[ChatMessage],
+    summary: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<AiReply, String> {
+    let system = compose_system_with_summary(&diagnose_system_prompt(cfg, lang), summary);
+    let raw = call_llm(cfg, &system, history, prompt, session_id, 0.35, 1100)?;
     Ok(parse_ai_reply(&raw, Mood::Think))
 }
 
@@ -1510,5 +2058,155 @@ mod tests {
         assert_eq!(gem[0]["role"], "user");
         assert_eq!(gem[1]["role"], "model");
         assert_eq!(gem[2]["parts"][0]["text"], "now");
+    }
+
+    #[test]
+    fn parse_ai_reply_unescapes_literal_newlines_and_preserves_markdown() {
+        let raw = r###"{"mood":"think","bubble":"缺失依赖","detail":"## 原因\\n- 缺少 `pkg-config`\\n\\n```bash\\nsudo pacman -S pkgconf\\n```"}"###;
+        let reply = parse_ai_reply(raw, Mood::Wink);
+        assert_eq!(reply.mood, Mood::Think);
+        let d = reply.detail.expect("expected detail");
+        assert!(d.contains("## 原因\n- 缺少 `pkg-config`"));
+        assert!(d.contains("```bash\nsudo pacman -S pkgconf\n```"));
+    }
+
+    #[test]
+    fn compact_memory_store_enforces_budget_summary_and_sliding_ttl() {
+        let now = 10_000u64;
+        let mut store = AiMemoryStore {
+            session_id: "ses_old".to_string(),
+            summary: String::new(),
+            updated_at: now - 30,
+            messages: vec![
+                // Turn 1 older than TTL individually, but session is still active!
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "first question about cargo build".to_string(),
+                    ts: now - 9_000,
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: r#"{"mood":"think","bubble":"缺失依赖","detail":"安装 pkgconf"}"#.to_string(),
+                    ts: now - 9_000,
+                },
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "second very long question ".repeat(6),
+                    ts: now - 60,
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: r#"{"mood":"peace","bubble":"已经修好啦","detail":"ok"}"#.to_string(),
+                    ts: now - 60,
+                },
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "latest follow up".to_string(),
+                    ts: now - 30,
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: r#"{"mood":"sparkle","bubble":"验证通过","detail":"done"}"#.to_string(),
+                    ts: now - 30,
+                },
+            ],
+        };
+
+        // Budget forces evicting oldest turns into readable summary (no raw JSON)
+        compact_memory_store(&mut store, 8, 120, now, 120, 300);
+        assert_eq!(store.session_id, "ses_old");
+        assert_eq!(store.messages.len(), 2);
+        assert_eq!(store.messages[0].content, "latest follow up");
+        assert!(store.summary.contains("first question"));
+        assert!(store.summary.contains("缺失依赖"));
+        assert!(!store.summary.contains("{\"mood\""));
+
+        // Active session with ample budget preserves Turn 1 despite old individual ts
+        let mut active = AiMemoryStore {
+            session_id: "ses_keep".to_string(),
+            summary: String::new(),
+            updated_at: now - 60,
+            messages: vec![
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "turn 1".to_string(),
+                    ts: now - 9_000,
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: "reply 1".to_string(),
+                    ts: now - 9_000,
+                },
+            ],
+        };
+        compact_memory_store(&mut active, 8, 120, now, 2_000, 400);
+        assert_eq!(active.messages.len(), 2);
+
+        // Inactive past TTL wipes messages, summary, and rotates session_id
+        compact_memory_store(&mut store, 8, 120, now + 8_000, 2_000, 400);
+        assert!(store.messages.is_empty());
+        assert!(store.summary.is_empty());
+        assert_ne!(store.session_id, "ses_old");
+    }
+
+    #[test]
+    fn context_isolation_poke_dedup_and_role_merging_work() {
+        let now = 5_000u64;
+        let store = AiMemoryStore {
+            session_id: "ses_1".to_string(),
+            summary: String::new(),
+            updated_at: now - 120,
+            messages: vec![
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "Failed command: cargo test\nWorking directory: /tmp/app".to_string(),
+                    ts: now - 120,
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: "check assertions".to_string(),
+                    ts: now - 120,
+                },
+            ],
+        };
+        assert!(should_carry_chat_context(&store, "/tmp/app", "git status", now));
+        assert!(should_carry_chat_context(&store, "/other", "sudo cargo build", now));
+        assert!(!should_carry_chat_context(&store, "/other", "docker ps", now));
+        assert!(!should_carry_chat_context(&store, "/tmp/app", "cargo test", now + 20 * 60));
+
+        // Consecutive ambient poke dedup preserves media event
+        let mut amb = vec![
+            ChatMessage { role: ChatRole::User, content: "[media] Song A".to_string(), ts: 1 },
+            ChatMessage { role: ChatRole::Assistant, content: "nice".to_string(), ts: 1 },
+            ChatMessage { role: ChatRole::User, content: "[poke x1]".to_string(), ts: 2 },
+            ChatMessage { role: ChatRole::Assistant, content: "meow1".to_string(), ts: 2 },
+            ChatMessage { role: ChatRole::User, content: "[poke x2]".to_string(), ts: 3 },
+            ChatMessage { role: ChatRole::Assistant, content: "meow2".to_string(), ts: 3 },
+        ];
+        dedup_consecutive_ambient_pokes(&mut amb);
+        assert_eq!(amb.len(), 4);
+        assert_eq!(amb[0].content, "[media] Song A");
+        assert_eq!(amb[2].content, "[poke x2]");
+
+        // Strict alternation merge for Anthropic & Gemini
+        let odd = vec![
+            ChatMessage { role: ChatRole::Assistant, content: "orphan".to_string(), ts: 1 },
+            ChatMessage { role: ChatRole::User, content: "u1".to_string(), ts: 2 },
+            ChatMessage { role: ChatRole::User, content: "u2".to_string(), ts: 3 },
+            ChatMessage { role: ChatRole::Assistant, content: "a1".to_string(), ts: 4 },
+            ChatMessage { role: ChatRole::User, content: "u3".to_string(), ts: 5 },
+        ];
+        let ant = build_anthropic_messages(&odd, "now");
+        assert_eq!(ant.len(), 3);
+        assert_eq!(ant[0]["role"], "user");
+        assert_eq!(ant[0]["content"], "u1\n\nu2");
+        assert_eq!(ant[1]["role"], "assistant");
+        assert_eq!(ant[2]["content"], "u3\n\nnow");
+
+        let gem = build_gemini_contents(&odd, "now");
+        assert_eq!(gem.len(), 3);
+        assert_eq!(gem[0]["role"], "user");
+        assert_eq!(gem[0]["parts"][0]["text"], "u1\n\nu2");
+        assert_eq!(gem[2]["parts"][0]["text"], "u3\n\nnow");
     }
 }

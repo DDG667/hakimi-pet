@@ -113,6 +113,89 @@ fn query_smtc_state() -> (bool, Option<TrackInfo>) {
     (playing, track)
 }
 
+fn extract_exe_stem_from_session_id(session_id: &str) -> Option<String> {
+    let after_pipe = session_id.split('|').nth(1).unwrap_or(session_id);
+    let before_pct = after_pipe.split('%').next().unwrap_or(after_pipe);
+    let base = before_pct.rsplit(['\\', '/']).next()?.trim();
+    if base.is_empty() {
+        return None;
+    }
+    let lower = base.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if stem.is_empty() {
+        None
+    } else {
+        Some(stem.to_string())
+    }
+}
+
+fn is_known_windows_media_exe(stem: &str) -> bool {
+    matches!(
+        stem,
+        "mpv"
+            | "mpvnet"
+            | "vlc"
+            | "potplayermini"
+            | "potplayermini64"
+            | "potplayer"
+            | "potplayer64"
+            | "mpc-hc"
+            | "mpc-hc64"
+            | "mpc-be"
+            | "mpc-be64"
+            | "foobar2000"
+            | "musicbee"
+            | "aimp"
+            | "aimp3"
+            | "winamp"
+            | "itunes"
+            | "spotify"
+            | "cloudmusic"
+            | "qqmusic"
+            | "kugou"
+            | "kuwo"
+            | "yesplaymusic"
+            | "lx-music-desktop"
+            | "applemusic"
+            | "cider"
+            | "kodi"
+            | "wmplayer"
+            | "video.ui"
+            | "music.ui"
+            | "microsoft.media.player"
+            | "ffplay"
+            | "mplayer"
+            | "smplayer"
+            | "jellyfinmediaplayer"
+            | "plex"
+            | "plexamp"
+            | "bilibili"
+            | "wiliwili"
+            | "tidal"
+            | "deezer"
+            | "audacious"
+            | "strawberry"
+            | "deadbeef"
+            | "dopamine"
+            | "mediamonkey"
+            | "jriver"
+            | "chrome"
+            | "msedge"
+            | "firefox"
+            | "brave"
+            | "vivaldi"
+            | "opera"
+            | "zen"
+            | "floorp"
+            | "waterfox"
+            | "arc"
+            | "chromium"
+            | "librewolf"
+            | "thorium"
+            | "yandex"
+    )
+}
+
 unsafe fn query_wasapi_active_audio() -> bool {
     let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
     let need_uninit = hr.is_ok();
@@ -147,10 +230,25 @@ unsafe fn query_wasapi_active_audio() -> bool {
             if state != AudioSessionStateActive {
                 continue;
             }
-            if let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() {
-                if ctrl2.IsSystemSoundsSession().0 == 0 {
-                    continue;
-                }
+            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            if ctrl2.IsSystemSoundsSession().0 == 0 {
+                continue;
+            }
+            let Ok(pwstr) = ctrl2.GetSessionIdentifier() else {
+                continue;
+            };
+            let sess_id = pwstr.to_string().ok();
+            windows::Win32::System::Com::CoTaskMemFree(Some(
+                pwstr.0 as *const std::ffi::c_void,
+            ));
+            let is_media = sess_id
+                .as_deref()
+                .and_then(extract_exe_stem_from_session_id)
+                .is_some_and(|stem| is_known_windows_media_exe(&stem));
+            if !is_media {
+                continue;
             }
             if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
                 if vol.GetMute().is_ok_and(|m| m.as_bool()) {
