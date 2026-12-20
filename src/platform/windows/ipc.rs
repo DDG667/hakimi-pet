@@ -166,6 +166,7 @@ where
             let spawned = std::thread::Builder::new()
                 .name("hakimi-win-ipc-req".to_string())
                 .spawn(move || {
+                    let handle = handle;
                     let pipe = handle.0;
                     let raw_bytes = read_pipe_frame(pipe, true);
                     if !raw_bytes.is_empty() {

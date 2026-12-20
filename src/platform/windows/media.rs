@@ -84,7 +84,7 @@ fn query_smtc_state() -> (bool, Option<TrackInfo>) {
                 && !source_id.contains("firefox")
                 && !source_id.contains("brave")
                 && !source_id.contains("opera");
-            let score = (has_both, has_title, is_dedicated_player);
+            let score = (is_dedicated_player, has_both, has_title);
             let replace = match &best {
                 None => true,
                 Some(cur) => {

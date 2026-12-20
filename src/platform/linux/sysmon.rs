@@ -104,7 +104,7 @@ impl LinuxSysMon {
             }
         }
 
-        let (hwmon_gpu, cpu_temp) = read_hwmon_temps();
+        let (hwmon_gpu, cpu_temp) = read_hwmon_temps(dgpu_asleep);
         let mut gpu_temp = if dgpu_asleep { None } else { hwmon_gpu };
 
         if !self.nvidia_power_paths.is_empty() && !dgpu_asleep {
@@ -175,7 +175,7 @@ fn find_nvidia_power_status_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn read_hwmon_temps() -> (Option<i32>, Option<i32>) {
+fn read_hwmon_temps(skip_nvidia: bool) -> (Option<i32>, Option<i32>) {
     let mut gpu_temp: Option<i32> = None;
     let mut cpu_temp: Option<i32> = None;
     let Ok(entries) = fs::read_dir("/sys/class/hwmon") else {
@@ -188,6 +188,7 @@ fn read_hwmon_temps() -> (Option<i32>, Option<i32>) {
         };
         let name = name.trim();
         match name {
+            "nvidia" | "nouveau" if skip_nvidia => continue,
             "nvidia" | "nouveau" | "amdgpu" | "radeon" => {
                 if let Some(t) = read_temp1_celsius(&dir) {
                     // Prefer discrete/dedicated over generic if nvidia appears, else amdgpu

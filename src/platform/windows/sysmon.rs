@@ -69,11 +69,13 @@ pub fn query_hw_status() -> HwStatus {
         }
     };
 
-    static NVML: std::sync::OnceLock<Option<WinNvml>> = std::sync::OnceLock::new();
-    let gpu_temp = NVML
-        .get_or_init(WinNvml::load)
-        .as_ref()
-        .and_then(WinNvml::gpu_temp);
+    static NVML: std::sync::Mutex<Option<WinNvml>> = std::sync::Mutex::new(None);
+    let gpu_temp = NVML.lock().ok().and_then(|mut guard| {
+        if guard.is_none() {
+            *guard = WinNvml::load();
+        }
+        guard.as_ref().and_then(WinNvml::gpu_temp)
+    });
 
     HwStatus {
         gpu_temp,
