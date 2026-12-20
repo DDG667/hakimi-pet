@@ -48,9 +48,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, CWP_SKIPDISABLED,
     CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, IDC_ARROW,
     IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
-    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED,
+    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -93,6 +93,7 @@ struct WinApp {
     drag_start_margins: (i32, i32),
     moved_too_far: bool,
     hover_cursor: bool,
+    pomodoro_fast: bool,
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -282,6 +283,7 @@ pub fn run_daemon() -> Result<(), String> {
         drag_start_margins: (saved.right, saved.bottom),
         moved_too_far: false,
         hover_cursor: false,
+        pomodoro_fast: false,
     });
 
     let hwnd = unsafe {
@@ -444,6 +446,10 @@ impl WinApp {
         if let Some(dur) = out.bubble_timeout {
             unsafe { SetTimer(self.hwnd, TIMER_BUBBLE, dur.as_millis() as u32, None) };
         }
+        if self.pet.pomodoro_end.is_some() && !self.pomodoro_fast {
+            self.pomodoro_fast = true;
+            unsafe { SetTimer(self.hwnd, TIMER_POMODORO, 1_000, None) };
+        }
         if let Some(req) = out.ai_request {
             let ai_tx = self.tx.clone();
             let ai_hwnd = self.hwnd_slot.clone();
@@ -515,7 +521,10 @@ impl WinApp {
 
     fn render_layered(&mut self) {
         if self.pet.is_hidden() {
+            self.left_pressed = false;
             unsafe {
+                KillTimer(self.hwnd, TIMER_LONG_PRESS);
+                ReleaseCapture();
                 ShowWindow(self.hwnd, SW_HIDE);
             }
             return;
@@ -695,11 +704,8 @@ unsafe extern "system" fn wnd_proc(
                 if app.pet.menu_open && app.pet.pomodoro_remaining_secs().is_some() {
                     app.render_layered();
                 }
-                let next_ms = if app.pet.pomodoro_end.is_some() {
-                    1_000
-                } else {
-                    15_000
-                };
+                app.pomodoro_fast = app.pet.pomodoro_end.is_some();
+                let next_ms = if app.pomodoro_fast { 1_000 } else { 15_000 };
                 SetTimer(hwnd, TIMER_POMODORO, next_ms, None);
                 0
             }
@@ -712,6 +718,12 @@ unsafe extern "system" fn wnd_proc(
             TIMER_LONG_PRESS => {
                 KillTimer(hwnd, TIMER_LONG_PRESS);
                 if app.left_pressed && !app.pet.dragging {
+                    let mut cur = POINT { x: 0, y: 0 };
+                    if GetCursorPos(&mut cur) != 0 {
+                        app.press_screen = cur;
+                        app.prev_drag_screen = cur;
+                    }
+                    app.drag_start_margins = (app.pet.margin_right, app.pet.margin_bottom);
                     let out = app.pet.enter_drag();
                     app.apply_outcome(out);
                 }
@@ -883,6 +895,18 @@ unsafe extern "system" fn wnd_proc(
                     app.pet.hw_status = query_hw_status();
                 }
                 let out = app.pet.short_click();
+                app.apply_outcome(out);
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            KillTimer(hwnd, TIMER_LONG_PRESS);
+            app.left_pressed = false;
+            if app.pet.active_slider.take().is_some() {
+                save_config(&app.pet.config);
+            }
+            if app.pet.dragging {
+                let out = app.pet.end_drag();
                 app.apply_outcome(out);
             }
             0

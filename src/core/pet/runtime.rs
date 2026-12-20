@@ -82,6 +82,17 @@ impl PetState {
         if self.config.auto_hide_fullscreen {
             if fullscreen {
                 self.cancel_pending_ai();
+                if self.dragging {
+                    self.dragging = false;
+                    self.drag_tilt_rad = 0.0;
+                    self.set_mood(if self.stealth {
+                        Mood::Sleepy
+                    } else if self.media_playing {
+                        Mood::Music
+                    } else {
+                        Mood::Wink
+                    });
+                }
                 self.menu_open = false;
                 self.menu_hover = None;
                 self.active_slider = None;

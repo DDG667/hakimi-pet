@@ -159,6 +159,8 @@ struct App {
     bubble_timer_token: Option<RegistrationToken>,
     menu_leave_token: Option<RegistrationToken>,
     anim_timer_token: Option<RegistrationToken>,
+    pomodoro_timer_token: Option<RegistrationToken>,
+    pomodoro_fast: bool,
     scroll_passthrough: bool,
     scroll_passthrough_token: Option<RegistrationToken>,
     last_scroll_restore: Option<Instant>,
@@ -318,20 +320,7 @@ pub fn run_daemon() -> Result<(), String> {
         },
     );
 
-    // Pomodoro + late-night care timer (every 1s when pomodoro running, else 15s)
-    let _ = loop_handle.insert_source(Timer::from_duration(Duration::from_secs(5)), |_, _, app| {
-        let out = app.pet.check_timers_tick();
-        app.apply_outcome(out);
-        if app.pet.menu_open && app.pet.pomodoro_remaining_secs().is_some() {
-            app.dirty = true;
-        }
-        let next = if app.pet.pomodoro_end.is_some() {
-            Duration::from_secs(1)
-        } else {
-            Duration::from_secs(15)
-        };
-        TimeoutAction::ToDuration(next)
-    });
+    // Pomodoro + late-night care timer (scheduled dynamically via app.schedule_pomodoro_timer)
 
     WaylandSource::new(conn, event_queue)
         .insert(loop_handle.clone())
@@ -396,6 +385,8 @@ pub fn run_daemon() -> Result<(), String> {
         bubble_timer_token: None,
         menu_leave_token: None,
         anim_timer_token: None,
+        pomodoro_timer_token: None,
+        pomodoro_fast: false,
         scroll_passthrough: false,
         scroll_passthrough_token: None,
         last_scroll_restore: None,
@@ -403,6 +394,7 @@ pub fn run_daemon() -> Result<(), String> {
 
     app.schedule_bubble_timer(Duration::from_secs(6));
     app.schedule_anim_timer();
+    app.schedule_pomodoro_timer(Duration::from_secs(5));
 
     while !app.exit {
         if app.dirty && app.configured {
@@ -553,9 +545,38 @@ impl App {
                     let _ = ai_tx.send(LoopMsg::AiCompleted(res));
                 });
         }
+        if self.pet.pomodoro_end.is_some() && !self.pomodoro_fast {
+            self.schedule_pomodoro_timer(Duration::from_secs(1));
+        }
         if out.needs_redraw {
             self.dirty = true;
             self.schedule_anim_timer();
+        }
+    }
+
+    fn schedule_pomodoro_timer(&mut self, initial: Duration) {
+        if let Some(tok) = self.pomodoro_timer_token.take() {
+            self.loop_handle.remove(tok);
+        }
+        self.pomodoro_fast = self.pet.pomodoro_end.is_some();
+        if let Ok(tok) =
+            self.loop_handle
+                .insert_source(Timer::from_duration(initial), |_, _, app| {
+                    let out = app.pet.check_timers_tick();
+                    app.apply_outcome(out);
+                    if app.pet.menu_open && app.pet.pomodoro_remaining_secs().is_some() {
+                        app.dirty = true;
+                    }
+                    app.pomodoro_fast = app.pet.pomodoro_end.is_some();
+                    let next = if app.pomodoro_fast {
+                        Duration::from_secs(1)
+                    } else {
+                        Duration::from_secs(15)
+                    };
+                    TimeoutAction::ToDuration(next)
+                })
+        {
+            self.pomodoro_timer_token = Some(tok);
         }
     }
 
@@ -768,8 +789,17 @@ impl App {
 
         let moved = self.pet.apply_drag_delta(step_x, step_y);
         if moved {
-            let eff_r = self.pet.margin_right;
-            let eff_b = self.pet.margin_bottom;
+            let (eff_r, eff_b) = if let Some(lay) = self.last_layout.as_ref() {
+                let av = self.pet.avatar_size();
+                let extra_r = (lay.surf_w - (lay.avatar_visual_x + av)).max(0);
+                let extra_b = (lay.surf_h - (lay.avatar_rect.y + lay.avatar_rect.h)).max(0);
+                (
+                    (self.pet.margin_right - extra_r).max(0),
+                    (self.pet.margin_bottom - extra_b).max(0),
+                )
+            } else {
+                (self.pet.margin_right, self.pet.margin_bottom)
+            };
             if self.last_margins != (eff_r, eff_b) {
                 self.layer.set_margin(0, eff_r, eff_b, 0);
                 self.last_margins = (eff_r, eff_b);
@@ -1316,6 +1346,12 @@ impl PointerHandler for App {
                                     |_, _, app| {
                                         app.long_press_token = None;
                                         if app.left_pressed && !app.pet.dragging {
+                                            if let Some(lay) = app.last_layout.as_ref() {
+                                                app.grab_avatar_rel = (
+                                                    app.pointer_pos.0 - lay.avatar_rect.x as f64,
+                                                    app.pointer_pos.1 - lay.avatar_rect.y as f64,
+                                                );
+                                            }
                                             app.drag_acc_x = 0.0;
                                             app.drag_acc_y = 0.0;
                                             app.seen_relative_motion = false;

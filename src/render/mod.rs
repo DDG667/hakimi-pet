@@ -518,6 +518,7 @@ cargo check --all-targets\n\
                 },
                 pending_user_label: None,
                 dialog_session_id: String::new(),
+                dialog_summary: String::new(),
                 dialog_history: Vec::new(),
                 scroll_y: 40,
                 max_scroll_y: 0,

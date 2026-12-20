@@ -638,6 +638,7 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
         status_hint: None,
         pending_user_label: None,
         dialog_session_id: String::new(),
+        dialog_summary: String::new(),
         dialog_history: Vec::new(),
         scroll_y: 0,
         max_scroll_y: 0,

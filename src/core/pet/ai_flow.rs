@@ -172,6 +172,7 @@ impl PetState {
         dlg.status_hint = None;
         dlg.pending_user_label = Some(user_label);
         let dialog_history = dlg.dialog_history.clone();
+        let dialog_summary = dlg.dialog_summary.clone();
         let dialog_sid = if dlg.dialog_session_id.trim().is_empty() {
             let sid = generate_opencode_session_id();
             dlg.dialog_session_id = sid.clone();
@@ -196,7 +197,7 @@ impl PetState {
                 showed_thinking: true,
                 config: self.config.ai.clone(),
                 history: dialog_history,
-                summary: String::new(),
+                summary: dialog_summary,
                 session_id: dialog_sid,
             }),
             ..Default::default()
@@ -365,11 +366,11 @@ impl PetState {
                 });
                 let mut d_store = AiMemoryStore {
                     session_id: dlg.dialog_session_id.clone(),
-                    summary: String::new(),
+                    summary: std::mem::take(&mut dlg.dialog_summary),
                     updated_at: ts,
                     messages: std::mem::take(&mut dlg.dialog_history),
                 };
-                let (chat_max_chars, _, chat_ratio) =
+                let (chat_max_chars, chat_max_summary, chat_ratio) =
                     self.config.ai.effective_context_limits("chat");
                 let dlg_turns = self.config.ai.effective_memory_turns().max(12);
                 compact_memory_store_with_ratio(
@@ -378,9 +379,10 @@ impl PetState {
                     0,
                     ts,
                     chat_max_chars,
-                    0,
+                    chat_max_summary,
                     chat_ratio,
                 );
+                dlg.dialog_summary = d_store.summary;
                 dlg.dialog_history = d_store.messages;
                 if dlg.dialog_session_id.trim().is_empty() {
                     dlg.dialog_session_id = d_store.session_id;
@@ -484,6 +486,7 @@ impl PetState {
                     status_hint: None,
                     pending_user_label: None,
                     dialog_session_id,
+                    dialog_summary: String::new(),
                     dialog_history,
                     scroll_y: 0,
                     max_scroll_y: 0,

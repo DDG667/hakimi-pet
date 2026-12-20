@@ -221,6 +221,7 @@ impl PetState {
             if self.menu_open {
                 self.menu_page = MenuPage::QuickActions;
                 self.ai_dialog_hover = None;
+                self.roast_disabled = crate::core::config::is_roast_disabled();
             }
             self.menu_hover = None;
             self.active_slider = None;

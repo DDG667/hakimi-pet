@@ -1458,139 +1458,136 @@ pub fn pick_localized_quip(
                 Language::ZhCn => vec![
                     (
                         Mood::Music,
-                        format!("正在循环《{s}》呢，本猫跟着晃脑袋中，喵~"),
+                        format!("正在循环 {s} 呢，本猫跟着晃脑袋中，喵~"),
                     ),
                     (
                         Mood::Sparkle,
-                        format!("《{s}》的前奏一响耳朵就竖起来了，品味真不错，喵！"),
+                        format!("{s} 的前奏一响耳朵就竖起来了，品味真不错，喵！"),
                     ),
                     (
                         Mood::Love,
-                        format!("分你一只耳机一起听《{s}》，感觉今天心情都变好了，喵~"),
+                        format!("分你一只耳机一起听 {s}，感觉今天心情都变好了，喵~"),
                     ),
                     (
                         Mood::Laugh,
-                        format!("嘿嘿，本猫已经把《{s}》偷偷加入心头好歌单了，喵~"),
+                        format!("嘿嘿，本猫已经把 {s} 偷偷加入心头好歌单了，喵~"),
                     ),
                     (
                         Mood::Peace,
-                        format!("比个耶！配着《{s}》摸鱼或者写代码都超舒服，喵！"),
+                        format!("比个耶！配着 {s} 摸鱼或者写代码都超舒服，喵！"),
                     ),
                     (
                         Mood::Wink,
-                        format!("嘘——别打扰本猫听《{s}》的副歌啦，等会再聊，喵~"),
+                        format!("嘘——别打扰本猫听 {s} 的副歌啦，等会再聊，喵~"),
                     ),
                     (
                         Mood::Coffee,
-                        format!("边听《{s}》边喝口热咖啡，这才是理想桌面生活，喵~"),
+                        format!("边听 {s} 边喝口热咖啡，这才是理想桌面生活，喵~"),
                     ),
                     (
                         Mood::Shy,
-                        format!("被你抓到本猫跟着《{s}》小声哼歌啦…怪不好意思的，喵…"),
+                        format!("被你抓到本猫跟着 {s} 小声哼歌啦…怪不好意思的，喵…"),
                     ),
                 ],
                 Language::ZhTw => vec![
                     (
                         Mood::Music,
-                        format!("正在循環《{s}》呢，本貓跟著晃腦袋中，喵~"),
+                        format!("正在循環 {s} 呢，本貓跟著晃腦袋中，喵~"),
                     ),
                     (
                         Mood::Sparkle,
-                        format!("《{s}》的前奏一響耳朵就豎起來了，品味真不錯，喵！"),
+                        format!("{s} 的前奏一響耳朵就豎起來了，品味真不錯，喵！"),
                     ),
                     (
                         Mood::Love,
-                        format!("分你一隻耳機一起聽《{s}》，感覺今天心情都變好了，喵~"),
+                        format!("分你一隻耳機一起聽 {s}，感覺今天心情都變好了，喵~"),
                     ),
                     (
                         Mood::Laugh,
-                        format!("嘿嘿，本貓已經把《{s}》偷偷加入心頭好歌單了，喵~"),
+                        format!("嘿嘿，本貓已經把 {s} 偷偷加入心頭好歌單了，喵~"),
                     ),
                     (
                         Mood::Peace,
-                        format!("比個耶！配著《{s}》摸魚或者寫程式碼都超舒服，喵！"),
+                        format!("比個耶！配著 {s} 摸魚或者寫程式碼都超舒服，喵！"),
                     ),
                     (
                         Mood::Wink,
-                        format!("噓——別打擾本貓聽《{s}》的副歌啦，等會再聊，喵~"),
+                        format!("噓——別打擾本貓聽 {s} 的副歌啦，等會再聊，喵~"),
                     ),
                     (
                         Mood::Coffee,
-                        format!("邊聽《{s}》邊喝口熱咖啡，這才是理想桌面生活，喵~"),
+                        format!("邊聽 {s} 邊喝口熱咖啡，這才是理想桌面生活，喵~"),
                     ),
                     (
                         Mood::Shy,
-                        format!("被你抓到本貓跟著《{s}》小聲哼歌啦…怪不好意思的，喵…"),
+                        format!("被你抓到本貓跟著 {s} 小聲哼歌啦…怪不好意思的，喵…"),
                     ),
                 ],
                 Language::En => vec![
-                    (
-                        Mood::Music,
-                        format!("Head-bobbing to \"{s}\" right now, nya~"),
-                    ),
+                    (Mood::Music, format!("Head-bobbing to {s} right now, nya~")),
                     (
                         Mood::Sparkle,
-                        format!("My ears perked up the second \"{s}\" started — great taste, nya!"),
+                        format!("My ears perked up the second {s} started — great taste, nya!"),
                     ),
                     (
                         Mood::Love,
                         format!(
-                            "Sharing an earbud with you for \"{s}\" makes today way brighter, nya~"
+                            "Sharing an earbud with you for {s} makes today way brighter, nya~"
                         ),
                     ),
                     (
                         Mood::Laugh,
-                        format!("Hehe, sneaking \"{s}\" straight onto my favorite playlist, nya~"),
+                        format!("Hehe, sneaking {s} straight onto my favorite playlist, nya~"),
                     ),
                     (
                         Mood::Peace,
-                        format!("Peace! \"{s}\" is peak cozy coding soundtrack energy, nya!"),
+                        format!("Peace! {s} is peak cozy coding soundtrack energy, nya!"),
                     ),
                     (
                         Mood::Wink,
-                        format!("Shh — the best part of \"{s}\" is coming up, nya~"),
+                        format!("Shh — the best part of {s} is coming up, nya~"),
                     ),
                     (
                         Mood::Coffee,
-                        format!("Sipping warm coffee while \"{s}\" plays — pure bliss, nya~"),
+                        format!("Sipping warm coffee while {s} plays — pure bliss, nya~"),
                     ),
                     (
                         Mood::Shy,
-                        format!("Y-you caught me humming along to \"{s}\"… embarrassing, nya…"),
+                        format!("Y-you caught me humming along to {s}… embarrassing, nya…"),
                     ),
                 ],
                 Language::Ja => vec![
                     (
                         Mood::Music,
-                        format!("今「{s}」を聴きながらノリノリで揺れてるにゃ〜"),
+                        format!("今 {s} を聴きながらノリノリで揺れてるにゃ〜"),
                     ),
                     (
                         Mood::Sparkle,
-                        format!("「{s}」のイントロで耳がピンとなったにゃ、センス抜群にゃ！"),
+                        format!("{s} のイントロで耳がピンとなったにゃ、センス抜群にゃ！"),
                     ),
                     (
                         Mood::Love,
-                        format!("片耳イヤホンで「{s}」をシェア、いい気分だにゃ〜"),
+                        format!("片耳イヤホンで {s} をシェア、いい気分だにゃ〜"),
                     ),
                     (
                         Mood::Laugh,
-                        format!("ふふっ、「{s}」をこっそりお気に入りに入れといたにゃ〜"),
+                        format!("ふふっ、{s} をこっそりお気に入りに入れといたにゃ〜"),
                     ),
                     (
                         Mood::Peace,
-                        format!("ピース！「{s}」をBGMに作業するの最高に快適にゃ！"),
+                        format!("ピース！{s} をBGMに作業するの最高に快適にゃ！"),
                     ),
                     (
                         Mood::Wink,
-                        format!("しーっ、「{s}」のサビがもうすぐ来るにゃ〜"),
+                        format!("しーっ、{s} のサビがもうすぐ来るにゃ〜"),
                     ),
                     (
                         Mood::Coffee,
-                        format!("「{s}」とホットコーヒーの組み合わせ、至福だにゃ〜"),
+                        format!("{s} とホットコーヒーの組み合わせ、至福だにゃ〜"),
                     ),
                     (
                         Mood::Shy,
-                        format!("「{s}」に合わせて鼻歌してたのバレたかにゃ…照れるにゃ…"),
+                        format!("{s} に合わせて鼻歌してたのバレたかにゃ…照れるにゃ…"),
                     ),
                 ],
             }

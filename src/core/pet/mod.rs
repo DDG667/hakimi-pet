@@ -144,6 +144,7 @@ pub struct AiDialogState {
     pub status_hint: Option<String>,
     pub pending_user_label: Option<String>,
     pub dialog_session_id: String,
+    pub dialog_summary: String,
     pub dialog_history: Vec<ChatMessage>,
     pub scroll_y: i32,
     pub max_scroll_y: i32,

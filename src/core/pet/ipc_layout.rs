@@ -19,6 +19,10 @@ impl PetState {
             IpcRequest::ResetPos => (self.reset_position(), None),
             IpcRequest::ReloadConfig => {
                 self.config = crate::core::config::load_config();
+                self.roast_disabled = crate::core::config::is_roast_disabled();
+                if !self.config.hw_monitor {
+                    self.hw_status = crate::platform::HwStatus::default();
+                }
                 self.compact_ambient_state();
                 self.clamp_margins();
                 (
@@ -92,6 +96,7 @@ impl PetState {
             }
             IpcRequest::Pomodoro { action, mins } => {
                 let out = match action.as_str() {
+                    "status" => StateOutcome::default(),
                     "stop" => {
                         self.pomodoro_end = None;
                         self.show_message(msg_pomo_stop(self.lang()), Mood::Wink, 4)
