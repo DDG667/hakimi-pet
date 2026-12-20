@@ -337,32 +337,41 @@ def save_out(im, name):
     return out
 
 
+SLEEPY_TINT = (0.92, 0.94, 1.06, 0.88)
+
+
+def apply_sleepy_palette(im):
+    """Align sprite palette to sleepy.png's cool moonlight-lavender color grading."""
+    r_mul, g_mul, b_mul, sat = SLEEPY_TINT
+    return tint_rgba(im, r_mul, g_mul, b_mul, sat=sat)
+
+
 def main():
-    base_wink = load_cropped(SRC_WINK, 445, strip_white=True, crop_bottom_ratio=0.82)
-    base_sleepy = load_cropped(SRC_SLEEPY, 445, crop_bottom_ratio=0.82)
-    base_stare = load_cropped(SRC_STARE, 445, clean_bg=True)
-    base_peace = load_cropped(SRC_PEACE, 445, crop_bottom_ratio=0.82)
-    base_shock = load_cropped(SRC_SHOCK, 445, crop_bottom_ratio=0.82)
-    base_paw = load_cropped(SRC_PAW, 445, crop_bottom_ratio=0.82)
-    base_drag = load_cropped(SRC_DRAG, 465, crop_bottom_ratio=0.88)
-    base_angry = load_cropped(SRC_ANGRY, 445, crop_bottom_ratio=0.82)
-    base_laugh = load_cropped(SRC_LAUGH, 445, crop_bottom_ratio=0.82)
-    base_music = load_cropped(SRC_MUSIC, 445, crop_bottom_ratio=0.82)
-    base_sweat_2 = load_cropped(SRC_SWEAT, 445, strip_black=True, crop_bottom_ratio=0.86)
-    base_sparkle_2 = load_cropped(SRC_SPARKLE, 445, strip_black=True, crop_bottom_ratio=0.86)
-    base_think = load_cropped(SRC_THINK, 445, strip_black=True, crop_bottom_ratio=0.86)
-    base_shy = load_cropped(SRC_SHY, 445, strip_black=True, crop_bottom_ratio=0.88)
-    base_cry = load_cropped(SRC_CRY, 445, strip_black=True, crop_bottom_ratio=0.86)
-    base_yawn = load_cropped(SRC_YAWN, 445, strip_black=True, crop_bottom_ratio=0.86)
-    base_love = load_cropped(SRC_LOVE, 445, strip_black=True, crop_bottom_ratio=0.88)
-    base_coffee = load_cropped(SRC_COFFEE, 445, strip_black=True, crop_bottom_ratio=0.86)
+    base_wink = apply_sleepy_palette(load_cropped(SRC_WINK, 445, strip_white=True, crop_bottom_ratio=0.82))
+    base_sleepy = apply_sleepy_palette(load_cropped(SRC_SLEEPY, 445, crop_bottom_ratio=0.82))
+    base_stare = apply_sleepy_palette(load_cropped(SRC_STARE, 445, clean_bg=True))
+    base_peace = apply_sleepy_palette(load_cropped(SRC_PEACE, 445, crop_bottom_ratio=0.82))
+    base_shock = apply_sleepy_palette(load_cropped(SRC_SHOCK, 445, crop_bottom_ratio=0.82))
+    base_paw = apply_sleepy_palette(load_cropped(SRC_PAW, 445, crop_bottom_ratio=0.82))
+    base_drag = apply_sleepy_palette(load_cropped(SRC_DRAG, 465, crop_bottom_ratio=0.88))
+    base_angry = apply_sleepy_palette(load_cropped(SRC_ANGRY, 445, crop_bottom_ratio=0.82))
+    base_laugh = apply_sleepy_palette(load_cropped(SRC_LAUGH, 445, crop_bottom_ratio=0.82))
+    base_music = apply_sleepy_palette(load_cropped(SRC_MUSIC, 445, crop_bottom_ratio=0.82))
+    base_sweat_2 = apply_sleepy_palette(load_cropped(SRC_SWEAT, 445, strip_black=True, crop_bottom_ratio=0.86))
+    base_sparkle_2 = apply_sleepy_palette(load_cropped(SRC_SPARKLE, 445, strip_black=True, crop_bottom_ratio=0.86))
+    base_think = apply_sleepy_palette(load_cropped(SRC_THINK, 445, strip_black=True, crop_bottom_ratio=0.86))
+    base_shy = apply_sleepy_palette(load_cropped(SRC_SHY, 445, strip_black=True, crop_bottom_ratio=0.88))
+    base_cry = apply_sleepy_palette(load_cropped(SRC_CRY, 445, strip_black=True, crop_bottom_ratio=0.86))
+    base_yawn = apply_sleepy_palette(load_cropped(SRC_YAWN, 445, strip_black=True, crop_bottom_ratio=0.86))
+    base_love = apply_sleepy_palette(load_cropped(SRC_LOVE, 445, strip_black=True, crop_bottom_ratio=0.88))
+    base_coffee = apply_sleepy_palette(load_cropped(SRC_COFFEE, 445, strip_black=True, crop_bottom_ratio=0.86))
 
     im_wink = save_out(base_wink, "wink.png")
     im_stare = save_out(base_stare, "stare.png")
 
     im_angry = save_out(base_angry, "angry.png")
 
-    sweat = tint_rgba(base_stare, 0.94, 0.98, 1.07, sat=0.92)
+    sweat = base_stare.copy()
     gloom = Image.new("RGBA", sweat.size, (0, 0, 0, 0))
     gd = ImageDraw.Draw(gloom)
     for gx, gy0, gy1 in [(112, 58, 142), (128, 48, 134), (144, 62, 138)]:
@@ -373,7 +382,7 @@ def main():
     im_sweat = save_out(sweat, "sweat.png")
     im_sweat_2 = save_out(base_sweat_2, "sweat_2.png")
 
-    sparkle = tint_rgba(base_wink, 1.04, 1.04, 1.05, sat=1.12)
+    sparkle = base_wink.copy()
     sp = Image.new("RGBA", sparkle.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(sp)
     glow = Image.new("RGBA", sparkle.size, (0, 0, 0, 0))
@@ -394,7 +403,7 @@ def main():
     im_sparkle = save_out(sparkle, "sparkle.png")
     im_sparkle_2 = save_out(base_sparkle_2, "sparkle_2.png")
 
-    sleepy = tint_rgba(base_sleepy, 0.92, 0.94, 1.06, sat=0.88)
+    sleepy = base_sleepy.copy()
     zl = Image.new("RGBA", sleepy.size, (0, 0, 0, 0))
     zd = ImageDraw.Draw(zl)
     for txt, pos, sz, col in [
