@@ -60,6 +60,7 @@ impl PetState {
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
+        self.confirm_clear_memory = false;
         self.bubble = None;
         self.ai_dialog_hover = None;
         self.drag_tilt_rad = 0.0;
@@ -223,6 +224,7 @@ impl PetState {
             }
             self.menu_hover = None;
             self.active_slider = None;
+            self.confirm_clear_memory = false;
             StateOutcome {
                 needs_redraw: true,
                 ..Default::default()
@@ -270,6 +272,7 @@ impl PetState {
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
+        self.confirm_clear_memory = false;
         self.last_interaction = Instant::now();
         self.show_message(msg_wake(self.lang()), Mood::Paw, 3)
     }

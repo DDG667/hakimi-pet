@@ -16,7 +16,7 @@ use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
 use crate::core::mood::Mood;
 use crate::core::update::{check_latest_release, UpdateStatus, APP_VERSION};
 use clap::{Parser, Subcommand, ValueEnum};
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 use std::str::FromStr;
 
@@ -333,13 +333,65 @@ fn cmd_status(lang: Language, json: bool) -> ExitCode {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
+    use std::os::unix::io::AsRawFd;
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         return None;
     }
+    let fd = stdin.as_raw_fd();
     let mut buf = Vec::new();
-    if stdin.take(max_bytes as u64).read_to_end(&mut buf).is_err() || buf.is_empty() {
+    let mut chunk = [0u8; 4096];
+    while buf.len() < max_bytes {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // Short timeout prevents hanging forever on an inherited idle pipe.
+        let timeout_ms = if buf.is_empty() { 150 } else { 50 };
+        let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if ready <= 0 {
+            break;
+        }
+        let want = (max_bytes - buf.len()).min(chunk.len());
+        let n = unsafe { libc::read(fd, chunk.as_mut_ptr() as *mut libc::c_void, want) };
+        if n <= 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n as usize]);
+    }
+    if buf.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
+    use std::io::Read;
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = std::io::stdin()
+            .take(max_bytes as u64)
+            .read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let buf = rx
+        .recv_timeout(std::time::Duration::from_millis(200))
+        .ok()?;
+    if buf.is_empty() {
         return None;
     }
     let text = String::from_utf8_lossy(&buf).trim().to_string();
@@ -853,7 +905,11 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             "scale" => {
-                let Some(val) = args.first().and_then(|v| v.parse::<f32>().ok()) else {
+                let Some(val) = args
+                    .first()
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|v| v.is_finite())
+                else {
                     eprintln!("Usage: hakimi-pet config scale <0.6..1.8>");
                     return ExitCode::FAILURE;
                 };

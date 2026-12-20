@@ -385,6 +385,15 @@ mod tests {
             "expected colored border/emoji pixels in bubble, found {warm_color_pixels}"
         );
 
+        // Regression test: very short bubbles ("hi", "OK") must not panic in tail_cx clamp.
+        for short_txt in ["hi", "OK", "!"] {
+            let mut short_pet = PetState::new(16, 12, false, AppConfig::default());
+            short_pet.show_message(short_txt, Mood::Wink, 4);
+            let sf = renderer.compute_frame_layout(&short_pet, 1.6);
+            let s_rgba = renderer.render_frame(&short_pet, &sf, 1.6, 0);
+            assert_eq!(s_rgba.len(), (sf.phys_w * sf.phys_h * 4) as usize);
+        }
+
         // Verify Settings (14), About (5), AiSettings (17), AiProviders (23), AiFormats (7), & AiModels across all 4 languages
         let expected_providers = 1 + crate::core::config::AI_PROVIDERS.len();
         let expected_formats = 1 + crate::core::config::AI_FORMAT_OPTIONS.len();

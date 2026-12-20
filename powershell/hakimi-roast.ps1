@@ -88,7 +88,10 @@ function Invoke-HakimiPoke {
     Start-Process -FilePath $exe.Source -ArgumentList $quoted -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
 }
 
-$script:OriginalHakimiPrompt = $function:prompt
+if (-not $global:_HakimiPromptInstalled) {
+    $global:_HakimiOriginalPrompt = $function:prompt
+    $global:_HakimiPromptInstalled = $true
+}
 $script:HakimiLastHistId = -1
 
 function global:prompt {
@@ -210,8 +213,8 @@ function global:prompt {
             Invoke-HakimiPoke -Text $msg -Mood $mood -Duration 10 -ErrCmd $script:HakimiLastFailCmd -ErrCode $script:HakimiLastFailCode -ErrCwd $script:HakimiLastFailPwd -ErrDetail $msg
         }
     }
-    if ($script:OriginalHakimiPrompt) {
-        & $script:OriginalHakimiPrompt
+    if ($global:_HakimiOriginalPrompt) {
+        & $global:_HakimiOriginalPrompt
     } else {
         "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "
     }

@@ -46,7 +46,9 @@ fn format_ureq_err(err: ureq::Error) -> String {
 }
 
 fn build_agent(cfg: &AiConfig) -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_millis(cfg.timeout_ms));
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout(Duration::from_millis(cfg.timeout_ms))
+        .redirects(0);
     if !cfg.is_loopback_endpoint() {
         builder = builder.try_proxy_from_env(true);
     }

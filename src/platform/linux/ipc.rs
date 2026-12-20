@@ -151,18 +151,42 @@ pub fn send_ipc(req: &IpcRequest) -> Result<Option<String>, String> {
     }
 }
 
+fn is_hakimi_pid(pid: i32) -> bool {
+    if pid <= 0 || unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    if let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe")) {
+        if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with("hakimi-pet") {
+                return true;
+            }
+        }
+    }
+    if let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) {
+        if let Some(first) = cmdline.split(|&b| b == 0).next() {
+            let arg0 = String::from_utf8_lossy(first);
+            if arg0.contains("hakimi-pet") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn is_daemon_running() -> Option<u32> {
     if send_ipc(&IpcRequest::Ping).is_ok() {
         if let Ok(raw) = fs::read_to_string(pid_path()) {
-            if let Ok(pid) = raw.trim().parse::<u32>() {
-                return Some(pid);
+            if let Ok(pid) = raw.trim().parse::<i32>() {
+                if is_hakimi_pid(pid) {
+                    return Some(pid as u32);
+                }
             }
         }
         return Some(0);
     }
     if let Ok(raw) = fs::read_to_string(pid_path()) {
         if let Ok(pid) = raw.trim().parse::<i32>() {
-            if pid > 0 && unsafe { libc::kill(pid, 0) } == 0 {
+            if is_hakimi_pid(pid) {
                 return Some(pid as u32);
             }
         }
@@ -197,6 +221,19 @@ pub fn start_background() -> Result<u32, String> {
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
+            // Close all inherited file descriptors >= 3 so daemon never leaks parent handles.
+            let rc = libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32);
+            if rc != 0 {
+                let max_fd = libc::sysconf(libc::_SC_OPEN_MAX);
+                let limit = if max_fd > 3 && max_fd <= 65536 {
+                    max_fd as libc::c_int
+                } else {
+                    4096
+                };
+                for fd in 3..limit {
+                    libc::close(fd);
+                }
+            }
             Ok(())
         });
     }

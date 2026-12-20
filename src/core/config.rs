@@ -21,12 +21,32 @@ pub const BUBBLE_FADE_OUT_MS: u64 = 220;
 pub const DRAG_CANCEL_DIST_PX: f64 = 10.0;
 pub const TILT_PAD_X: i32 = 12;
 
+fn clamp_finite_2dp(val: f32, default: f32, min: f32, max: f32) -> f32 {
+    let v = if val.is_finite() { val } else { default };
+    (v.clamp(min, max) * 100.0).round() / 100.0
+}
+
+fn serialize_f32_2dp<S>(val: &f32, s: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    let v = if val.is_finite() {
+        ((*val as f64) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    s.serialize_f64(v)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
     pub language: String,
+    #[serde(serialize_with = "serialize_f32_2dp")]
     pub scale: f32,
+    #[serde(serialize_with = "serialize_f32_2dp")]
     pub normal_opacity: f32,
+    #[serde(serialize_with = "serialize_f32_2dp")]
     pub stealth_opacity: f32,
     pub idle_sleep_sec: u64,
     pub gpu_alert_temp: i32,
@@ -399,6 +419,7 @@ pub struct AiConfig {
     pub persona: String,
     pub timeout_ms: u64,
     pub cooldown_sec: u64,
+    #[serde(serialize_with = "serialize_f32_2dp")]
     pub poke_chance: f32,
     pub memory_turns: usize,
     pub memory_unlimited: bool,
@@ -449,7 +470,7 @@ impl AiConfig {
         self.model = self.model.trim().to_string();
         self.timeout_ms = self.timeout_ms.clamp(2_000, 60_000);
         self.cooldown_sec = self.cooldown_sec.clamp(10, 600);
-        self.poke_chance = (self.poke_chance.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        self.poke_chance = clamp_finite_2dp(self.poke_chance, 0.35, 0.0, 1.0);
         self.memory_turns = self.memory_turns.min(500);
         self.memory_context_chars = self.memory_context_chars.clamp(4_000, 512_000);
         self.memory_summary_chars = self.memory_summary_chars.clamp(400, 32_000);
@@ -619,11 +640,15 @@ impl AiConfig {
     }
 
     pub fn apply_provider_preset(&mut self, id: &str) {
+        let prev = normalize_provider_id(&self.provider);
         let norm = normalize_provider_id(id);
         let preset = AI_PROVIDERS
             .iter()
             .find(|p| p.id == norm)
             .unwrap_or(&AI_PROVIDERS[AI_PROVIDERS.len() - 1]);
+        if prev != preset.id {
+            self.api_key.clear();
+        }
         self.provider = preset.id.to_string();
         if preset.id == "custom" {
             self.api_format = "auto".to_string();
@@ -803,10 +828,13 @@ impl AiConfig {
                 }
             }
         }
-        if matches!(
-            self.resolved_protocol(),
-            AiProtocol::OpenAi | AiProtocol::OpenAiResponses
-        ) {
+        let prov = normalize_provider_id(&self.provider);
+        if matches!(prov, "openai" | "custom")
+            && matches!(
+                self.resolved_protocol(),
+                AiProtocol::OpenAi | AiProtocol::OpenAiResponses
+            )
+        {
             if let Ok(v) = std::env::var("OPENAI_API_KEY") {
                 let trimmed = v.trim();
                 if !trimmed.is_empty() {
@@ -876,9 +904,9 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn clamp(&mut self) {
         self.language = Language::normalize_config_spec(&self.language);
-        self.scale = (self.scale.clamp(0.6, 1.8) * 100.0).round() / 100.0;
-        self.normal_opacity = (self.normal_opacity.clamp(0.40, 1.0) * 100.0).round() / 100.0;
-        self.stealth_opacity = (self.stealth_opacity.clamp(0.15, 0.70) * 100.0).round() / 100.0;
+        self.scale = clamp_finite_2dp(self.scale, 1.0, 0.6, 1.8);
+        self.normal_opacity = clamp_finite_2dp(self.normal_opacity, 1.0, 0.40, 1.0);
+        self.stealth_opacity = clamp_finite_2dp(self.stealth_opacity, 0.36, 0.15, 0.70);
         self.idle_sleep_sec = self.idle_sleep_sec.clamp(30, 3600);
         self.gpu_alert_temp = self.gpu_alert_temp.clamp(55, 105);
         self.ram_alert_pct = self.ram_alert_pct.clamp(50, 99);
@@ -1405,9 +1433,31 @@ mod tests {
         ai.cycle_memory_turns(false);
         assert_eq!(ai.memory_turns, 0);
 
+        ai.api_key = "sk-old-secret".to_string();
         ai.apply_provider_preset("zhipu-coding");
         assert_eq!(ai.provider, "zhipu-coding");
+        assert!(ai.api_key.is_empty());
         assert_eq!(ai.base_url, "https://open.bigmodel.cn/api/coding/paas/v4");
+
+        // Re-applying same provider preserves api_key
+        ai.api_key = "sk-zhipu-keep".to_string();
+        ai.apply_provider_preset("zhipu-coding");
+        assert_eq!(ai.api_key, "sk-zhipu-keep");
+
+        // NaN floats fall back to safe defaults and serialize cleanly without f32 noise
+        let mut nan_cfg = AppConfig {
+            scale: f32::NAN,
+            normal_opacity: f32::INFINITY,
+            stealth_opacity: 0.38,
+            ..AppConfig::default()
+        };
+        nan_cfg.ai.poke_chance = f32::NAN;
+        nan_cfg.clamp();
+        assert_eq!(nan_cfg.scale, 1.0);
+        assert_eq!(nan_cfg.normal_opacity, 1.0);
+        assert_eq!(nan_cfg.ai.poke_chance, 0.35);
+        let toml_out = toml::to_string_pretty(&nan_cfg).unwrap();
+        assert!(toml_out.contains("stealth_opacity = 0.38\n"));
 
         ai.apply_provider_preset("gemini");
         assert_eq!(ai.provider, "gemini");

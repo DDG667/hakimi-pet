@@ -196,24 +196,42 @@ pub fn open_config_file(path: &std::path::Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
+fn shell_execute_open(target: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let mut verb: Vec<u16> = "open".encode_utf16().collect();
+    verb.push(0);
+    let mut file: Vec<u16> = target.encode_utf16().collect();
+    file.push(0);
+
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if res <= 32 {
+        Err(format!("ShellExecuteW failed with code {res}"))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub fn open_config_file(path: &std::path::Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(path)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("open config failed: {e}"))
+    shell_execute_open(&path.to_string_lossy())
 }
 
 #[cfg(target_os = "linux")]
 pub fn open_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("refused to open non-http(s) URL".to_string());
+    }
     use std::process::{Command, Stdio};
     Command::new("xdg-open")
         .arg(url)
@@ -227,17 +245,8 @@ pub fn open_url(url: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 pub fn open_url(url: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(url)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("open url failed: {e}"))
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("refused to open non-http(s) URL".to_string());
+    }
+    shell_execute_open(url)
 }

@@ -341,6 +341,10 @@ fn ai_settings_page_clipboard_and_connection_test_work() {
     pet.apply_slider_value(SliderKind::AiCooldown, 0.5);
     assert!((150..=160).contains(&pet.config.ai.cooldown_sec));
 
+    // Provider switches cleared the old key to prevent cross-provider leakage; paste key for new provider.
+    assert!(pet.config.ai.api_key.is_empty());
+    pet.apply_clipboard_ai_text(Ok("sk-newprovider123456".to_string()));
+
     // Explicit test bypasses ai.enabled == false and cooldown
     assert!(!pet.config.ai.enabled);
     let test_out = pet.execute_menu_action(MenuAction::TestAiConnection);

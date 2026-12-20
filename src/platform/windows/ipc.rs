@@ -239,6 +239,13 @@ pub fn stop_daemon() -> Result<bool, String> {
         return Ok(false);
     }
     let _ = send_ipc(&IpcRequest::Quit);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while std::time::Instant::now() < deadline {
+        if is_daemon_running().is_none() {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     Ok(true)
 }
 

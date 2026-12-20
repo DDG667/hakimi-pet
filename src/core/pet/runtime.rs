@@ -91,6 +91,7 @@ impl PetState {
                 self.menu_open = false;
                 self.menu_hover = None;
                 self.active_slider = None;
+                self.confirm_clear_memory = false;
                 self.ai_dialog_hover = None;
             }
             return StateOutcome {

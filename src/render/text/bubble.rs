@@ -56,10 +56,13 @@ impl TextRenderer {
 
         let box_x = shadow;
         let box_y = if above { shadow } else { shadow + tail_h };
-        let tail_cx = (tail_x_logical * scale).clamp(
-            box_x + radius + 8.0 * scale,
-            box_x + box_w - radius - 8.0 * scale,
-        );
+        let min_tail = box_x + radius + 8.0 * scale;
+        let max_tail = box_x + box_w - radius - 8.0 * scale;
+        let tail_cx = if min_tail <= max_tail {
+            (tail_x_logical * scale).clamp(min_tail, max_tail)
+        } else {
+            box_x + box_w * 0.5
+        };
 
         draw_soft_shadow(
             &mut pixmap,
