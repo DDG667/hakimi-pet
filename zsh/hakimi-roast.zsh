@@ -122,8 +122,14 @@ hakimi-roast() {
 }
 
 _hakimi_poke_pet() {
-    local sock="/tmp/hakimi_pet_${UID}.sock"
-    [[ -S "$sock" ]] || return 0
+    local sock=""
+    if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR}/hakimi_pet_${UID}.sock" ]]; then
+        sock="${XDG_RUNTIME_DIR}/hakimi_pet_${UID}.sock"
+    elif [[ -S "/tmp/hakimi_pet_${UID}.sock" ]]; then
+        sock="/tmp/hakimi_pet_${UID}.sock"
+    else
+        return 0
+    fi
     local msg="$1"
     local mood="${2:-stare}"
     local dur="${3:-6}"
