@@ -24,6 +24,16 @@ pub struct Renderer {
     canvas: Pixmap,
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_heap_to_os() {
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn release_heap_to_os() {}
+
 impl Renderer {
     pub fn new() -> Self {
         Self {
@@ -35,6 +45,9 @@ impl Renderer {
 
     pub fn compute_frame_layout(&mut self, pet: &PetState, monitor_scale: f64) -> FrameLayout {
         if pet.is_hidden() {
+            if self.text.trim_unused_caches(false, false, false) {
+                release_heap_to_os();
+            }
             let layout = pet.compute_layout(None, None, None);
             return FrameLayout {
                 layout,
@@ -44,6 +57,15 @@ impl Renderer {
                 phys_w: 1,
                 phys_h: 1,
             };
+        }
+
+        let keep_bubble = pet.ai_dialog.is_none() && pet.bubble.is_some();
+        let keep_dialog = !pet.menu_open && !pet.stealth && pet.ai_dialog.is_some();
+        if self
+            .text
+            .trim_unused_caches(keep_bubble, pet.menu_open, keep_dialog)
+        {
+            release_heap_to_os();
         }
 
         let av = pet.avatar_size();

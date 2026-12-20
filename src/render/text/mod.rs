@@ -149,7 +149,6 @@ fn load_essential_font_system() -> FontSystem {
         "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
         "/usr/share/fonts/noto/NotoColorEmoji.ttf",
     ];
 
@@ -204,6 +203,39 @@ impl TextRenderer {
         }
     }
 
+    pub fn trim_unused_caches(
+        &mut self,
+        keep_bubble: bool,
+        keep_menu: bool,
+        keep_dialog: bool,
+    ) -> bool {
+        let mut freed = false;
+        let mut freed_large = false;
+        if !keep_bubble && !self.bubble_cache.is_empty() {
+            self.bubble_cache.clear();
+            self.bubble_cache.shrink_to_fit();
+            freed = true;
+        }
+        if !keep_menu && !self.menu_cache.is_empty() {
+            self.menu_cache.clear();
+            self.menu_cache.shrink_to_fit();
+            self.last_menu_key = None;
+            freed = true;
+            freed_large = true;
+        }
+        if !keep_dialog && !self.dialog_cache.is_empty() {
+            self.dialog_cache.clear();
+            self.dialog_cache.shrink_to_fit();
+            self.last_dialog_key = None;
+            freed = true;
+            freed_large = true;
+        }
+        if freed_large {
+            self.swash_cache = SwashCache::new();
+        }
+        freed
+    }
+
     pub fn last_cached_menu(&self) -> Option<&CachedMenu> {
         self.last_menu_key
             .as_ref()
@@ -234,9 +266,7 @@ impl TextRenderer {
         };
         if !self.dialog_cache.contains_key(&key) {
             let dlg = self.render_ai_dialog(input, scale as f32);
-            if self.dialog_cache.len() > 8 {
-                self.dialog_cache.clear();
-            }
+            self.dialog_cache.clear();
             self.dialog_cache.insert(key.clone(), dlg);
         }
         self.last_dialog_key = Some(key.clone());
@@ -277,7 +307,7 @@ impl TextRenderer {
         };
         if !self.bubble_cache.contains_key(&key) {
             let graphic = self.render_bubble(&clipped, style, above, tail_x as f32, scale as f32);
-            if self.bubble_cache.len() > 32 {
+            if self.bubble_cache.len() >= 2 {
                 self.bubble_cache.clear();
             }
             self.bubble_cache.insert(key.clone(), graphic);
@@ -333,9 +363,7 @@ impl TextRenderer {
                 MenuPage::AiModels => self.render_ai_models(input, scale as f32),
                 MenuPage::About => self.render_about(input, scale as f32),
             };
-            if self.menu_cache.len() > 24 {
-                self.menu_cache.clear();
-            }
+            self.menu_cache.clear();
             self.menu_cache.insert(key.clone(), menu);
         }
         self.last_menu_key = Some(key.clone());
