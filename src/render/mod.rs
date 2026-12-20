@@ -59,6 +59,7 @@ impl Renderer {
                 pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
                 hovered_idx: pet.menu_hover,
                 ai_memory_used: pet.ai_memory_used_turns(),
+                update_status: &pet.update_status,
             };
             let m = self.text.get_menu(&input, monitor_scale);
             (
@@ -203,6 +204,7 @@ impl Renderer {
                         pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
                         hovered_idx: pet.menu_hover,
                         ai_memory_used: pet.ai_memory_used_turns(),
+                        update_status: &pet.update_status,
                     };
                     let m = self.text.get_menu(&input, monitor_scale);
                     self.canvas.draw_pixmap(
@@ -289,7 +291,7 @@ mod tests {
             "expected colored border/emoji pixels in bubble, found {warm_color_pixels}"
         );
 
-        // Verify Settings (12), AiSettings (17), AiProviders (23), AiFormats (7), & AiModels across all 4 languages
+        // Verify Settings (13), About (5), AiSettings (17), AiProviders (23), AiFormats (7), & AiModels across all 4 languages
         let expected_providers = 1 + crate::core::config::AI_PROVIDERS.len();
         let expected_formats = 1 + crate::core::config::AI_FORMAT_OPTIONS.len();
         let expected_models = 2 + pet.config.ai.selectable_models().len();
@@ -297,9 +299,15 @@ mod tests {
             pet.config.language = lang_code.to_string();
             pet.menu_page = MenuPage::Settings;
             let settings_frame = renderer.compute_frame_layout(&pet, 1.6);
-            assert_eq!(settings_frame.menu_targets.len(), 12);
+            assert_eq!(settings_frame.menu_targets.len(), 13);
             let s_rgba = renderer.render_frame(&pet, &settings_frame, 1.6, 0);
             assert_eq!(s_rgba.len(), (settings_frame.phys_w * settings_frame.phys_h * 4) as usize);
+
+            pet.menu_page = MenuPage::About;
+            let about_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(about_frame.menu_targets.len(), 5);
+            let ab_rgba = renderer.render_frame(&pet, &about_frame, 1.6, 0);
+            assert_eq!(ab_rgba.len(), (about_frame.phys_w * about_frame.phys_h * 4) as usize);
 
             pet.menu_page = MenuPage::AiSettings;
             let ai_frame = renderer.compute_frame_layout(&pet, 1.6);

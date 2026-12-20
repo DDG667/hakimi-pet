@@ -2,6 +2,14 @@ use crate::core::mood::Mood;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedCmdContext {
+    pub cmd: String,
+    pub exit_code: i32,
+    pub cwd: String,
+    pub local_hint: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum IpcRequest {
     Quit,
@@ -11,6 +19,7 @@ pub enum IpcRequest {
         text: String,
         mood: Mood,
         duration: u64,
+        err_ctx: Option<FailedCmdContext>,
     },
     Stealth(Option<bool>),
     Pomodoro {
@@ -36,6 +45,10 @@ struct RawIpcPayload {
     mins: Option<u64>,
     scale: Option<f32>,
     language: Option<String>,
+    err_cmd: Option<String>,
+    err_code: Option<i32>,
+    err_cwd: Option<String>,
+    err_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -126,10 +139,28 @@ impl IpcRequest {
                         .and_then(|s| Mood::from_str(s).ok())
                         .unwrap_or(Mood::Wink);
                     let duration = p.duration.unwrap_or(6).clamp(2, 60) as u64;
+                    let err_ctx = p
+                        .err_cmd
+                        .map(|c| c.trim().to_string())
+                        .filter(|c| !c.is_empty())
+                        .map(|cmd| FailedCmdContext {
+                            cmd,
+                            exit_code: p.err_code.unwrap_or(1),
+                            cwd: p
+                                .err_cwd
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| ".".to_string()),
+                            local_hint: p
+                                .err_detail
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                        });
                     return Ok(IpcRequest::Say {
                         text,
                         mood,
                         duration,
+                        err_ctx,
                     });
                 }
                 other => return Err(format!("unknown cmd: {other}")),
@@ -147,10 +178,28 @@ impl IpcRequest {
                 .and_then(|s| Mood::from_str(s).ok())
                 .unwrap_or(Mood::Wink);
             let duration = p.duration.unwrap_or(6).clamp(2, 60) as u64;
+            let err_ctx = p
+                .err_cmd
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty())
+                .map(|cmd| FailedCmdContext {
+                    cmd,
+                    exit_code: p.err_code.unwrap_or(1),
+                    cwd: p
+                        .err_cwd
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| ".".to_string()),
+                    local_hint: p
+                        .err_detail
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                });
             return Ok(IpcRequest::Say {
                 text,
                 mood,
                 duration,
+                err_ctx,
             });
         }
 
@@ -181,12 +230,23 @@ impl IpcRequest {
                 text,
                 mood,
                 duration,
-            } => serde_json::json!({
-                "text": text,
-                "mood": mood.as_str(),
-                "duration": duration,
-            })
-            .to_string(),
+                err_ctx,
+            } => {
+                let mut val = serde_json::json!({
+                    "text": text,
+                    "mood": mood.as_str(),
+                    "duration": duration,
+                });
+                if let (Some(ctx), Some(obj)) = (err_ctx, val.as_object_mut()) {
+                    obj.insert("err_cmd".to_string(), serde_json::Value::String(ctx.cmd.clone()));
+                    obj.insert("err_code".to_string(), serde_json::json!(ctx.exit_code));
+                    obj.insert("err_cwd".to_string(), serde_json::Value::String(ctx.cwd.clone()));
+                    if let Some(h) = &ctx.local_hint {
+                        obj.insert("err_detail".to_string(), serde_json::Value::String(h.clone()));
+                    }
+                }
+                val.to_string()
+            }
         }
     }
 
@@ -242,9 +302,22 @@ mod tests {
             Ok(IpcRequest::Say {
                 text: "喵！".to_string(),
                 mood: Mood::Sparkle,
-                duration: 5
+                duration: 5,
+                err_ctx: None,
             })
         );
+        let err_req = IpcRequest::Say {
+            text: "cargo test failed".to_string(),
+            mood: Mood::Cry,
+            duration: 10,
+            err_ctx: Some(FailedCmdContext {
+                cmd: "cargo test".to_string(),
+                exit_code: 101,
+                cwd: "/tmp/proj".to_string(),
+                local_hint: Some("red assertion".to_string()),
+            }),
+        };
+        assert_eq!(IpcRequest::parse_json(&err_req.to_json()), Ok(err_req));
         assert_eq!(
             IpcRequest::parse_json(r#"{"cmd":"stealth"}"#),
             Ok(IpcRequest::Stealth(None))

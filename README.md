@@ -40,7 +40,7 @@
   - 支持拖动惯性倾斜、切表情 Q 弹缩放、听歌节拍晃动及带指向小尾巴的淡入淡出气泡；**永不抢占当前窗口键盘焦点**，可见区域之外完全点击穿透。
 - **Tokyo Night Storm + Material 3 双页右键控制中心**：
   - **快捷面板**：顶部实时 GPU/CPU 温度、内存与番茄钟胶囊 + 2×2 快捷瓷贴（透明打盹 / 随机动作 / 番茄钟 / 偏好设置）+ 终端吐槽开关 + 归位 / 下班按钮。
-  - **设置页**：一键切换四语（`简体中文` / `繁體中文` / `English` / `日本語`），实时拖动或滚轮微调**缩放尺寸（0.6x–1.8x）**、**正常透明度**与**打盹透明度**，开关**全屏自动隐身**、**切歌播报**、**深夜催睡提醒**与**微动效**，即时原子写入 `config.toml`。
+  - **设置页**：一键切换四语（`简体中文` / `繁體中文` / `English` / `日本語`），实时拖动或滚轮微调**缩放尺寸（0.6x–1.8x）**、**正常透明度**与**打盹透明度**，开关**全屏自动隐身**、**切歌播报**、**深夜催睡提醒**与**微动效**，并内置 **关于（About）** 页（展示作者、仓库、当前版本与一键 GitHub 检测更新），即时原子写入 `config.toml`。
 - **全屏自动隐身 & 全栈媒体/硬件感知**：
   - Linux 通过 `zwlr_foreign_toplevel_manager_v1` 监听全屏游戏/视频，自动彻底隐藏并释放输入区域，退出全屏无感恢复。
   - Linux 联合监听 **D-Bus MPRIS** 与 **PipeWire/PulseAudio（`pactl subscribe` + `pw-dump` 兜底）**，Windows 联合监听 **WinRT SMTC + WASAPI 活动音频会话**——`mpv` 等无 MPRIS/SMTC 的播放器也能自动戴耳机切入 `music` 摇摆。
@@ -191,6 +191,7 @@ export HAKIMI_AI_API_KEY="sk-..."       # 优先读取此环境变量，或 OPEN
   - **「测试」**：一键发起实时连通性测试并在桌宠气泡显示结果或具体报错。
   - **滑块与触发器芯片**：直接调节戳宠 AI 概率、全局冷却，以及戳宠/切歌/告警/番茄/深夜 5 个独立开关。
 - **按需终端问答 & 排错**：
+  - **点击报错气泡一键求助 AI**：终端命令翻车弹出吐槽气泡后，直接左键点击气泡即可调用 AI 分析报错原因与修复命令（即使关闭了日常自动 AI 陪伴也可用，结果会同步写入终端 `chat` 记忆）；诊断完成后再点一次结果气泡即可将完整修复方案复制到剪贴板。
   - `hakimi-fix` / `hfix`：针对上一条失败命令向 AI 询问根因与修复命令（支持追加说明或管道日志）。
   - `hakimi-ask <问题>` / `hask <问题>`：直接向桌宠提问并支持 stdin 上下文（如 `git diff | hask 帮我检查改动`）。
 
@@ -207,6 +208,7 @@ hakimi-pet say "台词内容" sparkle 6
 hakimi-pet stealth [on|off|toggle]
 hakimi-pet pomodoro [start|stop|toggle|status] [分钟数]
 hakimi-pet autostart [enable|disable|status]
+hakimi-pet update
 hakimi-pet config [show|path|reset|reload|scale <0.6..1.8>|lang <zh-CN|zh-TW|en|ja|auto>]
 hakimi-pet config ai [status|on|off|providers|provider <id>|format <auto|openai|openai-responses|anthropic|gemini|ollama>|model <name>|url <base_url>|key <key>|memory [status|<0..20>|ttl <mins>|clear]|test]
 hakimi-pet ask [--new] [--no-memory] [--no-pet] [--json] "<问题>"

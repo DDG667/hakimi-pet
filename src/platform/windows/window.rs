@@ -8,6 +8,7 @@ use crate::core::config::{
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_tray_tip, msg_welcome};
 use crate::core::mood::Mood;
 use crate::core::pet::{MenuAction, PetState, Rect, SliderKind, StateOutcome};
+use crate::core::update::{UpdateStatus, check_latest_release};
 use crate::platform::TrackInfo;
 use crate::platform::windows::ipc::{IpcEvent, SingleInstanceGuard, spawn_ipc_server};
 use crate::platform::windows::media::spawn_media_listener;
@@ -58,6 +59,7 @@ enum WinMsg {
     Ipc(IpcEvent),
     Media(bool, Option<TrackInfo>),
     AiCompleted(AiResult),
+    UpdateChecked(UpdateStatus),
 }
 
 struct WinApp {
@@ -294,6 +296,28 @@ impl WinApp {
         if out.clear_ai_memory {
             clear_all_memory();
         }
+        if let Some(clip) = out.copy_to_clipboard {
+            let _ = crate::platform::write_clipboard_text(&clip);
+        }
+        if let Some(url) = out.open_url {
+            let _ = crate::platform::open_url(&url);
+        }
+        if out.check_update {
+            let upd_tx = self.tx.clone();
+            let upd_hwnd = self.hwnd_slot.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-update".to_string())
+                .spawn(move || {
+                    let status = check_latest_release();
+                    let _ = upd_tx.send(WinMsg::UpdateChecked(status));
+                    let h = upd_hwnd.load(Ordering::Relaxed);
+                    if h != 0 {
+                        unsafe {
+                            PostMessageW(h as HWND, WM_APP_IPC, 0, 0);
+                        }
+                    }
+                });
+        }
         if out.toggle_roast {
             self.pet.roast_disabled = toggle_roast_disabled();
             let msg = msg_roast_toggled(self.pet.lang(), self.pet.roast_disabled);
@@ -486,6 +510,10 @@ impl WinApp {
                     let out = self.pet.on_ai_result(res);
                     self.apply_outcome(out);
                 }
+                WinMsg::UpdateChecked(status) => {
+                    let out = self.pet.on_update_checked(status);
+                    self.apply_outcome(out);
+                }
             }
         }
     }
@@ -620,7 +648,7 @@ unsafe extern "system" fn wnd_proc(
             }
             if let Some(br) = app.last_bubble_rect {
                 if br.contains(lx, ly) {
-                    let out = app.pet.hide_bubble();
+                    let out = app.pet.on_bubble_click();
                     app.apply_outcome(out);
                     return 0;
                 }
@@ -690,7 +718,8 @@ unsafe extern "system" fn wnd_proc(
                     app.render_layered();
                 }
             } else {
-                app.hover_cursor = false;
+                app.hover_cursor = app.pet.bubble_is_actionable()
+                    && app.last_bubble_rect.is_some_and(|br| br.contains(lx, ly));
             }
             0
         }

@@ -12,8 +12,9 @@ use crate::core::config::{
     AI_PROVIDERS, AiConfig, ApiKeySource, AppConfig, config_path, load_config, save_config,
 };
 use crate::core::i18n::{Language, msg_ai_thinking};
-use crate::core::ipc::{IpcRequest, StatusResponse};
+use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
 use crate::core::mood::Mood;
+use crate::core::update::{APP_VERSION, UpdateStatus, check_latest_release};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
@@ -53,8 +54,16 @@ enum Cmd {
         #[arg(default_value = "wink")]
         mood: String,
     },
-    /// Show speech bubble with optional mood and duration
+    /// Show speech bubble with optional mood, duration, and failed command context
     Say {
+        #[arg(long, allow_hyphen_values = true)]
+        err_cmd: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        err_code: Option<i32>,
+        #[arg(long, allow_hyphen_values = true)]
+        err_cwd: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        err_detail: Option<String>,
         #[arg(default_value = "喵？")]
         text: String,
         #[arg(default_value = "wink")]
@@ -134,6 +143,8 @@ enum Cmd {
         #[arg(trailing_var_arg = true)]
         note: Vec<String>,
     },
+    /// Check GitHub Releases for a newer version
+    Update,
     /// Run desktop pet daemon in foreground
     Run,
 }
@@ -370,6 +381,7 @@ fn cmd_ai_finish(
                     text: reply.bubble.clone(),
                     mood: reply.mood,
                     duration: 8,
+                    err_ctx: None,
                 });
             }
             if json {
@@ -399,6 +411,7 @@ fn cmd_ai_finish(
                     text: short_err.to_string(),
                     mood: Mood::Sweat,
                     duration: 5,
+                    err_ctx: None,
                 });
             }
             eprintln!("hakimi-pet AI error: {e}");
@@ -460,6 +473,7 @@ fn cmd_ask(
             text: msg_ai_thinking(lang),
             mood: Mood::Think,
             duration: dur,
+            err_ctx: None,
         });
     }
     let user_prompt = build_ask_user_prompt(&prompt, context.as_deref());
@@ -548,6 +562,7 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
             text: msg_ai_thinking(lang),
             mood: Mood::Think,
             duration: dur,
+            err_ctx: None,
         });
     }
     let diag_input = DiagnoseInput {
@@ -601,6 +616,30 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Cmd::Update => match check_latest_release() {
+            UpdateStatus::UpToDate { latest } => {
+                println!(
+                    "{}",
+                    crate::core::i18n::msg_update_up_to_date(lang, &latest)
+                );
+                println!("  current: v{APP_VERSION}");
+                ExitCode::SUCCESS
+            }
+            UpdateStatus::Available { latest, url } => {
+                println!(
+                    "{}",
+                    crate::core::i18n::msg_update_available(lang, &latest)
+                );
+                println!("  current: v{APP_VERSION} -> latest: {latest}");
+                println!("  release: {url}");
+                ExitCode::SUCCESS
+            }
+            UpdateStatus::Error(e) => {
+                eprintln!("hakimi-pet update check failed: {e}");
+                ExitCode::FAILURE
+            }
+            _ => ExitCode::SUCCESS,
+        },
         Cmd::Start => cmd_start(lang),
         Cmd::Stop => cmd_stop(lang),
         Cmd::Restart => {
@@ -630,15 +669,34 @@ fn main() -> ExitCode {
             }
         },
         Cmd::Say {
+            err_cmd,
+            err_code,
+            err_cwd,
+            err_detail,
             text,
             mood,
             duration,
         } => {
             let parsed_mood = Mood::from_str(&mood).unwrap_or(Mood::Wink);
+            let err_ctx = err_cmd
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty())
+                .map(|cmd| FailedCmdContext {
+                    cmd,
+                    exit_code: err_code.unwrap_or(1),
+                    cwd: err_cwd
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| ".".to_string()),
+                    local_hint: err_detail
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                });
             let _ = platform::send_ipc_or_ignore(&IpcRequest::Say {
                 text,
                 mood: parsed_mood,
                 duration: duration.clamp(2, 60),
+                err_ctx,
             });
             ExitCode::SUCCESS
         }

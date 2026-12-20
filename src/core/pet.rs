@@ -10,16 +10,19 @@ use crate::core::config::{
     LATE_NIGHT_COOLDOWN_SEC, MANUAL_POSE_GRACE_SEC, TILT_PAD_X, local_hour_minute,
 };
 use crate::core::i18n::{
-    self, Language, format_hw_summary, msg_ai_clipboard_invalid, msg_ai_key_pasted,
-    msg_ai_memory_cleared, msg_ai_model_clipboard_invalid, msg_ai_model_pasted,
-    msg_ai_not_configured_hint, msg_ai_test_failed, msg_ai_testing, msg_ai_thinking,
-    msg_ai_toggled, msg_ai_url_pasted, msg_drag_drop, msg_gpu_hot, msg_late_night,
-    msg_now_playing, msg_pomo_cancel, msg_pomo_done, msg_pomo_start, msg_pomo_stop,
-    msg_ram_high, msg_reset_pos, msg_wake,
+    self, Language, format_hw_summary, msg_ai_clipboard_invalid, msg_ai_copied,
+    msg_ai_diagnosing, msg_ai_key_pasted, msg_ai_memory_cleared, msg_ai_model_clipboard_invalid,
+    msg_ai_model_pasted, msg_ai_not_configured_hint, msg_ai_test_failed, msg_ai_testing,
+    msg_ai_thinking, msg_ai_toggled, msg_ai_url_pasted, msg_bubble_ask_ai_hint,
+    msg_bubble_copy_hint, msg_gpu_hot, msg_late_night, msg_now_playing, msg_pomo_cancel,
+    msg_pomo_done, msg_pomo_start, msg_pomo_stop, msg_ram_high, msg_reset_pos,
+    msg_update_available, msg_update_failed, msg_update_up_to_date, msg_wake,
+    pick_drag_drop_reaction,
 };
-use crate::core::ipc::{IpcRequest, StatusResponse};
+use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
 use crate::core::mood::{AWAKE_IDLE_MOODS, ALL_MOODS, BubbleStyle, Mood};
 use crate::core::quips::pick_short_click_quip;
+use crate::core::update::{APP_RELEASES_URL, APP_REPO_URL, UpdateStatus};
 use crate::platform::{HwStatus, TrackInfo};
 use std::time::{Duration, Instant};
 
@@ -52,6 +55,7 @@ pub enum MenuPage {
     AiProviders,
     AiFormats,
     AiModels,
+    About,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -105,6 +109,17 @@ pub enum MenuAction {
     ToggleAiReactAlerts,
     ToggleAiReactPomodoro,
     ToggleAiReactLateNight,
+    OpenAbout,
+    OpenRepoUrl,
+    OpenReleaseUrl,
+    CheckUpdate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BubbleAction {
+    Diagnose(FailedCmdContext),
+    CopyText(String),
+    OpenUrl(String),
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +129,7 @@ pub struct BubbleState {
     pub shown_at: Instant,
     pub expires_at: Instant,
     pub fading_out_at: Option<Instant>,
+    pub action: Option<BubbleAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +163,9 @@ pub struct StateOutcome {
     pub paste_ai_clipboard: bool,
     pub paste_ai_model_clipboard: bool,
     pub open_config_file: bool,
+    pub copy_to_clipboard: Option<String>,
+    pub check_update: bool,
+    pub open_url: Option<String>,
 }
 
 pub struct PetState {
@@ -194,6 +213,8 @@ pub struct PetState {
     pub last_ai_call: Option<Instant>,
     pub ai_history: Vec<ChatMessage>,
     pub ai_session_id: String,
+    pub last_drag_quip: Option<&'static str>,
+    pub update_status: UpdateStatus,
 }
 
 impl PetState {
@@ -240,6 +261,8 @@ impl PetState {
             last_ai_call: None,
             ai_history: Vec::new(),
             ai_session_id: generate_opencode_session_id(),
+            last_drag_quip: None,
+            update_status: UpdateStatus::Idle,
         };
         state.clamp_margins();
         state
@@ -316,12 +339,79 @@ impl PetState {
         self.show_message_inner(text, mood, duration_secs, true)
     }
 
+    pub fn bubble_is_actionable(&self) -> bool {
+        self.bubble
+            .as_ref()
+            .is_some_and(|b| b.action.is_some() && b.fading_out_at.is_none())
+    }
+
+    pub fn on_bubble_click(&mut self) -> StateOutcome {
+        if self.stealth {
+            return StateOutcome::default();
+        }
+        let action = self.bubble.as_ref().and_then(|b| b.action.clone());
+        match action {
+            None => self.hide_bubble(),
+            Some(BubbleAction::CopyText(text)) => {
+                let mut out = self.show_message(msg_ai_copied(self.lang()), Mood::Sparkle, 4);
+                out.copy_to_clipboard = Some(text);
+                out
+            }
+            Some(BubbleAction::OpenUrl(url)) => {
+                let mut out = self.hide_bubble();
+                out.open_url = Some(url);
+                out
+            }
+            Some(BubbleAction::Diagnose(ctx)) => {
+                let lang = self.lang();
+                if !self.config.ai.is_configured() {
+                    return self.show_message(msg_ai_not_configured_hint(lang), Mood::Think, 5);
+                }
+                self.cancel_pending_ai();
+                let id = self.ai_seq;
+                self.ai_in_flight_id = Some(id);
+                let think_dur = (self.config.ai.timeout_ms / 1000 + 2).clamp(5, 60);
+                let mut out =
+                    self.show_message_inner(msg_ai_diagnosing(lang), Mood::Think, think_dur, false);
+                out.ai_request = Some(AiRequest {
+                    id,
+                    lang,
+                    trigger: AiTrigger::DiagnoseBubble {
+                        command: ctx.cmd,
+                        exit_code: ctx.exit_code,
+                        cwd: ctx.cwd,
+                        local_hint: ctx.local_hint,
+                    },
+                    fallback_text: msg_ai_test_failed(lang),
+                    fallback_mood: Mood::Sweat,
+                    duration_secs: 12,
+                    showed_thinking: true,
+                    config: self.config.ai.clone(),
+                    history: Vec::new(),
+                    session_id: generate_opencode_session_id(),
+                });
+                out
+            }
+        }
+    }
+
     fn show_message_inner(
         &mut self,
         text: impl Into<String>,
         mood: Mood,
         duration_secs: u64,
         cancel_ai: bool,
+    ) -> StateOutcome {
+        self.show_message_with_action(text, mood, duration_secs, cancel_ai, None)
+    }
+
+    fn show_message_with_action(
+        &mut self,
+        text: impl Into<String>,
+        mood: Mood,
+        duration_secs: u64,
+        cancel_ai: bool,
+        action: Option<BubbleAction>,
     ) -> StateOutcome {
         let mut out = StateOutcome::default();
         if self.stealth {
@@ -342,6 +432,7 @@ impl PetState {
             shown_at: now,
             expires_at: now + dur,
             fading_out_at: None,
+            action,
         });
         out.needs_redraw = true;
         out.bubble_timeout = Some(dur);
@@ -449,6 +540,23 @@ impl PetState {
             return StateOutcome::default();
         }
         match res.reply {
+            Ok(reply) if res.is_diagnose_bubble => {
+                let copy_payload = reply
+                    .detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| reply.bubble.clone());
+                let display = format!("{}\n{}", reply.bubble, msg_bubble_copy_hint(self.lang()));
+                self.show_message_with_action(
+                    display,
+                    reply.mood,
+                    res.duration_secs.max(12),
+                    false,
+                    Some(BubbleAction::CopyText(copy_payload)),
+                )
+            }
             Ok(reply) => {
                 let mut save_mem = false;
                 if !res.is_test && self.config.ai.memory_turns > 0 {
@@ -482,7 +590,7 @@ impl PetState {
                 } else {
                     res.duration_secs
                 };
-                let text = if res.is_test {
+                let text = if res.is_test || res.is_diagnose_bubble {
                     let clean: String = err_msg.split_whitespace().collect::<Vec<_>>().join(" ");
                     let short = if clean.chars().count() > 54 {
                         let mut s: String = clean.chars().take(53).collect();
@@ -656,7 +764,19 @@ impl PetState {
             out.needs_redraw = true;
         } else {
             self.last_interaction = Instant::now();
-            let msg_out = self.show_message(msg_drag_drop(self.lang()), Mood::Peace, 4);
+            let av = self.avatar_size();
+            let near_top = self.margin_bottom > self.screen_h - av - 180;
+            let near_left = self.margin_right > self.screen_w - av - 220;
+            let near_home = self.margin_right <= 60 && self.margin_bottom <= 60;
+            let (mood, text) = pick_drag_drop_reaction(
+                self.lang(),
+                near_top,
+                near_left,
+                near_home,
+                self.last_drag_quip,
+            );
+            self.last_drag_quip = Some(text);
+            let msg_out = self.show_message(text, mood, 4);
             out.needs_redraw = msg_out.needs_redraw;
             out.bubble_timeout = msg_out.bubble_timeout;
         }
@@ -897,6 +1017,42 @@ impl PetState {
                 self.active_slider = None;
                 return StateOutcome {
                     needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::OpenAbout => {
+                self.menu_page = MenuPage::About;
+                self.menu_hover = None;
+                self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::OpenRepoUrl => {
+                return StateOutcome {
+                    open_url: Some(APP_REPO_URL.to_string()),
+                    ..Default::default()
+                };
+            }
+            MenuAction::OpenReleaseUrl => {
+                let url = match &self.update_status {
+                    UpdateStatus::Available { url, .. } => url.clone(),
+                    _ => APP_RELEASES_URL.to_string(),
+                };
+                return StateOutcome {
+                    open_url: Some(url),
+                    ..Default::default()
+                };
+            }
+            MenuAction::CheckUpdate => {
+                if matches!(self.update_status, UpdateStatus::Checking) {
+                    return StateOutcome::default();
+                }
+                self.update_status = UpdateStatus::Checking;
+                return StateOutcome {
+                    needs_redraw: true,
+                    check_update: true,
                     ..Default::default()
                 };
             }
@@ -1252,6 +1408,34 @@ impl PetState {
                 ..Default::default()
             },
             _ => StateOutcome::default(),
+        }
+    }
+
+    pub fn on_update_checked(&mut self, status: UpdateStatus) -> StateOutcome {
+        self.update_status = status.clone();
+        if self.stealth || self.is_hidden() {
+            return StateOutcome {
+                needs_redraw: self.menu_open,
+                ..Default::default()
+            };
+        }
+        let lang = self.lang();
+        match status {
+            UpdateStatus::UpToDate { latest } => {
+                self.show_message(msg_update_up_to_date(lang, &latest), Mood::Sparkle, 5)
+            }
+            UpdateStatus::Available { latest, url } => self.show_message_with_action(
+                msg_update_available(lang, &latest),
+                Mood::Sparkle,
+                10,
+                true,
+                Some(BubbleAction::OpenUrl(url)),
+            ),
+            UpdateStatus::Error(_) => self.show_message(msg_update_failed(lang), Mood::Sweat, 5),
+            _ => StateOutcome {
+                needs_redraw: true,
+                ..Default::default()
+            },
         }
     }
 
@@ -1792,7 +1976,26 @@ impl PetState {
                 text,
                 mood,
                 duration,
-            } => (self.show_message(text, mood, duration), None),
+                err_ctx,
+            } => {
+                let out = if let Some(ctx) = err_ctx {
+                    let display = if self.config.ai.is_configured() {
+                        format!("{text}\n{}", msg_bubble_ask_ai_hint(self.lang()))
+                    } else {
+                        text
+                    };
+                    self.show_message_with_action(
+                        display,
+                        mood,
+                        duration.max(10),
+                        true,
+                        Some(BubbleAction::Diagnose(ctx)),
+                    )
+                } else {
+                    self.show_message(text, mood, duration)
+                };
+                (out, None)
+            }
             IpcRequest::Stealth(opt) => {
                 let target = opt.unwrap_or(!self.stealth);
                 let out = if target {
@@ -1976,6 +2179,7 @@ mod tests {
             text: "hi".into(),
             mood: Mood::Angry,
             duration: 5,
+            err_ctx: None,
         });
         assert!(!out.needs_redraw);
         assert_eq!(pet.current_mood, Mood::Sleepy);
@@ -2113,6 +2317,7 @@ mod tests {
             duration_secs: 6,
             showed_thinking: true,
             is_test: false,
+            is_diagnose_bubble: false,
             user_prompt: "stale prompt".to_string(),
         });
         assert!(!stale.needs_redraw);
@@ -2127,6 +2332,7 @@ mod tests {
             duration_secs: req.duration_secs,
             showed_thinking: true,
             is_test: false,
+            is_diagnose_bubble: false,
             user_prompt: "failed prompt".to_string(),
         });
         assert!(fb_out.needs_redraw);
@@ -2161,6 +2367,7 @@ mod tests {
             duration_secs: 6,
             showed_thinking: true,
             is_test: false,
+            is_diagnose_bubble: false,
             user_prompt: "first poke".to_string(),
         });
         assert!(ok_out.save_ai_memory);
@@ -2269,6 +2476,7 @@ mod tests {
             duration_secs: 6,
             showed_thinking: true,
             is_test: true,
+            is_diagnose_bubble: false,
             user_prompt: "test".to_string(),
         });
         assert!(
@@ -2276,5 +2484,111 @@ mod tests {
                 .as_ref()
                 .is_some_and(|b| b.text.contains("HTTP 401"))
         );
+    }
+
+    #[test]
+    fn drag_drop_reactions_vary_without_immediate_repeat() {
+        let mut pet = PetState::new(20, 20, false, AppConfig::default());
+        let mut prev: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..16 {
+            pet.enter_drag();
+            pet.end_drag();
+            let cur = pet.bubble.as_ref().unwrap().text.clone();
+            if let Some(p) = &prev {
+                assert_ne!(p, &cur, "drag-drop reaction repeated back-to-back: {cur}");
+            }
+            seen.insert(cur.clone());
+            prev = Some(cur);
+        }
+        assert!(seen.len() >= 4, "expected varied drag-drop reactions, got {seen:?}");
+    }
+
+    #[test]
+    fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
+        use crate::core::ai::AiReply;
+
+        let mut cfg = AppConfig::default();
+        cfg.ai.enabled = false; // on-demand click still works even when ambient AI is off
+        cfg.ai.base_url = "http://127.0.0.1:11434/v1".to_string();
+        cfg.ai.model = "qwen2.5:7b".to_string();
+
+        let mut pet = PetState::new(16, 12, false, cfg);
+        let (say_out, _) = pet.handle_ipc(IpcRequest::Say {
+            text: "cargo test 翻车啦".to_string(),
+            mood: Mood::Cry,
+            duration: 7,
+            err_ctx: Some(FailedCmdContext {
+                cmd: "cargo test".to_string(),
+                exit_code: 101,
+                cwd: "/tmp/proj".to_string(),
+                local_hint: Some("assertion failed".to_string()),
+            }),
+        });
+        assert!(say_out.needs_redraw);
+        assert!(pet.bubble_is_actionable());
+        assert!(pet.bubble.as_ref().unwrap().text.contains("AI"));
+
+        let click_out = pet.on_bubble_click();
+        let req = click_out.ai_request.expect("expected DiagnoseBubble AI request");
+        assert!(matches!(req.trigger, AiTrigger::DiagnoseBubble { .. }));
+        assert_eq!(pet.current_mood, Mood::Think);
+
+        let done_out = pet.on_ai_result(AiResult {
+            id: req.id,
+            reply: Ok(AiReply {
+                mood: Mood::Sparkle,
+                bubble: "断言挂了，喵~".to_string(),
+                detail: Some("Run `cargo test -- --nocapture` to inspect.".to_string()),
+            }),
+            fallback_text: "fail".to_string(),
+            fallback_mood: Mood::Sweat,
+            duration_secs: 12,
+            showed_thinking: true,
+            is_test: false,
+            is_diagnose_bubble: true,
+            user_prompt: "diag".to_string(),
+        });
+        assert!(done_out.needs_redraw);
+        assert!(pet.bubble_is_actionable());
+        assert!(pet.bubble.as_ref().unwrap().text.contains("复制"));
+
+        let copy_out = pet.on_bubble_click();
+        assert_eq!(
+            copy_out.copy_to_clipboard.as_deref(),
+            Some("Run `cargo test -- --nocapture` to inspect.")
+        );
+    }
+
+    #[test]
+    fn about_page_and_update_flow_work() {
+        let mut pet = PetState::new(16, 12, false, AppConfig::default());
+        pet.menu_open = true;
+        pet.execute_menu_action(MenuAction::OpenAbout);
+        assert_eq!(pet.menu_page, MenuPage::About);
+
+        let chk = pet.execute_menu_action(MenuAction::CheckUpdate);
+        assert!(chk.check_update);
+        assert_eq!(pet.update_status, UpdateStatus::Checking);
+        // Duplicate check while already checking is ignored
+        assert!(!pet.execute_menu_action(MenuAction::CheckUpdate).check_update);
+
+        let avail = UpdateStatus::Available {
+            latest: "v9.9.9".to_string(),
+            url: "https://github.com/DDG667/hakimi-pet/releases/tag/v9.9.9".to_string(),
+        };
+        let upd_out = pet.on_update_checked(avail.clone());
+        assert!(upd_out.needs_redraw);
+        assert_eq!(pet.update_status, avail);
+        assert!(pet.bubble_is_actionable());
+
+        let click_out = pet.on_bubble_click();
+        assert_eq!(
+            click_out.open_url.as_deref(),
+            Some("https://github.com/DDG667/hakimi-pet/releases/tag/v9.9.9")
+        );
+
+        let repo_out = pet.execute_menu_action(MenuAction::OpenRepoUrl);
+        assert_eq!(repo_out.open_url.as_deref(), Some(APP_REPO_URL));
     }
 }

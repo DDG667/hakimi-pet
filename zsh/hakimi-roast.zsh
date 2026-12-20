@@ -127,8 +127,24 @@ _hakimi_poke_pet() {
     local msg="$1"
     local mood="${2:-stare}"
     local dur="${3:-6}"
+    local err_cmd="${4:-}"
+    local err_code="${5:-}"
+    local err_cwd="${6:-}"
+    local err_detail="${7:-}"
     if (( $+commands[hakimi-pet] )); then
-        hakimi-pet say "$msg" "$mood" "$dur" >/dev/null 2>&1 &!
+        if [[ -n "$err_cmd" ]]; then
+            local -a say_args=(
+                say
+                --err-cmd "$err_cmd"
+                --err-code "${err_code:-1}"
+                --err-cwd "${err_cwd:-$PWD}"
+            )
+            [[ -n "$err_detail" ]] && say_args+=(--err-detail "$err_detail")
+            say_args+=(-- "$msg" "$mood" "$dur")
+            hakimi-pet "${say_args[@]}" >/dev/null 2>&1 &!
+        else
+            hakimi-pet say -- "$msg" "$mood" "$dur" >/dev/null 2>&1 &!
+        fi
     fi
 }
 
@@ -904,7 +920,11 @@ _hakimi_precmd() {
     esac
 
     print -Pr -- "%F{213}${prefix}%f %F{159}${msg//\%/%%}%f"
-    _hakimi_poke_pet "${poke_prefix}${msg}" "$mood" 7
+    _hakimi_poke_pet "${poke_prefix}${msg}" "$mood" 10 \
+        "${_HAKIMI_LAST_FAIL_CMD:-}" \
+        "${_HAKIMI_LAST_FAIL_CODE:-1}" \
+        "${_HAKIMI_LAST_FAIL_PWD:-$PWD}" \
+        "$msg"
 }
 
 # 按需 AI 排错：针对最近一条失败命令（或管道传入报错日志）请求 LLM

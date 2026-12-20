@@ -1,4 +1,5 @@
 use crate::core::mood::Mood;
+use crate::core::update::UpdateStatus;
 use crate::platform::{HwStatus, TrackInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -150,6 +151,14 @@ pub struct UiStrings {
     pub ai_row_memory: &'static str,
     pub btn_clear_short: &'static str,
     pub badge_off: &'static str,
+    pub row_about: &'static str,
+    pub about_title: &'static str,
+    pub about_tagline: &'static str,
+    pub about_author: &'static str,
+    pub about_repo: &'static str,
+    pub btn_check_update: &'static str,
+    pub btn_open_releases: &'static str,
+    pub badge_update_new: &'static str,
 }
 
 pub fn ui_strings(lang: Language) -> UiStrings {
@@ -206,6 +215,14 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             ai_row_memory: "🧠 上下文记忆",
             btn_clear_short: "🧹 清空",
             badge_off: "关闭",
+            row_about: "ℹ️ 关于",
+            about_title: "关于",
+            about_tagline: "跨平台轻量化桌宠 · Rust",
+            about_author: "👤 作者",
+            about_repo: "📦 仓库",
+            btn_check_update: "🔄 检测更新",
+            btn_open_releases: "🚀 发布页",
+            badge_update_new: "🆕 更新",
         },
         Language::ZhTw => UiStrings {
             app_title: "🐾 哈基米",
@@ -259,6 +276,14 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             ai_row_memory: "🧠 上下文記憶",
             btn_clear_short: "🧹 清空",
             badge_off: "關閉",
+            row_about: "ℹ️ 關於",
+            about_title: "關於",
+            about_tagline: "跨平台輕量化桌寵 · Rust",
+            about_author: "👤 作者",
+            about_repo: "📦 倉庫",
+            btn_check_update: "🔄 檢測更新",
+            btn_open_releases: "🚀 發布頁",
+            badge_update_new: "🆕 更新",
         },
         Language::En => UiStrings {
             app_title: "🐾 Hakimi",
@@ -312,6 +337,14 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             ai_row_memory: "🧠 Memory",
             btn_clear_short: "🧹 Clear",
             badge_off: "Off",
+            row_about: "ℹ️ About",
+            about_title: "About",
+            about_tagline: "Lightweight Desktop Pet · Rust",
+            about_author: "👤 Author",
+            about_repo: "📦 Repo",
+            btn_check_update: "🔄 Check Update",
+            btn_open_releases: "🚀 Releases",
+            badge_update_new: "🆕 Update",
         },
         Language::Ja => UiStrings {
             app_title: "🐾 ハキミ",
@@ -365,7 +398,91 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             ai_row_memory: "🧠 文脈記憶",
             btn_clear_short: "🧹 消去",
             badge_off: "オフ",
+            row_about: "ℹ️ アプリについて",
+            about_title: "アプリについて",
+            about_tagline: "軽量デスクトップペット · Rust",
+            about_author: "👤 作者",
+            about_repo: "📦 リポジトリ",
+            btn_check_update: "🔄 更新確認",
+            btn_open_releases: "🚀 リリース",
+            badge_update_new: "🆕 更新",
         },
+    }
+}
+
+pub fn format_about_update_status(
+    lang: Language,
+    status: &UpdateStatus,
+    cur_ver: &str,
+) -> String {
+    match (lang, status) {
+        (Language::ZhCn, UpdateStatus::Idle) => format!("当前版本 v{cur_ver} · 点击下方检测更新"),
+        (Language::ZhTw, UpdateStatus::Idle) => format!("目前版本 v{cur_ver} · 點擊下方檢測更新"),
+        (Language::En, UpdateStatus::Idle) => format!("Version v{cur_ver} · Click below to check"),
+        (Language::Ja, UpdateStatus::Idle) => format!("現在 v{cur_ver} · 下のボタンで更新確認"),
+
+        (Language::ZhCn, UpdateStatus::Checking) => "🔄 正在连接 GitHub 检测更新…".to_string(),
+        (Language::ZhTw, UpdateStatus::Checking) => "🔄 正在連線 GitHub 檢測更新…".to_string(),
+        (Language::En, UpdateStatus::Checking) => "🔄 Checking GitHub for updates…".to_string(),
+        (Language::Ja, UpdateStatus::Checking) => "🔄 GitHub で更新を確認中にゃ…".to_string(),
+
+        (Language::ZhCn, UpdateStatus::UpToDate { latest }) => {
+            format!("✅ 已是最新版本 ({latest})")
+        }
+        (Language::ZhTw, UpdateStatus::UpToDate { latest }) => {
+            format!("✅ 已是最新版本 ({latest})")
+        }
+        (Language::En, UpdateStatus::UpToDate { latest }) => {
+            format!("✅ Up to date ({latest})")
+        }
+        (Language::Ja, UpdateStatus::UpToDate { latest }) => {
+            format!("✅ 最新バージョンにゃ ({latest})")
+        }
+
+        (Language::ZhCn, UpdateStatus::Available { latest, .. }) => {
+            format!("🎉 发现新版本 {latest}！点击前往下载 ↗")
+        }
+        (Language::ZhTw, UpdateStatus::Available { latest, .. }) => {
+            format!("🎉 發現新版本 {latest}！點擊前往下載 ↗")
+        }
+        (Language::En, UpdateStatus::Available { latest, .. }) => {
+            format!("🎉 Update {latest} available! Click to open ↗")
+        }
+        (Language::Ja, UpdateStatus::Available { latest, .. }) => {
+            format!("🎉 新バージョン {latest} があるにゃ！↗")
+        }
+
+        (Language::ZhCn, UpdateStatus::Error(_)) => "⚠️ 检测更新失败，请检查网络或代理".to_string(),
+        (Language::ZhTw, UpdateStatus::Error(_)) => "⚠️ 檢測更新失敗，請檢查網路或代理".to_string(),
+        (Language::En, UpdateStatus::Error(_)) => "⚠️ Update check failed — check network/proxy".to_string(),
+        (Language::Ja, UpdateStatus::Error(_)) => "⚠️ 更新確認に失敗したにゃ（通信環境を確認）".to_string(),
+    }
+}
+
+pub fn msg_update_up_to_date(lang: Language, latest: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("✅ 已经是最新版本啦 ({latest})，喵~"),
+        Language::ZhTw => format!("✅ 已經是最新版本啦 ({latest})，喵~"),
+        Language::En => format!("✅ Already up to date ({latest}), nya~"),
+        Language::Ja => format!("✅ もう最新バージョンだにゃ ({latest})！"),
+    }
+}
+
+pub fn msg_update_available(lang: Language, latest: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("🎉 发现新版本 {latest}！点击气泡前往下载 ↗"),
+        Language::ZhTw => format!("🎉 發現新版本 {latest}！點擊氣泡前往下載 ↗"),
+        Language::En => format!("🎉 New version {latest} found! Click to download ↗"),
+        Language::Ja => format!("🎉 新バージョン {latest} 発見！クリックで開くにゃ ↗"),
+    }
+}
+
+pub fn msg_update_failed(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "⚠️ 检测更新失败了，稍后再试试吧，喵…",
+        Language::ZhTw => "⚠️ 檢測更新失敗了，稍後再試試吧，喵…",
+        Language::En => "⚠️ Failed to check for updates — try again later, nya…",
+        Language::Ja => "⚠️ 更新確認に失敗したにゃ…またあとで試してにゃ。",
     }
 }
 
@@ -504,12 +621,194 @@ pub fn msg_welcome(lang: Language) -> &'static str {
     }
 }
 
-pub fn msg_drag_drop(lang: Language) -> &'static str {
+fn pick_non_repeating(pool: &[(Mood, &'static str)], avoid: Option<&str>) -> (Mood, &'static str) {
+    if pool.len() <= 1 {
+        return pool[0];
+    }
+    if let Some(prev) = avoid {
+        let count = pool.iter().filter(|(_, t)| *t != prev).count();
+        if count > 0 {
+            let mut idx = fastrand::usize(..count);
+            for &item in pool {
+                if item.1 != prev {
+                    if idx == 0 {
+                        return item;
+                    }
+                    idx -= 1;
+                }
+            }
+        }
+    }
+    pool[fastrand::usize(..pool.len())]
+}
+
+pub fn pick_drag_drop_reaction(
+    lang: Language,
+    near_top: bool,
+    near_left: bool,
+    near_home: bool,
+    avoid: Option<&str>,
+) -> (Mood, &'static str) {
+    if fastrand::f32() < 0.35 {
+        let pos_pool: Option<&[(Mood, &'static str)]> = if near_top {
+            Some(match lang {
+                Language::ZhCn => &[
+                    (Mood::Sparkle, "站得高看得远！在这里监工一览无余，喵~"),
+                    (Mood::Laugh, "挂在屏幕顶上感觉像在走钢丝呢，喵~"),
+                ],
+                Language::ZhTw => &[
+                    (Mood::Sparkle, "站得高看得遠！在這裡監工一覽無餘，喵~"),
+                    (Mood::Laugh, "掛在螢幕頂上感覺像在走鋼絲呢，喵~"),
+                ],
+                Language::En => &[
+                    (Mood::Sparkle, "High ground acquired — I can see everything from up here, nya~"),
+                    (Mood::Laugh, "Hanging out near the top feels like walking a tightrope, nya~"),
+                ],
+                Language::Ja => &[
+                    (Mood::Sparkle, "高い所はよく見えるにゃ！見張り番にぴったりにゃ〜"),
+                    (Mood::Laugh, "画面の上のほうは綱渡りみたいでスリル満点にゃ〜"),
+                ],
+            })
+        } else if near_left {
+            Some(match lang {
+                Language::ZhCn => &[
+                    (Mood::Wink, "换到左边来蹲着啦，别挡着你敲代码哦，喵~"),
+                    (Mood::Paw, "左边风景也不错！本猫就在这儿守着，喵~"),
+                ],
+                Language::ZhTw => &[
+                    (Mood::Wink, "換到左邊來蹲著啦，別擋著你敲程式碼喔，喵~"),
+                    (Mood::Paw, "左邊風景也不錯！本貓就在這兒守著，喵~"),
+                ],
+                Language::En => &[
+                    (Mood::Wink, "Perched on the left side now — out of your way, nya~"),
+                    (Mood::Paw, "Nice view from the left corner! Standing guard here, nya~"),
+                ],
+                Language::Ja => &[
+                    (Mood::Wink, "左側にお引っ越し完了！邪魔にならないようにゃ〜"),
+                    (Mood::Paw, "左からの眺めも悪くないにゃ！ここで見守ってるにゃ〜"),
+                ],
+            })
+        } else if near_home {
+            Some(match lang {
+                Language::ZhCn => &[
+                    (Mood::Coffee, "还是右下角老窝最舒服，端杯咖啡继续摸鱼，喵~"),
+                    (Mood::Love, "回到熟悉的小角落啦，最有安全感了，喵~"),
+                ],
+                Language::ZhTw => &[
+                    (Mood::Coffee, "還是右下角老窩最舒服，端杯咖啡繼續摸魚，喵~"),
+                    (Mood::Love, "回到熟悉的小角落啦，最有安全感了，喵~"),
+                ],
+                Language::En => &[
+                    (Mood::Coffee, "Cozy bottom-right home base! Sipping coffee here, nya~"),
+                    (Mood::Love, "Back in my favorite corner — safest spot on screen, nya~"),
+                ],
+                Language::Ja => &[
+                    (Mood::Coffee, "やっぱり右下の定位置が落ち着くにゃ〜"),
+                    (Mood::Love, "いつもの隅っこに帰ってきたにゃ、安心するにゃ〜"),
+                ],
+            })
+        } else {
+            None
+        };
+        if let Some(pool) = pos_pool {
+            return pick_non_repeating(pool, avoid);
+        }
+    }
+
+    let general: &[(Mood, &'static str)] = match lang {
+        Language::ZhCn => &[
+            (Mood::Peace, "就蹲这儿了，视野还挺不错嘛，喵~"),
+            (Mood::Sparkle, "着陆成功！满分十分，优雅落地，喵！"),
+            (Mood::Shy, "哎呀…被你拎着晃得毛都乱了啦，喵…"),
+            (Mood::Shock, "呼——刚刚飞得好快，差点以为要掉出屏幕了，喵！"),
+            (Mood::Laugh, "新据点占领完毕！以后这里就是本猫的地盘啦，喵~"),
+            (Mood::Paw, "举爪报告：新位置信号满格，随时待命，喵！"),
+            (Mood::Sweat, "慢点拎呀，本猫的呆毛都被风吹歪了，喵…"),
+            (Mood::Love, "只要在你视线里，蹲哪里都开心，喵~"),
+            (Mood::Wink, "挪好了吗？那我继续偷偷监工咯，喵~"),
+            (Mood::Coffee, "正好坐稳歇口气，咖啡没洒出来真棒，喵~"),
+            (Mood::Stare, "盯——这回可别再随便把猫甩来甩去了啊，喵！"),
+            (Mood::Yawn, "啊呜…刚搬完家有点小困，先眯一会儿，喵~"),
+        ],
+        Language::ZhTw => &[
+            (Mood::Peace, "就蹲這兒了，視野還挺不錯嘛，喵~"),
+            (Mood::Sparkle, "著陸成功！滿分十分，優雅落地，喵！"),
+            (Mood::Shy, "哎呀…被你拎著晃得毛都亂了啦，喵…"),
+            (Mood::Shock, "呼——剛剛飛得好快，差點以為要掉出螢幕了，喵！"),
+            (Mood::Laugh, "新據點佔領完畢！以後這裡就是本貓的地盤啦，喵~"),
+            (Mood::Paw, "舉爪報告：新位置訊號滿格，隨時待命，喵！"),
+            (Mood::Sweat, "慢點拎呀，本貓的呆毛都被風吹歪了，喵…"),
+            (Mood::Love, "只要在你視線裡，蹲哪裡都開心，喵~"),
+            (Mood::Wink, "挪好了嗎？那我繼續偷偷監工囉，喵~"),
+            (Mood::Coffee, "正好坐穩歇口氣，咖啡沒灑出來真棒，喵~"),
+            (Mood::Stare, "盯——這回可別再隨便把貓甩來甩去了啊，喵！"),
+            (Mood::Yawn, "啊嗚…剛搬完家有點小睏，先瞇一會兒，喵~"),
+        ],
+        Language::En => &[
+            (Mood::Peace, "I'll perch right here — nice view, nya~"),
+            (Mood::Sparkle, "Touchdown! Ten out of ten graceful landing, nya!"),
+            (Mood::Shy, "H-hey, swinging me around messed up my fur, nya…"),
+            (Mood::Shock, "Whoa, that was fast — thought I'd fly off-screen, nya!"),
+            (Mood::Laugh, "New outpost claimed! This spot is officially mine now, nya~"),
+            (Mood::Paw, "Paw report: signal full bars at the new spot, nya!"),
+            (Mood::Sweat, "Easy on the grip, you bent my ahoge in the wind, nya…"),
+            (Mood::Love, "As long as I'm in your view, any spot is cozy, nya~"),
+            (Mood::Wink, "All settled? Back to supervising your code, nya~"),
+            (Mood::Coffee, "Steady landing — didn't spill a single drop of coffee, nya~"),
+            (Mood::Stare, "Hey… no tossing the cat around again for a bit, okay, nya!"),
+            (Mood::Yawn, "*Yawn*… moving takes effort, gonna rest right here, nya~"),
+        ],
+        Language::Ja => &[
+            (Mood::Peace, "ここにするにゃ、なかなか見晴らしいいにゃ〜"),
+            (Mood::Sparkle, "着地成功！優雅なランディング10点満点にゃ！"),
+            (Mood::Shy, "も、もう…ぶら下げられて毛がボサボサにゃ…"),
+            (Mood::Shock, "ひゃっ！速すぎて画面から落ちるかと思ったにゃ！"),
+            (Mood::Laugh, "新拠点確保！今日からここはボクの縄張りにゃ〜"),
+            (Mood::Paw, "点呼！新しい場所でもバッチリ待機中にゃ！"),
+            (Mood::Sweat, "ゆっくり運んでにゃ、アホ毛が曲がっちゃうにゃ…"),
+            (Mood::Love, "キミの視界にいられるならどこでも幸せにゃ〜"),
+            (Mood::Wink, "落ち着いたかにゃ？それじゃ監視再開にゃ〜"),
+            (Mood::Coffee, "コーヒーこぼさずに着地できてよかったにゃ〜"),
+            (Mood::Stare, "じーっ…もうそんなに振り回さないでにゃ！"),
+            (Mood::Yawn, "ふぁぁ…お引っ越し疲れたからちょっと休憩にゃ〜"),
+        ],
+    };
+    pick_non_repeating(general, avoid)
+}
+
+pub fn msg_bubble_ask_ai_hint(lang: Language) -> &'static str {
     match lang {
-        Language::ZhCn => "就蹲这儿了，视野还挺不错嘛，喵~",
-        Language::ZhTw => "就蹲這兒了，視野還挺不錯嘛，喵~",
-        Language::En => "I'll perch right here — nice view, nya~",
-        Language::Ja => "ここにするにゃ、なかなか見晴らしいいにゃ〜",
+        Language::ZhCn => "💡 点击气泡让 AI 帮你排错",
+        Language::ZhTw => "💡 點擊氣泡讓 AI 幫你排錯",
+        Language::En => "💡 Click bubble for AI help",
+        Language::Ja => "💡 吹き出しクリックでAI診断",
+    }
+}
+
+pub fn msg_bubble_copy_hint(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "📋 点气泡复制方案",
+        Language::ZhTw => "📋 點氣泡複製方案",
+        Language::En => "📋 Click to copy fix",
+        Language::Ja => "📋 クリックでコピー",
+    }
+}
+
+pub fn msg_ai_diagnosing(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "🔍 正在帮你分析报错…",
+        Language::ZhTw => "🔍 正在幫你分析報錯…",
+        Language::En => "🔍 Diagnosing the error…",
+        Language::Ja => "🔍 エラーを解析中にゃ…",
+    }
+}
+
+pub fn msg_ai_copied(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "📋 已复制排错建议到剪贴板，喵！",
+        Language::ZhTw => "📋 已複製排錯建議到剪貼簿，喵！",
+        Language::En => "📋 Copied AI fix to clipboard, nya!",
+        Language::Ja => "📋 対処法をクリップボードにコピーしたにゃ！",
     }
 }
 

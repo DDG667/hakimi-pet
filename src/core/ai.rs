@@ -291,6 +291,12 @@ pub enum AiTrigger {
         min: u32,
     },
     ConnectionTest,
+    DiagnoseBubble {
+        command: String,
+        exit_code: i32,
+        cwd: String,
+        local_hint: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -316,6 +322,7 @@ pub struct AiResult {
     pub duration_secs: u64,
     pub showed_thinking: bool,
     pub is_test: bool,
+    pub is_diagnose_bubble: bool,
     pub user_prompt: String,
 }
 
@@ -531,7 +538,7 @@ Gently nudge them to rest."
             ),
             Mood::Yawn,
         ),
-        AiTrigger::ConnectionTest => (
+        AiTrigger::ConnectionTest | AiTrigger::DiagnoseBubble { .. } => (
             "Event: The user just clicked the API Connection Test button and your connection succeeded!\n\
 Give a cheerful, short 1-sentence greeting confirming you are online and ready.".to_string(),
             Mood::Sparkle,
@@ -1156,6 +1163,55 @@ pub fn parse_ai_reply(raw: &str, default_mood: Mood) -> AiReply {
 }
 
 pub fn execute_ambient_request(req: AiRequest) -> AiResult {
+    if let AiTrigger::DiagnoseBubble {
+        command,
+        exit_code,
+        cwd,
+        local_hint,
+    } = req.trigger
+    {
+        let store = load_memory_store("chat", req.config.memory_turns, req.config.memory_ttl_mins);
+        let diag_input = DiagnoseInput {
+            command: &command,
+            exit_code,
+            cwd: &cwd,
+            stderr_snippet: local_hint.as_deref(),
+            user_note: None,
+        };
+        let user_prompt = build_diagnose_user_prompt(&diag_input);
+        let reply = diagnose(
+            &req.config,
+            req.lang,
+            &diag_input,
+            &store.messages,
+            Some(store.session_id.as_str()),
+        );
+        if req.config.memory_turns > 0 {
+            if let Ok(ref r) = reply {
+                append_memory_turn(
+                    "chat",
+                    &user_prompt,
+                    &format_chat_reply_memory(r, 2000),
+                    req.config.memory_turns,
+                    req.config.memory_ttl_mins,
+                    1600,
+                    2200,
+                );
+            }
+        }
+        return AiResult {
+            id: req.id,
+            reply,
+            fallback_text: req.fallback_text,
+            fallback_mood: req.fallback_mood,
+            duration_secs: req.duration_secs,
+            showed_thinking: req.showed_thinking,
+            is_test: false,
+            is_diagnose_bubble: true,
+            user_prompt,
+        };
+    }
+
     let is_test = matches!(req.trigger, AiTrigger::ConnectionTest);
     let (system, user, default_mood) = build_ambient_prompts(&req.config, req.lang, &req.trigger);
     let history: &[ChatMessage] = if is_test { &[] } else { &req.history };
@@ -1178,6 +1234,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         duration_secs: req.duration_secs,
         showed_thinking: req.showed_thinking,
         is_test,
+        is_diagnose_bubble: false,
         user_prompt: user,
     }
 }

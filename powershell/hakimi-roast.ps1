@@ -57,10 +57,35 @@ function hakimi-roast {
 }
 
 function Invoke-HakimiPoke {
-    param([string]$Text, [string]$Mood = "stare", [int]$Duration = 6)
+    param(
+        [string]$Text,
+        [string]$Mood = "stare",
+        [int]$Duration = 6,
+        [string]$ErrCmd = "",
+        [int]$ErrCode = 1,
+        [string]$ErrCwd = "",
+        [string]$ErrDetail = ""
+    )
     $exe = Get-Command hakimi-pet -ErrorAction SilentlyContinue
     if (-not $exe) { return }
-    Start-Process -FilePath $exe.Source -ArgumentList @("say", $Text, $Mood, "$Duration") -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+    $rawArgs = [System.Collections.Generic.List[string]]::new()
+    $rawArgs.Add("say")
+    if ($ErrCmd) {
+        $rawArgs.Add("--err-cmd"); $rawArgs.Add($ErrCmd)
+        $rawArgs.Add("--err-code"); $rawArgs.Add("$ErrCode")
+        if ($ErrCwd) { $rawArgs.Add("--err-cwd"); $rawArgs.Add($ErrCwd) }
+        if ($ErrDetail) { $rawArgs.Add("--err-detail"); $rawArgs.Add($ErrDetail) }
+    }
+    $rawArgs.Add("--")
+    $rawArgs.Add($Text)
+    $rawArgs.Add($Mood)
+    $rawArgs.Add("$Duration")
+    $quoted = ($rawArgs | ForEach-Object {
+        $escaped = $_ -replace '(\\*)"', '$1$1\"'
+        $escaped = $escaped -replace '(\\+)$', '$1$1'
+        '"' + $escaped + '"'
+    }) -join ' '
+    Start-Process -FilePath $exe.Source -ArgumentList $quoted -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
 }
 
 $script:OriginalHakimiPrompt = $function:prompt
@@ -167,7 +192,7 @@ $script:HakimiLastFailAt = [DateTime]::MinValue
                        else { "连着翻车 $($script:HakimiFailStreak) 次了！$msg" }
             }
             Write-Host "🐾 [Hakimi] $msg" -ForegroundColor Cyan
-            Invoke-HakimiPoke -Text $msg -Mood $mood -Duration 7
+            Invoke-HakimiPoke -Text $msg -Mood $mood -Duration 10 -ErrCmd $script:HakimiLastFailCmd -ErrCode $script:HakimiLastFailCode -ErrCwd $script:HakimiLastFailPwd -ErrDetail $msg
         }
     }
     if ($script:OriginalHakimiPrompt) {

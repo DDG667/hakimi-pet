@@ -2,9 +2,13 @@ use crate::core::config::{
     AI_FORMAT_OPTIONS, AI_PROVIDERS, ApiKeySource, AppConfig, normalize_api_format,
     normalize_provider_id,
 };
-use crate::core::i18n::{Language, format_memory_turns_badge, format_pomo_tile_sub, ui_strings};
+use crate::core::i18n::{
+    Language, format_about_update_status, format_memory_turns_badge, format_pomo_tile_sub,
+    ui_strings,
+};
 use crate::core::mood::BubbleStyle;
 use crate::core::pet::{MenuAction, MenuPage, Rect, SliderKind};
+use crate::core::update::{APP_AUTHOR, APP_REPO_SHORT, APP_VERSION, UpdateStatus};
 use crate::platform::HwStatus;
 use crate::render::theme::{self, col};
 use cosmic_text::{
@@ -75,6 +79,7 @@ struct MenuKey {
     ai_react_mask: u8,
     ai_memory_turns: usize,
     ai_memory_used: usize,
+    update_status: UpdateStatus,
     status_pill: String,
     pomodoro_mins_rem: Option<u64>,
     hovered_idx: Option<usize>,
@@ -91,6 +96,7 @@ pub struct MenuRenderInput<'a> {
     pub pomodoro_rem_secs: Option<u64>,
     pub hovered_idx: Option<usize>,
     pub ai_memory_used: usize,
+    pub update_status: &'a UpdateStatus,
 }
 
 fn load_essential_font_system() -> FontSystem {
@@ -226,6 +232,7 @@ impl TextRenderer {
             ai_react_mask: ai_react_mask(&input.config.ai),
             ai_memory_turns: input.config.ai.memory_turns,
             ai_memory_used: input.ai_memory_used,
+            update_status: input.update_status.clone(),
             status_pill: status_pill.clone(),
             pomodoro_mins_rem: input.pomodoro_rem_secs.map(|s| s / 60),
             hovered_idx: input.hovered_idx,
@@ -242,6 +249,7 @@ impl TextRenderer {
                 MenuPage::AiProviders => self.render_ai_providers(input, scale as f32),
                 MenuPage::AiFormats => self.render_ai_formats(input, scale as f32),
                 MenuPage::AiModels => self.render_ai_models(input, scale as f32),
+                MenuPage::About => self.render_about(input, scale as f32),
             };
             if self.menu_cache.len() > 24 {
                 self.menu_cache.clear();
@@ -668,8 +676,8 @@ impl TextRenderer {
             + slider_h * 3.0
             + gap * 2.0
             + 10.0 * scale
-            + switch_h * 5.0
-            + gap * 4.0
+            + switch_h * 6.0
+            + gap * 5.0
             + pad;
 
         let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
@@ -1021,6 +1029,72 @@ impl TextRenderer {
         targets.push(MenuHitTarget::Click {
             rect: scaled_rect(right_x, aiy, right_w, switch_h, scale),
             action: MenuAction::ToggleAi,
+        });
+        idx_counter += 1;
+
+        // Row 6: About & Update check
+        let about_y = cur_y + 5.0 * (switch_h + gap);
+        let about_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(&mut pixmap, x0, about_y, inner_w, switch_h, 12.0 * scale, about_bg);
+        let has_update = matches!(input.update_status, UpdateStatus::Available { .. });
+        let ab_badge = if has_update {
+            format!("{} ▸", ui.badge_update_new)
+        } else {
+            format!("v{APP_VERSION} ▸")
+        };
+        let (abb, abw, _) =
+            self.shape_text(&ab_badge, 10.0 * scale, 14.0 * scale, 90.0 * scale, Weight::BOLD);
+        let ab_pill_w = (abw + 14.0 * scale).min(96.0 * scale);
+        let ab_pill_x = x0 + inner_w - ab_pill_w - 8.0 * scale;
+        draw_filled_rounded(
+            &mut pixmap,
+            ab_pill_x,
+            about_y + 7.0 * scale,
+            ab_pill_w,
+            20.0 * scale,
+            10.0 * scale,
+            if has_update {
+                col([247, 118, 142, 68])
+            } else {
+                col(theme::PRIMARY_CONTAINER)
+            },
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &abb,
+            &mut pixmap,
+            ab_pill_x + ((ab_pill_w - abw) * 0.5).max(4.0 * scale),
+            about_y + 10.0 * scale,
+            if has_update {
+                [255, 168, 184]
+            } else {
+                [204, 210, 255]
+            },
+        );
+        let (abl, _, _) = self.shape_text(
+            ui.row_about,
+            11.5 * scale,
+            16.0 * scale,
+            inner_w - ab_pill_w - 22.0 * scale,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &abl,
+            &mut pixmap,
+            x0 + 12.0 * scale,
+            about_y + 9.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, about_y, inner_w, switch_h, scale),
+            action: MenuAction::OpenAbout,
         });
 
         CachedMenu {
@@ -2065,6 +2139,323 @@ impl TextRenderer {
                 action: MenuAction::SelectAiModel(i),
             });
             cur_y += item_h + gap;
+            idx_counter += 1;
+        }
+
+        CachedMenu {
+            graphic: CachedGraphic {
+                pixmap,
+                logical_w,
+                logical_h,
+            },
+            targets,
+        }
+    }
+
+    fn render_about(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
+        let ui = ui_strings(input.lang);
+        let shadow = SHADOW_PAD * scale;
+        let card_w = 272.0 * scale;
+        let pad = 12.0 * scale;
+        let radius = 22.0 * scale;
+
+        let header_h = 30.0 * scale;
+        let hero_h = 54.0 * scale;
+        let row_h = 34.0 * scale;
+        let status_h = 38.0 * scale;
+        let gap = 6.0 * scale;
+
+        let card_h = pad
+            + header_h
+            + 10.0 * scale
+            + hero_h
+            + gap
+            + row_h * 2.0
+            + gap * 2.0
+            + status_h
+            + gap
+            + row_h
+            + pad;
+
+        let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
+
+        let x0 = shadow + pad;
+        let inner_w = card_w - pad * 2.0;
+        let mut cur_y = shadow + pad;
+        let mut targets = Vec::new();
+        let mut idx_counter = 0usize;
+
+        // 0. Header: Back | About
+        let back_w = 66.0 * scale;
+        let back_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(&mut pixmap, x0, cur_y, back_w, header_h, 15.0 * scale, back_bg);
+        let (bb, bw, _) = self.shape_text(ui.btn_back, 11.5 * scale, 16.0 * scale, back_w, Weight::BOLD);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &bb,
+            &mut pixmap,
+            x0 + (back_w - bw) * 0.5,
+            cur_y + 7.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, cur_y, back_w, header_h, scale),
+            action: MenuAction::OpenSettings,
+        });
+        idx_counter += 1;
+
+        let title_area_x = x0 + back_w + 6.0 * scale;
+        let (ht, hw_t, _) = self.shape_text(
+            ui.about_title,
+            12.5 * scale,
+            18.0 * scale,
+            inner_w - back_w - 6.0 * scale,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &ht,
+            &mut pixmap,
+            (x0 + (inner_w - hw_t) * 0.5).max(title_area_x),
+            cur_y + 6.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        cur_y += header_h + 10.0 * scale;
+
+        // Hero card: App name + version pill + tagline
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            inner_w,
+            hero_h,
+            14.0 * scale,
+            col(theme::SURFACE_TONAL),
+        );
+        let ver_txt = format!("v{APP_VERSION}");
+        let (vb, vw, _) =
+            self.shape_text(&ver_txt, 10.5 * scale, 15.0 * scale, 68.0 * scale, Weight::BOLD);
+        let vp_w = vw + 14.0 * scale;
+        let vp_x = x0 + inner_w - vp_w - 10.0 * scale;
+        draw_filled_rounded(
+            &mut pixmap,
+            vp_x,
+            cur_y + 10.0 * scale,
+            vp_w,
+            20.0 * scale,
+            10.0 * scale,
+            col(theme::PRIMARY_CONTAINER),
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &vb,
+            &mut pixmap,
+            vp_x + 7.0 * scale,
+            cur_y + 12.5 * scale,
+            [204, 210, 255],
+        );
+        let (nb, _, _) = self.shape_text(
+            "🐾 Hakimi Pet",
+            13.5 * scale,
+            18.0 * scale,
+            vp_x - x0 - 16.0 * scale,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &nb,
+            &mut pixmap,
+            x0 + 12.0 * scale,
+            cur_y + 9.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        let (tg, _, _) = self.shape_text(
+            ui.about_tagline,
+            10.5 * scale,
+            14.0 * scale,
+            inner_w - 24.0 * scale,
+            Weight::NORMAL,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &tg,
+            &mut pixmap,
+            x0 + 12.0 * scale,
+            cur_y + 32.0 * scale,
+            theme::TEXT_SECONDARY,
+        );
+        cur_y += hero_h + gap;
+
+        // Author row (static)
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            inner_w,
+            row_h,
+            12.0 * scale,
+            col(theme::SURFACE_TONAL),
+        );
+        let (al, _, _) =
+            self.shape_text(ui.about_author, 11.5 * scale, 16.0 * scale, 96.0 * scale, Weight::MEDIUM);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &al,
+            &mut pixmap,
+            x0 + 12.0 * scale,
+            cur_y + 9.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        let (avb, avw, _) =
+            self.shape_text(APP_AUTHOR, 11.5 * scale, 16.0 * scale, 120.0 * scale, Weight::BOLD);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &avb,
+            &mut pixmap,
+            x0 + inner_w - avw - 12.0 * scale,
+            cur_y + 9.0 * scale,
+            [125, 207, 255],
+        );
+        cur_y += row_h + gap;
+
+        // 1. Repo row (clickable -> OpenRepoUrl)
+        let repo_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, row_h, 12.0 * scale, repo_bg);
+        let (rl, _, _) =
+            self.shape_text(ui.about_repo, 11.5 * scale, 16.0 * scale, 84.0 * scale, Weight::MEDIUM);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &rl,
+            &mut pixmap,
+            x0 + 12.0 * scale,
+            cur_y + 9.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        let repo_pill_txt = format!("{APP_REPO_SHORT} ↗");
+        let (rpb, rpw, _) = self.shape_text(
+            &repo_pill_txt,
+            10.0 * scale,
+            14.0 * scale,
+            148.0 * scale,
+            Weight::BOLD,
+        );
+        let rpill_w = (rpw + 12.0 * scale).min(156.0 * scale);
+        let rpill_x = x0 + inner_w - rpill_w - 8.0 * scale;
+        draw_filled_rounded(
+            &mut pixmap,
+            rpill_x,
+            cur_y + 7.0 * scale,
+            rpill_w,
+            20.0 * scale,
+            10.0 * scale,
+            col(theme::PRIMARY_CONTAINER),
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &rpb,
+            &mut pixmap,
+            rpill_x + ((rpill_w - rpw) * 0.5).max(4.0 * scale),
+            cur_y + 10.0 * scale,
+            [204, 210, 255],
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, cur_y, inner_w, row_h, scale),
+            action: MenuAction::OpenRepoUrl,
+        });
+        idx_counter += 1;
+        cur_y += row_h + gap;
+
+        // 2. Update status banner
+        let is_avail = matches!(input.update_status, UpdateStatus::Available { .. });
+        let status_action = if is_avail {
+            MenuAction::OpenReleaseUrl
+        } else {
+            MenuAction::CheckUpdate
+        };
+        let (st_bg, st_fg) = match input.update_status {
+            UpdateStatus::UpToDate { .. } => (col([40, 62, 54, 235]), [158, 206, 106]),
+            UpdateStatus::Available { .. } => (col([76, 42, 58, 235]), [255, 168, 184]),
+            UpdateStatus::Checking => (col(theme::PRIMARY_CONTAINER), [125, 207, 255]),
+            UpdateStatus::Idle | UpdateStatus::Error(_) => (col(theme::SURFACE_TONAL), theme::TEXT_SECONDARY),
+        };
+        let st_fill = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            st_bg
+        };
+        draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, status_h, 12.0 * scale, st_fill);
+        let status_txt = format_about_update_status(input.lang, input.update_status, APP_VERSION);
+        let (stb, stw, _) =
+            self.shape_text(&status_txt, 10.5 * scale, 15.0 * scale, inner_w - 18.0 * scale, Weight::MEDIUM);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &stb,
+            &mut pixmap,
+            x0 + ((inner_w - stw) * 0.5).max(8.0 * scale),
+            cur_y + 11.5 * scale,
+            st_fg,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, cur_y, inner_w, status_h, scale),
+            action: status_action,
+        });
+        idx_counter += 1;
+        cur_y += status_h + gap;
+
+        // 3 & 4. Bottom buttons: Check Update | Releases
+        let half_w = (inner_w - gap) * 0.5;
+        let buttons: [(&str, MenuAction, bool); 2] = [
+            (ui.btn_check_update, MenuAction::CheckUpdate, true),
+            (ui.btn_open_releases, MenuAction::OpenReleaseUrl, false),
+        ];
+        for (i, (label, act, primary)) in buttons.iter().enumerate() {
+            let bx = x0 + (i as f32) * (half_w + gap);
+            let hovered = input.hovered_idx == Some(idx_counter);
+            let bg = match (*primary, hovered) {
+                (true, true) => col(theme::PRIMARY),
+                (true, false) => col(theme::PRIMARY_CONTAINER),
+                (false, true) => col(theme::SURFACE_TONAL_HOVER),
+                (false, false) => col(theme::SURFACE_TONAL),
+            };
+            let fg = if *primary {
+                if hovered { [22, 24, 38] } else { [214, 222, 255] }
+            } else {
+                theme::TEXT_PRIMARY
+            };
+            draw_filled_rounded(&mut pixmap, bx, cur_y, half_w, row_h, 12.0 * scale, bg);
+            let (bt, btw, _) =
+                self.shape_text(label, 11.0 * scale, 15.0 * scale, half_w - 8.0 * scale, Weight::BOLD);
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &bt,
+                &mut pixmap,
+                bx + ((half_w - btw) * 0.5).max(4.0 * scale),
+                cur_y + 9.5 * scale,
+                fg,
+            );
+            targets.push(MenuHitTarget::Click {
+                rect: scaled_rect(bx, cur_y, half_w, row_h, scale),
+                action: *act,
+            });
             idx_counter += 1;
         }
 

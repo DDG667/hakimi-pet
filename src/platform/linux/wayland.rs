@@ -8,6 +8,7 @@ use crate::core::config::{
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_welcome};
 use crate::core::mood::Mood;
 use crate::core::pet::{MenuAction, PetState, Rect, SliderKind, StateOutcome, SurfaceLayout};
+use crate::core::update::{UpdateStatus, check_latest_release};
 use crate::platform::{HwStatus, TrackInfo};
 use crate::platform::linux::ipc::{IpcEvent, PidLock, spawn_ipc_server};
 use crate::platform::linux::media::spawn_mpris_listener;
@@ -79,6 +80,7 @@ enum LoopMsg {
     MediaChanged(bool, Option<TrackInfo>),
     HwUpdated(HwStatus),
     AiCompleted(AiResult),
+    UpdateChecked(UpdateStatus),
 }
 
 #[derive(Default, Clone, Copy)]
@@ -401,6 +403,10 @@ impl App {
                 let out = self.pet.on_ai_result(res);
                 self.apply_outcome(out);
             }
+            LoopMsg::UpdateChecked(status) => {
+                let out = self.pet.on_update_checked(status);
+                self.apply_outcome(out);
+            }
         }
     }
 
@@ -420,6 +426,21 @@ impl App {
         }
         if out.clear_ai_memory {
             clear_all_memory();
+        }
+        if let Some(clip) = out.copy_to_clipboard {
+            let _ = crate::platform::write_clipboard_text(&clip);
+        }
+        if let Some(url) = out.open_url {
+            let _ = crate::platform::open_url(&url);
+        }
+        if out.check_update {
+            let upd_tx = self.msg_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-update".to_string())
+                .spawn(move || {
+                    let status = check_latest_release();
+                    let _ = upd_tx.send(LoopMsg::UpdateChecked(status));
+                });
         }
         if out.toggle_roast {
             self.pet.roast_disabled = toggle_roast_disabled();
@@ -927,7 +948,14 @@ impl PointerHandler for App {
                     self.last_cursor = None;
                     if self.pet.dragging {
                         self.set_cursor(Shape::Grabbing);
-                    } else if self.hit_menu_target(ev.position.0, ev.position.1).is_some() {
+                    } else if self.hit_menu_target(ev.position.0, ev.position.1).is_some()
+                        || (self.pet.bubble_is_actionable()
+                            && self
+                                .last_layout
+                                .as_ref()
+                                .and_then(|l| l.bubble_rect)
+                                .is_some_and(|b| b.contains(ev.position.0, ev.position.1)))
+                    {
                         self.set_cursor(Shape::Pointer);
                     } else {
                         self.set_cursor(Shape::Default);
@@ -1004,6 +1032,16 @@ impl PointerHandler for App {
                         } else {
                             Shape::Default
                         });
+                    } else if self.pet.bubble_is_actionable()
+                        && self
+                            .last_layout
+                            .as_ref()
+                            .and_then(|l| l.bubble_rect)
+                            .is_some_and(|b| b.contains(mx, my))
+                    {
+                        self.set_cursor(Shape::Pointer);
+                    } else {
+                        self.set_cursor(Shape::Default);
                     }
                 }
                 PointerEventKind::Press { button, .. } => {
@@ -1050,7 +1088,7 @@ impl PointerHandler for App {
                         if let Some(lay) = self.last_layout.as_ref() {
                             if let Some(b_rect) = lay.bubble_rect {
                                 if b_rect.contains(px, py) {
-                                    let out = self.pet.hide_bubble();
+                                    let out = self.pet.on_bubble_click();
                                     self.apply_outcome(out);
                                     continue;
                                 }
