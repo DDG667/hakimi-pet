@@ -1,57 +1,237 @@
-# hakimi-pet
+<div align="center">
 
-基于 **Rust + 原生 Wayland Layer-Shell（Linux / Niri）与 Win32 Layered Window（Windows）** 的超轻量透明哈基米桌宠，融合 **Tokyo Night Storm + Material 3 Expressive 现代交互卡片**，并与 **Zsh / PowerShell 智能终端翻车嘲讽钩子** 实时联动。
+# 🐾 hakimi-pet
 
-## 核心特性
+**超轻量跨平台透明桌面宠物 · 原生 Rust 打造（Linux Wayland / Windows Win32）**
 
-- **极低资源占用**：单二进制原生编译（`tiny-skia` + 精简字体加载 `cosmic-text`），精灵图按需懒解码与 Lanczos3 缩放缓存 + 气泡/菜单位图缓存 + 动态精确唤醒定时器。
-- **18 种心情 / 20 套统一画风透明动作**（`sprites/`，内嵌二进制且支持热覆盖与多变体随机切换）：`wink`、`stare`、`angry`、`sweat`（含 2 套随机变体）、`sparkle`（含 2 套随机变体）、`sleepy`、`peace`、`shock`、`paw`、`drag`、`laugh`、`music`、`think`、`shy`、`cry`、`yawn`、`love`、`coffee`；另支持在 `sprites/` 下放置 `<mood>_2.png`..`<mood>_8.png` 自动扩充随机变体池。
-- **180Hz 丝滑拖动 & 物理微动效**：
-  - Linux 端使用 `zwp_relative_pointer_v1` 累加亚像素位移并同步 `wl_surface::frame()`，消除 Niri 拖动微抖；支持拖动惯性倾斜、切表情 Q 弹缩放、听歌节拍晃动及气泡指向小尾巴淡入淡出。
-- **Tokyo Night + Material 3 双页右键控制中心**：
-  - **快捷面板**：顶部实时温度/内存/番茄钟状态胶囊 + 2×2 快捷瓷贴（透明打盹 / 随机换动作 / 番茄钟 / 偏好设置）+ 终端吐槽开关 + 归位 / 下班按钮。
-  - **内置设置页**：实时拖动滑块调节**缩放尺寸（0.6x–1.8x）**、**正常透明度**、**打盹透明度**，**一键切换多语言（简体中文 / 繁體中文 / English / 日本語）**，以及**全屏自动隐身**、**切歌气泡播报**、**深夜催睡提醒**、**弹性微动效**开关，自动保存至 `~/.config/hakimi-pet/config.toml`（Windows 为 `%LOCALAPPDATA%\hakimi-pet\config.toml`）。
-  - 鼠标悬停设置滑块支持滚轮微调；Windows 端支持悬停头像 `Ctrl + 滚轮` 快速缩放。
-- **全屏自动隐身 & 全栈媒体/硬件联动**：
-  - Linux 通过 `zwlr_foreign_toplevel_manager_v1` 检测全屏游戏/视频自动隐身并完全穿透点击，退出全屏自动恢复。
-  - Linux 联合监听 **D-Bus MPRIS** 与 **PipeWire/PulseAudio 音频流（`pactl subscribe` + `pw-dump` 兜底）**，Windows 联合监听 **WinRT SMTC + WASAPI 活动音频会话**，`mpv` 等无 MPRIS/SMTC 的本地播放器同样自动戴耳机切换 `music` 动作。
-  - 零 Fork 读取 `/proc/meminfo`、`/sys/class/hwmon` 与 `libnvidia-ml.so.1`（混合显卡独显休眠时绝不唤醒）。
-- **终端联动（Zsh / PowerShell）**：支持零 Fork 语言解析、127 拼写纠错建议、信号崩溃（SIGSEGV/SIGKILL/SIGABRT/timeout）、`curl` 错误码、Git 冲突与 Arch/Docker/SSH/单元测试精准排错（四语全覆盖）、防误报过滤（`grep`/`rg` 无匹配忽略）、连错暴怒升级，以及**长耗时命令完工提醒**（默认 `HAKIMI_LONG_CMD_SEC=15`）。
+融合 **Tokyo Night Storm + Material 3 Expressive 现代控制中心**，支持 **18 种心情 / 20 套立绘随机切换**、**180Hz 丝滑拖动**、**全栈媒体联动** 与 **Zsh / PowerShell 智能终端排错吐槽**。
 
-## 构建与常用命令
+<p>
+  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.4.0">
+    <img src="https://img.shields.io/badge/Release-v0.4.0-7aa2f7?style=for-the-badge" alt="Release v0.4.0" />
+  </a>
+  <a href="https://github.com/DDG667/hakimi-pet/actions/workflows/ci.yml">
+    <img src="https://github.com/DDG667/hakimi-pet/actions/workflows/ci.yml/badge.svg" alt="CI Status" />
+  </a>
+  <img src="https://img.shields.io/badge/Rust-2021-bb9af7?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2021" />
+  <img src="https://img.shields.io/badge/Platform-Wayland%20%7C%20Windows-7dcfff?style=for-the-badge" alt="Platform" />
+  <img src="https://img.shields.io/badge/i18n-简体%20%7C%20繁體%20%7C%20EN%20%7C%20日本語-9ece6a?style=for-the-badge" alt="i18n" />
+</p>
+
+<p>
+  <img src="sprites/wink.png" width="84" alt="wink" />
+  <img src="sprites/sparkle_2.png" width="84" alt="sparkle" />
+  <img src="sprites/love.png" width="84" alt="love" />
+  <img src="sprites/coffee.png" width="84" alt="coffee" />
+  <img src="sprites/music.png" width="84" alt="music" />
+  <img src="sprites/shy.png" width="84" alt="shy" />
+</p>
+
+</div>
+
+---
+
+## ✨ 核心特性
+
+- **极低资源占用**：单二进制原生编译（`tiny-skia` 软件渲染 + 精简 `cosmic-text` 字体加载），支持**立绘按需懒解码**、Lanczos3 缩放缓存、气泡/菜单位图缓存与动态精确唤醒定时器，Wayland/Niri 下运行内存约 **36 MB RSS**。
+- **18 种心情 / 20 套立绘 & 随机变体池**：全部内嵌进二进制，支持外部 `sprites/` 热覆盖及 `<mood>_2.png`..`<mood>_8.png` 多变体自动发现与随机轮换。
+- **180Hz 丝滑拖动与微动效**：
+  - Linux 端通过 `zwp_relative_pointer_v1` 在 `f64` 精度下累加亚像素位移并同步 `wl_surface::frame()`，彻底消除 Niri 等 Wayland 合成器拖动时的反馈抖动。
+  - 支持拖动惯性倾斜、切表情 Q 弹缩放、听歌节拍晃动及带指向小尾巴的淡入淡出气泡；**永不抢占当前窗口键盘焦点**，可见区域之外完全点击穿透。
+- **Tokyo Night Storm + Material 3 双页右键控制中心**：
+  - **快捷面板**：顶部实时 GPU/CPU 温度、内存与番茄钟胶囊 + 2×2 快捷瓷贴（透明打盹 / 随机动作 / 番茄钟 / 偏好设置）+ 终端吐槽开关 + 归位 / 下班按钮。
+  - **设置页**：一键切换四语（`简体中文` / `繁體中文` / `English` / `日本語`），实时拖动或滚轮微调**缩放尺寸（0.6x–1.8x）**、**正常透明度**与**打盹透明度**，开关**全屏自动隐身**、**切歌播报**、**深夜催睡提醒**与**微动效**，即时原子写入 `config.toml`。
+- **全屏自动隐身 & 全栈媒体/硬件感知**：
+  - Linux 通过 `zwlr_foreign_toplevel_manager_v1` 监听全屏游戏/视频，自动彻底隐藏并释放输入区域，退出全屏无感恢复。
+  - Linux 联合监听 **D-Bus MPRIS** 与 **PipeWire/PulseAudio（`pactl subscribe` + `pw-dump` 兜底）**，Windows 联合监听 **WinRT SMTC + WASAPI 活动音频会话**——`mpv` 等无 MPRIS/SMTC 的播放器也能自动戴耳机切入 `music` 摇摆。
+  - 零 Fork 读取 `/proc/meminfo`、`/sys/class/hwmon` 与动态加载 `libnvidia-ml.so.1`（混合显卡独显休眠时先检查 PCIe `runtime_status`，绝不唤醒独显）。
+- **智能终端联动（Zsh / PowerShell）**：零 Fork 语言缓存、命令防误报过滤、常见拼写纠错、`curl`/Git 冲突/信号崩溃/单元测试精准排错，以及长耗时命令完工弹窗提醒。
+
+---
+
+## 🎭 表情与动作图鉴（18 种心情 / 20 套立绘）
+
+<table>
+  <tr>
+    <td align="center" width="16%"><img src="sprites/wink.png" width="64" alt="wink" /><br/><code>wink</code><br/><sub>默认眨眼 / 待机</sub></td>
+    <td align="center" width="16%"><img src="sprites/stare.png" width="64" alt="stare" /><br/><code>stare</code><br/><sub>死鱼眼盯人吐槽</sub></td>
+    <td align="center" width="16%"><img src="sprites/angry.png" width="64" alt="angry" /><br/><code>angry</code><br/><sub>暴怒 / 连错 ≥3 次 / 高温</sub></td>
+    <td align="center" width="16%"><img src="sprites/sweat.png" width="64" alt="sweat" /><br/><code>sweat</code><br/><sub>流汗无语（变体 1）</sub></td>
+    <td align="center" width="16%"><img src="sprites/sweat_2.png" width="64" alt="sweat_2" /><br/><code>sweat_2</code><br/><sub>挠头苦笑（随机变体 2）</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="sprites/sparkle.png" width="64" alt="sparkle" /><br/><code>sparkle</code><br/><sub>星芒夸奖（变体 1）</sub></td>
+    <td align="center"><img src="sprites/sparkle_2.png" width="64" alt="sparkle_2" /><br/><code>sparkle_2</code><br/><sub>星星眼捧腮（随机变体 2）</sub></td>
+    <td align="center"><img src="sprites/sleepy.png" width="64" alt="sleepy" /><br/><code>sleepy</code><br/><sub>打盹 / 透明隐身锁定</sub></td>
+    <td align="center"><img src="sprites/peace.png" width="64" alt="peace" /><br/><code>peace</code><br/><sub>比耶 / 放下复位</sub></td>
+    <td align="center"><img src="sprites/shock.png" width="64" alt="shock" /><br/><code>shock</code><br/><sub>惊吓 / 崩溃信号</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="sprites/paw.png" width="64" alt="paw" /><br/><code>paw</code><br/><sub>举猫爪 / 唤醒打招呼</sub></td>
+    <td align="center"><img src="sprites/drag.png" width="64" alt="drag" /><br/><code>drag</code><br/><sub>拎着后颈皮拖动</sub></td>
+    <td align="center"><img src="sprites/laugh.png" width="64" alt="laugh" /><br/><code>laugh</code><br/><sub>偷笑 / exit 127 嘲讽</sub></td>
+    <td align="center"><img src="sprites/music.png" width="64" alt="music" /><br/><code>music</code><br/><sub>戴耳机随音乐摇摆</sub></td>
+    <td align="center"><img src="sprites/think.png" width="64" alt="think" /><br/><code>think</code><br/><sub>托腮思考 / git 提醒</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="sprites/shy.png" width="64" alt="shy" /><br/><code>shy</code><br/><sub>害羞戳手指 👉👈</sub></td>
+    <td align="center"><img src="sprites/cry.png" width="64" alt="cry" /><br/><code>cry</code><br/><sub>委屈泛泪 / 测试失败</sub></td>
+    <td align="center"><img src="sprites/yawn.png" width="64" alt="yawn" /><br/><code>yawn</code><br/><sub>捂嘴哈欠 / 深夜关怀</sub></td>
+    <td align="center"><img src="sprites/love.png" width="64" alt="love" /><br/><code>love</code><br/><sub>双手比心 / 番茄钟完成</sub></td>
+    <td align="center"><img src="sprites/coffee.png" width="64" alt="coffee" /><br/><code>coffee</code><br/><sub>端热咖啡 / 长耗时完工</sub></td>
+  </tr>
+</table>
+
+> **自定义扩充随机动作**：只要在可执行文件同级或仓库 `sprites/` 目录放入 `<mood>.png` 或 `<mood>_2.png`…`<mood>_8.png`（如 `wink_2.png`、`love_2.png`），重启后即可热覆盖原图或自动加入该心情的随机变体池。
+
+---
+
+## 🚀 快速安装与运行
+
+### 方式一：直接下载预编译版本
+
+前往 [GitHub Releases](https://github.com/DDG667/hakimi-pet/releases/latest) 下载对应平台压缩包：
+
+**Linux（x86_64 Wayland）：**
 
 ```bash
-cargo build --release
+tar -xzf hakimi-pet-linux-x86_64.tar.gz -C ~/.local/bin
+chmod +x ~/.local/bin/hakimi-pet
+hakimi-pet start
+hakimi-pet autostart enable   # 可选：写入 systemd 用户自启
 ```
+
+**Windows（x86_64）：**
+
+解压 `hakimi-pet-windows-x86_64.zip` 后将其目录加入 `PATH`（或直接双击运行）：
+
+```powershell
+.\hakimi-pet.exe start
+.\hakimi-pet.exe autostart enable   # 可选：写入当前用户注册表自启
+```
+
+### 方式二：从源码编译安装
+
+```bash
+git clone https://github.com/DDG667/hakimi-pet.git
+cd hakimi-pet
+cargo build --release
+
+# Linux 可安装到 PATH（Windows 为 .\target\release\hakimi-pet.exe）
+install -Dm755 target/release/hakimi-pet ~/.local/bin/hakimi-pet
+hakimi-pet start
+```
+
+### Niri 快捷键（可选）
+
+在 `~/.config/niri/config.kdl` 的 `binds { ... }` 中添加一键显隐/开关快捷键：
+
+```kdl
+Mod+Alt+H { spawn "hakimi-pet" "toggle"; }
+```
+
+---
+
+## 🖱️ 交互操作速查
+
+| 操作 | 正常模式 | 透明打盹（Stealth）模式 |
+| :--- | :--- | :--- |
+| **左键短按** | 戳猫吐槽（连戳升级：炫耀 → 偷笑 → 炸毛/委屈 → 暴怒），播报实时温度、内存或当前曲目 | 静默忽略 |
+| **左键长按（≥ 220ms）** | 切换 `drag` 拎颈动作并伴随速度倾斜，180Hz 丝滑拖动并保存位置 | 保持透明 `sleepy` 静默拖动位置 |
+| **右键单击** | 弹出 Material 3 双页控制中心（快捷面板 / 设置页） | 立即唤醒并退出打盹模式 |
+| **设置滑块悬停 / 拖动** | 左键拖动或鼠标滚轮微调缩放与透明度，松手自动保存 | — |
+| **Windows 头像 `Ctrl + 滚轮`** | 快速调整宠物整体缩放尺寸（0.6x–1.8x） | — |
+
+---
+
+## 🐚 终端联动（Zsh & PowerShell）
+
+终端钩子**完全只读**命令退出码与命令行本身，绝不包装或拦截标准输出/错误流。
+
+### 启用方式
+
+- **Zsh（Linux）**：在 `~/.zshrc` 中引入 [zsh/hakimi-roast.zsh](zsh/hakimi-roast.zsh)：
+
+```zsh
+source /path/to/hakimi-pet/zsh/hakimi-roast.zsh
+```
+
+- **PowerShell（Windows）**：在 `$PROFILE` 中引入 [powershell/hakimi-roast.ps1](powershell/hakimi-roast.ps1)：
+
+```powershell
+. "C:\path\to\hakimi-pet\powershell\hakimi-roast.ps1"
+```
+
+### 亮点能力与可调环境变量
+
+- **开关管理**：终端随时执行 `hakimi-roast off` / `on` / `status`（也可在右键菜单一键切换）。
+- **零 Fork 与防误报（Zsh）**：通过 `zsh/stat` 缓存 `config.toml` mtime 实现零子进程语言解析；自动忽略 `grep`/`rg`/`diff`/`cmp` 正常未匹配时的 `exit 1` 以及 `test`/`[`/`false`；支持剥离 `env`/`timeout`/`sudo -E`/代理/独显包装前缀并展开 1 层 `alias`；连错计数 120 秒无新错误自动清零。
+- **高频排错覆盖（四语同步）**：`exit 127` 拼写纠错建议（如 `gti → git`、`cagro → cargo`）、崩溃信号（`139 SIGSEGV`、`137 SIGKILL`、`134 SIGABRT`、`124 timeout`）、`curl` 错误码（6/7/22/28/35/60）、`git` 冲突状态检测（`MERGE_HEAD`/`rebase-merge`）、Arch `pacman`/`paru`/`yay`/`db.lck`、`systemctl` 给出具体 `journalctl -xeu` 命令、`docker.sock` 权限与守护状态检查、`ssh 255`、单元测试失败区分等。
+
+```bash
+export HAKIMI_LANG="zh-CN"              # 可选：zh-CN / zh-TW / en / ja / auto
+export HAKIMI_LONG_CMD_SEC=15           # 非交互长耗时命令完工提醒阈值（秒）
+export HAKIMI_ROAST_IGNORE="make foo"   # 空格分隔的免吐槽命令名
+```
+
+---
+
+## ⌨️ CLI 命令参考
 
 ```bash
 hakimi-pet start | stop | restart | toggle
 hakimi-pet status [--json]
 hakimi-pet reset
-hakimi-pet mood music
+hakimi-pet mood <wink|stare|angry|sweat|sparkle|sleepy|peace|shock|paw|drag|laugh|music|think|shy|cry|yawn|love|coffee>
 hakimi-pet say "台词内容" sparkle 6
 hakimi-pet stealth [on|off|toggle]
 hakimi-pet pomodoro [start|stop|toggle|status] [分钟数]
 hakimi-pet autostart [enable|disable|status]
 hakimi-pet config [show|path|reset|reload|scale <0.6..1.8>|lang <zh-CN|zh-TW|en|ja|auto>]
-hakimi-roast on | off | status
 ```
 
-## Windows 适配
+---
 
-在 Windows 上安装 Rust 工具链后编译运行（内含系统托盘图标、WinRT SMTC 媒体监听与 Named Pipe IPC）：
+## ⚙️ 配置文件（`config.toml`）
 
-```powershell
-cargo build --release
-.\target\release\hakimi-pet.exe start
+配置文件会在首次修改设置时自动生成，也可手动编辑后执行 `hakimi-pet config reload` 热重载：
+- **Linux**: `~/.config/hakimi-pet/config.toml`
+- **Windows**: `%LOCALAPPDATA%\hakimi-pet\config.toml`
+
+```toml
+language = "zh-CN"          # 界面语言: zh-CN | zh-TW | en | ja | auto
+scale = 1.0                 # 宠物缩放倍率: 0.6 ~ 1.8
+normal_opacity = 1.0        # 正常模式透明度: 0.40 ~ 1.00
+stealth_opacity = 0.36      # 透明打盹透明度: 0.15 ~ 0.70
+idle_sleep_sec = 180        # 无交互自动打盹时间（秒）: 30 ~ 3600
+gpu_alert_temp = 80         # GPU 高温预警阈值（°C）: 55 ~ 105
+ram_alert_pct = 90          # 内存高占用预警阈值（%）: 50 ~ 99
+pomodoro_mins = 25          # 默认番茄钟时长（分钟）: 1 ~ 120
+auto_hide_fullscreen = true # 检测到全屏窗口时自动隐藏
+media_toast = true          # 切歌时弹出气泡播报
+late_night_care = true      # 深夜 00:30-05:00 催睡提醒
+animations = true           # 弹性微动效（切动作 Q 弹 / 摇摆 / 气泡渐隐）
+custom_quips = []           # 自定义戳宠随机台词数组，例如 ["写完代码喝口水，喵~"]
 ```
 
-PowerShell 终端钩子可在 `$PROFILE` 中引入 [powershell/hakimi-roast.ps1](powershell/hakimi-roast.ps1)。
+---
 
-## Niri 快捷键（可选）
+## 🏗️ 项目架构与平台兼容性
 
-在 `~/.config/niri/config.kdl` 的 `binds { ... }` 中添加：
-
-```kdl
-Mod+Alt+H { spawn "hakimi-pet" "toggle"; }
+```text
+hakimi-pet/
+├── src/
+│   ├── core/        # 状态机 (pet.rs)、配置 (config.rs)、i18n、IPC 协议、18 种心情与台词
+│   ├── render/      # tiny-skia + 精简 cosmic-text 渲染器、懒加载立绘缓存、Tokyo Night M3 卡片
+│   └── platform/
+│       ├── linux/   # Wayland Layer-Shell (Niri/Hyprland/Sway)、MPRIS + PipeWire/Pulse、NVML/hwmon、systemd
+│       └── windows/ # Win32 UpdateLayeredWindow、系统托盘、SMTC + WASAPI、Named Pipe、注册表自启
+├── sprites/         # 20 套内嵌透明立绘 PNG
+├── zsh/             # Zsh 终端翻车嘲讽 & 长耗时提醒钩子
+├── powershell/      # Windows PowerShell 终端联动钩子
+└── scripts/         # 立绘批处理与抠图合成脚本 (generate_sprites.py)
 ```
+
+- **Linux Wayland**：需要合成器支持 `zwlr_layer_shell_v1`（已适配 **Niri**、**Hyprland**、**Sway**、**River** 等主流 wlroots/Smithay 合成器）；全屏自动隐身依赖 `zwlr_foreign_toplevel_manager_v1`。
+- **Windows**：支持 Windows 10 / 11（Per-Monitor V2 DPI 感知、`WS_EX_NOACTIVATE` 无焦点穿透）。
+- **混合显卡**：Linux 采集 NVIDIA 温度前会检查 `/sys/bus/pci/devices/*/power/runtime_status`，独显处于 `suspended` 状态时自动跳过 NVML 查询。
