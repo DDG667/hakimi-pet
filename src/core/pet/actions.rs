@@ -323,6 +323,7 @@ impl PetState {
         let mins = custom_mins
             .unwrap_or(self.config.pomodoro_mins)
             .clamp(1, 120);
+        self.pomodoro_total_mins = mins;
         self.pomodoro_end = Some(Instant::now() + Duration::from_secs(mins * 60));
         self.show_message(msg_pomo_start(lang, mins), Mood::Sparkle, 4)
     }
@@ -676,6 +677,7 @@ impl PetState {
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
+                    save_ai_memory: true,
                     ..Default::default()
                 };
             }
@@ -686,6 +688,7 @@ impl PetState {
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
+                    save_ai_memory: true,
                     ..Default::default()
                 };
             }
@@ -696,6 +699,7 @@ impl PetState {
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
+                    save_ai_memory: true,
                     ..Default::default()
                 };
             }
@@ -706,6 +710,7 @@ impl PetState {
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
+                    save_ai_memory: true,
                     ..Default::default()
                 };
             }
@@ -715,6 +720,7 @@ impl PetState {
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
+                    save_ai_memory: true,
                     ..Default::default()
                 };
             }
@@ -724,6 +730,7 @@ impl PetState {
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
+                    save_ai_memory: true,
                     ..Default::default()
                 };
             }
@@ -742,10 +749,15 @@ impl PetState {
                     };
                 }
                 self.confirm_clear_memory = false;
+                self.cancel_pending_ai();
                 self.ai_history.clear();
                 self.ai_summary.clear();
                 self.ai_updated_at = 0;
                 self.ai_session_id = generate_opencode_session_id();
+                if let Some(dlg) = self.ai_dialog.as_mut() {
+                    dlg.dialog_history.clear();
+                    dlg.dialog_session_id = generate_opencode_session_id();
+                }
                 let mut out =
                     self.show_message(msg_ai_memory_cleared(self.lang()), Mood::Sparkle, 4);
                 out.clear_ai_memory = Some(AiMemoryClearScope::All);

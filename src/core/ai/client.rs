@@ -7,15 +7,15 @@ use super::memory::{
 use super::protocol::{
     anthropic_messages_url, build_anthropic_messages, build_gemini_contents, build_openai_messages,
     build_responses_input, chat_completions_url, gemini_generate_url, model_supports_temperature,
-    normalize_model_for_endpoint, ollama_chat_url, openai_responses_url, parse_ai_reply,
-    sanitize_bubble,
+    model_uses_max_completion_tokens, normalize_model_for_endpoint, ollama_chat_url,
+    openai_responses_url, parse_ai_reply, sanitize_bubble,
 };
 use super::{
     build_ambient_prompts, build_ask_user_prompt, build_diagnose_user_prompt,
     diagnose_system_prompt, lang_instruction, persona_block, AiReply, AiRequest, AiResult,
     AiTrigger, ChatMessage, ChatRole, DiagnoseInput, ALL_MOOD_LIST,
 };
-use crate::core::config::{url_matches_domain, AiConfig, AiProtocol};
+use crate::core::config::{redact_url_secrets, url_matches_domain, AiConfig, AiProtocol};
 use crate::core::i18n::Language;
 use crate::core::mood::Mood;
 use serde_json::{json, Value};
@@ -41,8 +41,16 @@ fn format_ureq_err(err: ureq::Error) -> String {
                 format!("HTTP {code}: {detail}")
             }
         }
-        ureq::Error::Transport(t) => format!("request failed: {t}"),
+        ureq::Error::Transport(t) => {
+            format!("request failed: {}", redact_url_secrets(&t.to_string()))
+        }
     }
+}
+
+fn is_azure_openai_url(url_lower: &str) -> bool {
+    url_matches_domain(url_lower, "openai.azure.com")
+        || url_matches_domain(url_lower, "cognitiveservices.azure.com")
+        || url_matches_domain(url_lower, "services.ai.azure.com")
 }
 
 fn build_agent(cfg: &AiConfig) -> ureq::Agent {
@@ -182,10 +190,15 @@ fn call_openai_chat(
     let mut payload = json!({
         "model": model,
         "messages": build_openai_messages(system, history, user),
-        "max_tokens": max_tokens,
     });
-    if model_supports_temperature(&model) {
-        if let Some(map) = payload.as_object_mut() {
+    if let Some(map) = payload.as_object_mut() {
+        let token_key = if model_uses_max_completion_tokens(&model) {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        map.insert(token_key.to_string(), json!(max_tokens));
+        if model_supports_temperature(&model) {
             map.insert("temperature".to_string(), json!(temperature));
         }
     }
@@ -195,7 +208,7 @@ fn call_openai_chat(
         .set("Content-Type", "application/json")
         .set("Accept", "application/json");
     if let Some(key) = api_key {
-        if url_matches_domain(&url_lower, "openai.azure.com") {
+        if is_azure_openai_url(&url_lower) {
             req = req.set("api-key", key);
         } else {
             req = req.set("Authorization", &format!("Bearer {key}"));
@@ -268,7 +281,11 @@ fn call_openai_responses(
         .set("Content-Type", "application/json")
         .set("Accept", "application/json");
     if let Some(key) = api_key {
-        req = req.set("Authorization", &format!("Bearer {key}"));
+        if is_azure_openai_url(&url_lower) {
+            req = req.set("api-key", key);
+        } else {
+            req = req.set("Authorization", &format!("Bearer {key}"));
+        }
     }
     req = apply_common_headers(req, &url_lower, session_id);
     let resp = req.send_json(payload).map_err(format_ureq_err)?;

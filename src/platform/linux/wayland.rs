@@ -1228,8 +1228,14 @@ impl PointerHandler for App {
                             enum HitKind {
                                 Action(MenuAction),
                                 Slider(SliderKind, f32),
+                                InsidePadding,
                                 Outside,
                             }
+                            let in_menu = self
+                                .last_layout
+                                .as_ref()
+                                .and_then(|l| l.menu_rect)
+                                .is_some_and(|r| r.contains(px, py));
                             let hit = match self.hit_menu_target(px, py) {
                                 Some((_, MenuHitTarget::Click { action, .. }, _)) => {
                                     HitKind::Action(*action)
@@ -1237,6 +1243,7 @@ impl PointerHandler for App {
                                 Some((_, MenuHitTarget::Slider { kind, .. }, ratio)) => {
                                     HitKind::Slider(*kind, ratio as f32)
                                 }
+                                None if in_menu => HitKind::InsidePadding,
                                 None => HitKind::Outside,
                             };
 
@@ -1251,6 +1258,7 @@ impl PointerHandler for App {
                                     let out = self.pet.apply_slider_value(kind, ratio);
                                     self.apply_outcome(out);
                                 }
+                                HitKind::InsidePadding => {}
                                 HitKind::Outside => {
                                     let out = self.pet.dismiss_menu();
                                     self.apply_outcome(out);
@@ -1543,6 +1551,8 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for App {
             }
             zwlr_foreign_toplevel_manager_v1::Event::Finished => {
                 state.toplevels.clear();
+                let out = state.pet.on_fullscreen_changed(false);
+                state.apply_outcome(out);
             }
             _ => {}
         }

@@ -752,11 +752,12 @@ impl AiConfig {
             _ => {}
         }
 
-        let lower = self
-            .base_url
-            .trim()
-            .trim_end_matches('/')
-            .to_ascii_lowercase();
+        let lower_full = self.base_url.trim().to_ascii_lowercase();
+        let lower = lower_full
+            .split('?')
+            .next()
+            .unwrap_or(&lower_full)
+            .trim_end_matches('/');
         if self.is_opencode_endpoint() {
             if lower.ends_with("/responses") {
                 return AiProtocol::OpenAiResponses;
@@ -802,8 +803,16 @@ impl AiConfig {
     }
 
     pub fn is_loopback_endpoint(&self) -> bool {
-        extract_url_host(&self.base_url)
-            .is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]"))
+        extract_url_host(&self.base_url).is_some_and(|h| {
+            let h = h.trim_end_matches('.');
+            if matches!(h, "localhost" | "0.0.0.0" | "[::1]" | "[::ffff:127.0.0.1]") {
+                return true;
+            }
+            if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+                return ip.is_loopback() || ip.is_unspecified();
+            }
+            false
+        })
     }
 
     pub fn resolved_api_key_with_source(&self) -> (Option<String>, ApiKeySource) {
@@ -919,6 +928,7 @@ impl AppConfig {
         if !copy.ai.api_key.trim().is_empty() {
             copy.ai.api_key = "***".to_string();
         }
+        copy.ai.base_url = redact_url_secrets(&copy.ai.base_url);
         copy
     }
 
@@ -1046,6 +1056,44 @@ pub fn extract_url_host(raw: &str) -> Option<String> {
         return None;
     }
     Some(host.to_ascii_lowercase())
+}
+
+pub fn redact_url_secrets(raw: &str) -> String {
+    let Some((before, query)) = raw.split_once('?') else {
+        return raw.to_string();
+    };
+    let (query_part, frag) = match query.split_once('#') {
+        Some((q, f)) => (q, Some(f)),
+        None => (query, None),
+    };
+    let mut changed = false;
+    let redacted_pairs: Vec<String> = query_part
+        .split('&')
+        .map(|pair| {
+            if let Some((k, v)) = pair.split_once('=') {
+                let kl = k.to_ascii_lowercase();
+                if !v.is_empty()
+                    && (kl == "key"
+                        || kl == "api_key"
+                        || kl == "apikey"
+                        || kl == "token"
+                        || kl == "access_token")
+                {
+                    changed = true;
+                    return format!("{k}=***");
+                }
+            }
+            pair.to_string()
+        })
+        .collect();
+    if !changed {
+        return raw.to_string();
+    }
+    let joined = redacted_pairs.join("&");
+    match frag {
+        Some(f) => format!("{before}?{joined}#{f}"),
+        None => format!("{before}?{joined}"),
+    }
 }
 
 pub fn url_matches_domain(raw: &str, domain: &str) -> bool {

@@ -241,6 +241,7 @@ pub struct PetState {
     pub last_ram_alert: Option<Instant>,
     pub last_late_night_alert: Option<Instant>,
     pub pomodoro_end: Option<Instant>,
+    pub pomodoro_total_mins: u64,
 
     pub poke_streak: u32,
     pub last_poke: Option<Instant>,
@@ -305,6 +306,7 @@ impl PetState {
             last_ram_alert: None,
             last_late_night_alert: None,
             pomodoro_end: None,
+            pomodoro_total_mins: 25,
             poke_streak: 0,
             last_poke: None,
             daily_pokes: 0,
@@ -328,7 +330,8 @@ impl PetState {
             last_toasted_track: None,
             update_status: UpdateStatus::Idle,
         };
-        state.clamp_margins();
+        state.margin_right = state.margin_right.max(0);
+        state.margin_bottom = state.margin_bottom.max(0);
         state
     }
 
@@ -410,7 +413,12 @@ impl PetState {
     }
 
     pub fn on_bubble_click(&mut self) -> StateOutcome {
-        if self.stealth {
+        if self.stealth
+            || self
+                .bubble
+                .as_ref()
+                .is_none_or(|b| b.fading_out_at.is_some())
+        {
             return StateOutcome::default();
         }
         let action = self.bubble.as_ref().and_then(|b| b.action.clone());
@@ -482,7 +490,7 @@ impl PetState {
         action: Option<BubbleAction>,
     ) -> StateOutcome {
         let mut out = StateOutcome::default();
-        if self.stealth {
+        if self.stealth || self.is_hidden() {
             return out;
         }
         if cancel_ai {

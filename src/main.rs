@@ -1225,7 +1225,6 @@ fn main() -> ExitCode {
                             return ExitCode::FAILURE;
                         };
                         cfg.ai.base_url = u.to_string();
-                        cfg.ai.api_format = "auto".to_string();
                         let preset_url = cfg.ai.preset().base_url.trim_end_matches('/');
                         if preset_url.is_empty()
                             || !preset_url.eq_ignore_ascii_case(u.trim().trim_end_matches('/'))
@@ -1322,7 +1321,7 @@ fn main() -> ExitCode {
                     cfg.ai.resolved_protocol().as_str(),
                     key_desc,
                     cfg.ai.model,
-                    cfg.ai.base_url,
+                    crate::core::config::redact_url_secrets(&cfg.ai.base_url),
                     turns_desc,
                     chat_budget / 1000,
                     chat_ratio,

@@ -106,9 +106,22 @@ impl IpcRequest {
                 "status" => return Ok(IpcRequest::Status),
                 "ping" => return Ok(IpcRequest::Ping),
                 "reload_config" => return Ok(IpcRequest::ReloadConfig),
-                "clear_ai_memory" => return Ok(IpcRequest::ClearAiMemory { scope: p.scope }),
+                "clear_ai_memory" => {
+                    let norm_scope = match p.scope.as_deref().map(str::trim) {
+                        None | Some("") | Some("all") => None,
+                        Some("chat") => Some("chat".to_string()),
+                        Some("ambient") => Some("ambient".to_string()),
+                        Some(other) => {
+                            return Err(format!("unknown clear_ai_memory scope: {other}"));
+                        }
+                    };
+                    return Ok(IpcRequest::ClearAiMemory { scope: norm_scope });
+                }
                 "set_scale" => {
                     let s = p.scale.ok_or_else(|| "missing scale".to_string())?;
+                    if !s.is_finite() {
+                        return Err("invalid non-finite scale".to_string());
+                    }
                     return Ok(IpcRequest::SetScale(s));
                 }
                 "set_language" => {
@@ -117,6 +130,9 @@ impl IpcRequest {
                 }
                 "pomodoro" => {
                     let action = p.action.unwrap_or_else(|| "toggle".to_string());
+                    if !matches!(action.as_str(), "start" | "stop" | "toggle" | "status") {
+                        return Err(format!("unknown pomodoro action: {action}"));
+                    }
                     return Ok(IpcRequest::Pomodoro {
                         action,
                         mins: p.mins,
@@ -124,11 +140,11 @@ impl IpcRequest {
                 }
                 "stealth" => return Ok(IpcRequest::Stealth(p.enabled)),
                 "mood" => {
-                    let mood = p
+                    let raw = p
                         .mood
                         .as_deref()
-                        .and_then(|s| Mood::from_str(s).ok())
-                        .unwrap_or(Mood::Wink);
+                        .ok_or_else(|| "missing mood".to_string())?;
+                    let mood = Mood::from_str(raw).map_err(|_| format!("unknown mood: {raw}"))?;
                     return Ok(IpcRequest::Mood(mood));
                 }
                 "say" => {

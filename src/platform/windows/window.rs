@@ -679,13 +679,16 @@ unsafe extern "system" fn wnd_proc(
                 enum WinHit {
                     Action(MenuAction),
                     Slider(SliderKind, f32),
+                    InsidePadding,
                     Outside,
                 }
+                let in_menu = app.last_menu_rect.is_some_and(|r| r.contains(lx, ly));
                 let hit = match app.hit_menu_target(lx, ly) {
                     Some((_, MenuHitTarget::Click { action, .. }, _)) => WinHit::Action(*action),
                     Some((_, MenuHitTarget::Slider { kind, .. }, ratio)) => {
                         WinHit::Slider(*kind, ratio)
                     }
+                    None if in_menu => WinHit::InsidePadding,
                     None => WinHit::Outside,
                 };
                 match hit {
@@ -699,6 +702,7 @@ unsafe extern "system" fn wnd_proc(
                         let out = app.pet.apply_slider_value(kind, ratio);
                         app.apply_outcome(out);
                     }
+                    WinHit::InsidePadding => {}
                     WinHit::Outside => {
                         let out = app.pet.dismiss_menu();
                         app.apply_outcome(out);

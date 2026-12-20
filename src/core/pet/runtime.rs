@@ -18,13 +18,7 @@ impl PetState {
             && track.as_ref().map(|t| &t.title) != self.track.as_ref().map(|t| &t.title);
         let state_changed = self.media_playing != playing;
         self.media_playing = playing;
-        if playing {
-            if track.is_some() {
-                self.track = track;
-            }
-        } else {
-            self.track = None;
-        }
+        self.track = if playing { track } else { None };
 
         if self.stealth || self.dragging {
             return StateOutcome::default();
@@ -171,7 +165,7 @@ impl PetState {
         let now = Instant::now();
         if let Some(end) = self.pomodoro_end {
             if now >= end {
-                let mins = self.config.pomodoro_mins;
+                let mins = self.pomodoro_total_mins.max(1);
                 self.pomodoro_end = None;
                 if !self.stealth {
                     let done_moods = [Mood::Sparkle, Mood::Coffee, Mood::Love];

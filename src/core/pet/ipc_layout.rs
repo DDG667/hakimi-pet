@@ -35,6 +35,7 @@ impl PetState {
                     Some("chat") => AiMemoryClearScope::Chat,
                     _ => AiMemoryClearScope::All,
                 };
+                self.cancel_pending_ai();
                 if matches!(
                     clear_scope,
                     AiMemoryClearScope::Ambient | AiMemoryClearScope::All
@@ -44,10 +45,19 @@ impl PetState {
                     self.ai_updated_at = 0;
                     self.ai_session_id = generate_opencode_session_id();
                 }
+                if matches!(
+                    clear_scope,
+                    AiMemoryClearScope::Chat | AiMemoryClearScope::All
+                ) {
+                    if let Some(dlg) = self.ai_dialog.as_mut() {
+                        dlg.dialog_history.clear();
+                        dlg.dialog_session_id = generate_opencode_session_id();
+                    }
+                }
                 (
                     StateOutcome {
                         clear_ai_memory: Some(clear_scope),
-                        needs_redraw: self.menu_open,
+                        needs_redraw: self.menu_open || self.ai_dialog.is_some(),
                         ..Default::default()
                     },
                     None,
@@ -99,7 +109,7 @@ impl PetState {
                 (out, Some(reply))
             }
             IpcRequest::Mood(m) => {
-                if self.stealth {
+                if self.stealth || self.is_hidden() {
                     return (StateOutcome::default(), None);
                 }
                 let now = Instant::now();
@@ -127,7 +137,10 @@ impl PetState {
                         && !self.stealth
                         && !self.is_hidden();
                     let display = if show_hint {
-                        format!("{text}\n{}", msg_bubble_ask_ai_hint(self.lang()))
+                        let hint = msg_bubble_ask_ai_hint(self.lang());
+                        let max_body = 178usize.saturating_sub(hint.chars().count() + 1);
+                        let body = crate::core::ai::clip_text_chars(&text, max_body.max(40));
+                        format!("{body}\n{hint}")
                     } else {
                         text
                     };

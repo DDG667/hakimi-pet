@@ -4,18 +4,20 @@ use crate::core::mood::Mood;
 use serde_json::{json, Value};
 use std::str::FromStr;
 
+fn bare_model_lower(model: &str) -> String {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.rsplit('/').next().unwrap_or(&lower).to_string()
+}
+
 pub fn model_supports_temperature(model: &str) -> bool {
-    let mut m = model.trim().to_ascii_lowercase();
-    if let Some(rest) = m.strip_prefix("opencode-go/") {
-        m = rest.to_string();
-    } else if let Some(rest) = m.strip_prefix("opencode/") {
-        m = rest.to_string();
-    }
+    let m = bare_model_lower(model);
     !(m == "o1"
         || m.starts_with("o1-")
         || m == "o3"
         || m.starts_with("o3-")
         || m.starts_with("o4-")
+        || m == "gpt-5"
+        || m.starts_with("gpt-5-")
         || m == "deepseek-reasoner"
         || m.starts_with("deepseek-r1")
         || m.starts_with("claude-haiku-5")
@@ -24,6 +26,41 @@ pub fn model_supports_temperature(model: &str) -> bool {
         || m.starts_with("claude-fable-")
         || m.starts_with("kimi-k3.1-pro")
         || m.starts_with("gemini-4-"))
+}
+
+pub fn model_uses_max_completion_tokens(model: &str) -> bool {
+    let m = bare_model_lower(model);
+    m == "o1"
+        || m.starts_with("o1-")
+        || m == "o3"
+        || m.starts_with("o3-")
+        || m.starts_with("o4-")
+        || m == "gpt-5"
+        || m.starts_with("gpt-5-")
+}
+
+fn split_url_query(url: &str) -> (&str, Option<&str>) {
+    match url.split_once('?') {
+        Some((path, query)) => (path.trim_end_matches('/'), Some(query)),
+        None => (url.trim_end_matches('/'), None),
+    }
+}
+
+fn format_url_with_query(path: &str, query: Option<&str>) -> String {
+    let base = path.trim_end_matches('/');
+    match query {
+        Some(q) if !q.is_empty() => format!("{base}?{q}"),
+        _ => base.to_string(),
+    }
+}
+
+fn join_url_path(path: &str, suffix: &str, query: Option<&str>) -> String {
+    let base = path.trim_end_matches('/');
+    let suf = suffix.trim_start_matches('/');
+    match query {
+        Some(q) if !q.is_empty() => format!("{base}/{suf}?{q}"),
+        _ => format!("{base}/{suf}"),
+    }
 }
 
 pub(super) fn opencode_base_for_protocol(base_url: &str, proto: AiProtocol) -> Option<String> {
@@ -71,13 +108,14 @@ pub fn chat_completions_url(base_url: &str) -> String {
     if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::OpenAi) {
         return format!("{oc_base}/chat/completions");
     }
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.contains("chat/completions") {
-        trimmed.to_string()
-    } else if trimmed.is_empty() {
+    let trimmed = base_url.trim();
+    let (path, query) = split_url_query(trimmed);
+    if path.contains("chat/completions") {
+        format_url_with_query(path, query)
+    } else if path.is_empty() {
         "https://api.openai.com/v1/chat/completions".to_string()
     } else {
-        format!("{trimmed}/chat/completions")
+        join_url_path(path, "chat/completions", query)
     }
 }
 
@@ -85,13 +123,14 @@ pub fn openai_responses_url(base_url: &str) -> String {
     if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::OpenAiResponses) {
         return format!("{oc_base}/responses");
     }
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.ends_with("/responses") {
-        trimmed.to_string()
-    } else if trimmed.is_empty() {
+    let trimmed = base_url.trim();
+    let (path, query) = split_url_query(trimmed);
+    if path.ends_with("/responses") {
+        format_url_with_query(path, query)
+    } else if path.is_empty() {
         "https://api.openai.com/v1/responses".to_string()
     } else {
-        format!("{trimmed}/responses")
+        join_url_path(path, "responses", query)
     }
 }
 
@@ -99,50 +138,53 @@ pub fn anthropic_messages_url(base_url: &str) -> String {
     if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::Anthropic) {
         return format!("{oc_base}/messages");
     }
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.ends_with("/messages") {
-        trimmed.to_string()
-    } else if trimmed.is_empty() {
+    let trimmed = base_url.trim();
+    let (path, query) = split_url_query(trimmed);
+    if path.ends_with("/messages") {
+        format_url_with_query(path, query)
+    } else if path.is_empty() {
         "https://api.anthropic.com/v1/messages".to_string()
-    } else if trimmed.ends_with("/v1") {
-        format!("{trimmed}/messages")
+    } else if path.ends_with("/v1") {
+        join_url_path(path, "messages", query)
     } else {
-        format!("{trimmed}/v1/messages")
+        join_url_path(path, "v1/messages", query)
     }
 }
 
 pub fn gemini_generate_url(base_url: &str, model: &str) -> String {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.contains(":generateContent") {
-        return trimmed.to_string();
+    let trimmed = base_url.trim();
+    let (path, query) = split_url_query(trimmed);
+    if path.contains(":generateContent") {
+        return format_url_with_query(path, query);
     }
     let m = normalize_model_for_endpoint(base_url, model);
     let m = m.trim_start_matches("models/");
     if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::Gemini) {
         return format!("{oc_base}/models/{m}:generateContent");
     }
-    if trimmed.is_empty() {
+    if path.is_empty() {
         format!("https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent")
-    } else if trimmed.ends_with("/v1beta") || trimmed.ends_with("/v1") {
-        format!("{trimmed}/models/{m}:generateContent")
+    } else if path.ends_with("/v1beta") || path.ends_with("/v1") {
+        join_url_path(path, &format!("models/{m}:generateContent"), query)
     } else {
-        format!("{trimmed}/v1beta/models/{m}:generateContent")
+        join_url_path(path, &format!("v1beta/models/{m}:generateContent"), query)
     }
 }
 
 pub fn ollama_chat_url(base_url: &str) -> String {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.ends_with("/api/chat") {
+    let trimmed = base_url.trim();
+    let (path, query) = split_url_query(trimmed);
+    if path.ends_with("/api/chat") {
         return trimmed.to_string();
     }
-    let root = trimmed
+    let root = path
         .strip_suffix("/v1")
-        .unwrap_or(trimmed)
+        .unwrap_or(path)
         .trim_end_matches('/');
     if root.is_empty() {
         "http://127.0.0.1:11434/api/chat".to_string()
     } else {
-        format!("{root}/api/chat")
+        join_url_path(root, "api/chat", query)
     }
 }
 

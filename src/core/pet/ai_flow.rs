@@ -17,6 +17,10 @@ impl PetState {
     pub(super) fn cancel_pending_ai(&mut self) {
         self.ai_in_flight_id = None;
         self.ai_seq = self.ai_seq.wrapping_add(1);
+        if let Some(dlg) = self.ai_dialog.as_mut() {
+            dlg.loading = false;
+            dlg.pending_user_label = None;
+        }
     }
 
     pub fn load_ai_memory_store(&mut self, mut store: AiMemoryStore) {
@@ -155,12 +159,13 @@ impl PetState {
             }
             return StateOutcome::default();
         }
+        if self.ai_dialog.as_ref().is_none_or(|dlg| dlg.loading) {
+            return StateOutcome::default();
+        }
+        self.cancel_pending_ai();
         let Some(dlg) = self.ai_dialog.as_mut() else {
             return StateOutcome::default();
         };
-        if dlg.loading {
-            return StateOutcome::default();
-        }
         dlg.loading = true;
         dlg.copied = false;
         dlg.cmd_copied = false;
@@ -174,7 +179,6 @@ impl PetState {
         } else {
             dlg.dialog_session_id.clone()
         };
-        self.cancel_pending_ai();
         let id = self.ai_seq;
         self.ai_in_flight_id = Some(id);
         if !self.dragging {
@@ -565,12 +569,14 @@ impl PetState {
             let clean_url = trimmed.trim_end_matches('/');
             let preset_url = self.config.ai.preset().base_url.trim_end_matches('/');
             self.config.ai.base_url = clean_url.to_string();
-            self.config.ai.api_format = "auto".to_string();
             if preset_url.is_empty() || !preset_url.eq_ignore_ascii_case(clean_url) {
                 self.config.ai.provider = "custom".to_string();
             }
             self.config.clamp();
-            msg_ai_url_pasted(lang, &self.config.ai.base_url)
+            msg_ai_url_pasted(
+                lang,
+                &crate::core::config::redact_url_secrets(&self.config.ai.base_url),
+            )
         } else {
             self.config.ai.api_key = trimmed.to_string();
             self.config.clamp();
