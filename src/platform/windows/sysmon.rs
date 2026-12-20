@@ -69,7 +69,11 @@ pub fn query_hw_status() -> HwStatus {
         }
     };
 
-    let gpu_temp = WinNvml::load().and_then(|n| n.gpu_temp());
+    static NVML: std::sync::OnceLock<Option<WinNvml>> = std::sync::OnceLock::new();
+    let gpu_temp = NVML
+        .get_or_init(WinNvml::load)
+        .as_ref()
+        .and_then(WinNvml::gpu_temp);
 
     HwStatus {
         gpu_temp,

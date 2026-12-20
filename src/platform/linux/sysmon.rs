@@ -90,27 +90,30 @@ impl LinuxSysMon {
 
     pub fn query(&mut self) -> HwStatus {
         let ram_pct = read_ram_pct();
-        let (hwmon_gpu, cpu_temp) = read_hwmon_temps();
-
-        let mut gpu_temp = hwmon_gpu;
         let mut dgpu_asleep = false;
 
         if !self.nvidia_power_paths.is_empty() {
-            let all_suspended = self
-                .nvidia_power_paths
-                .iter()
-                .all(|p| fs::read_to_string(p).is_ok_and(|s| s.trim() == "suspended"));
-            if all_suspended {
+            let not_awake = self.nvidia_power_paths.iter().all(|p| {
+                fs::read_to_string(p)
+                    .is_ok_and(|s| matches!(s.trim(), "suspended" | "suspending" | "resuming"))
+            });
+            if not_awake {
                 // Keep hybrid laptop dGPU in D3cold/runtime-suspended without waking it!
                 dgpu_asleep = true;
-            } else {
-                if self.nvml.is_none() {
-                    self.nvml = NvmlApi::load();
-                }
-                if let Some(api) = &mut self.nvml {
-                    if let Some(t) = api.gpu_temp() {
-                        gpu_temp = Some(t);
-                    }
+                self.nvml = None;
+            }
+        }
+
+        let (hwmon_gpu, cpu_temp) = read_hwmon_temps();
+        let mut gpu_temp = if dgpu_asleep { None } else { hwmon_gpu };
+
+        if !self.nvidia_power_paths.is_empty() && !dgpu_asleep {
+            if self.nvml.is_none() {
+                self.nvml = NvmlApi::load();
+            }
+            if let Some(api) = &mut self.nvml {
+                if let Some(t) = api.gpu_temp() {
+                    gpu_temp = Some(t);
                 }
             }
         }

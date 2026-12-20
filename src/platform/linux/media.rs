@@ -886,9 +886,7 @@ where
                                 }
                             }
                             if let Some(val) = changed.get("Metadata") {
-                                if let Some(tr) = parse_metadata_value(val) {
-                                    entry.track = Some(tr);
-                                }
+                                entry.track = parse_metadata_value(val);
                             }
                         }
                     }
@@ -941,7 +939,10 @@ where
                     });
                 }
 
+                let mut need_fallback_poll = true;
                 if let Ok(mut child) = cmd.spawn() {
+                    let started_at = std::time::Instant::now();
+                    let mut saw_event = false;
                     if let Some(stdout) = child.stdout.take() {
                         let (ev_tx, ev_rx) = mpsc::channel::<()>();
                         let reader_thread = std::thread::Builder::new()
@@ -956,6 +957,7 @@ where
                             });
 
                         while ev_rx.recv().is_ok() {
+                            saw_event = true;
                             // Coalesce rapid sink-input bursts & filter sub-120ms notification dings
                             std::thread::sleep(Duration::from_millis(120));
                             while ev_rx.try_recv().is_ok() {}
@@ -982,10 +984,13 @@ where
                     }
                     let _ = child.kill();
                     let _ = child.wait();
-                    std::thread::sleep(Duration::from_secs(2));
-                } else {
-                    // Fallback polling via pw-dump when pactl is unavailable
-                    std::thread::sleep(Duration::from_secs(2));
+                    if saw_event || started_at.elapsed() >= Duration::from_secs(2) {
+                        need_fallback_poll = false;
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(2));
+                if need_fallback_poll {
+                    // Fallback polling via pw-dump when pactl is unavailable or exits immediately
                     let st = query_audio_streams();
                     update_hub(&hub, &*cb, |h| {
                         h.audio_playing = st.0;

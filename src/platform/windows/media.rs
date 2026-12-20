@@ -54,7 +54,7 @@ fn query_smtc_state() -> (bool, Option<TrackInfo>) {
     };
 
     struct RankedSession {
-        score: (bool, bool),
+        score: (bool, bool, bool),
         source_id: String,
         track: Option<TrackInfo>,
     }
@@ -79,7 +79,12 @@ fn query_smtc_state() -> (bool, Option<TrackInfo>) {
                 .SourceAppUserModelId()
                 .map(|s| s.to_string().to_ascii_lowercase())
                 .unwrap_or_default();
-            let score = (has_both, has_title);
+            let is_dedicated_player = !source_id.contains("chrome")
+                && !source_id.contains("msedge")
+                && !source_id.contains("firefox")
+                && !source_id.contains("brave")
+                && !source_id.contains("opera");
+            let score = (has_both, has_title, is_dedicated_player);
             let replace = match &best {
                 None => true,
                 Some(cur) => {

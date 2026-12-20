@@ -1046,6 +1046,19 @@ impl SeatHandler for App {
         capability: Capability,
     ) {
         if capability == Capability::Pointer {
+            self.cancel_long_press_timer();
+            self.left_pressed = false;
+            self.moved_too_far = false;
+            if self.pet.active_slider.take().is_some() {
+                save_config(&self.pet.config);
+            }
+            if self.pet.dragging {
+                self.flush_drag_frame();
+                self.drag_pending_commit = false;
+                self.drag_frame_pending = false;
+                let out = self.pet.end_drag();
+                self.apply_outcome(out);
+            }
             if let Some(rp) = self.relative_pointer.take() {
                 rp.destroy();
             }
@@ -1341,6 +1354,7 @@ impl PointerHandler for App {
                         let was_pressed = self.left_pressed;
                         self.left_pressed = false;
                         if self.pet.dragging {
+                            self.flush_drag_frame();
                             self.drag_pending_commit = false;
                             self.drag_frame_pending = false;
                             let out = self.pet.end_drag();
