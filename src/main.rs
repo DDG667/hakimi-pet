@@ -3,7 +3,7 @@ mod platform;
 mod render;
 
 use crate::core::ai::{
-    append_memory_turn_with_limits, ask as ai_ask, build_ask_user_prompt,
+    append_memory_turn_with_session, ask as ai_ask, build_ask_user_prompt,
     build_diagnose_user_prompt, clear_all_memory, clear_memory, clip_text_chars,
     diagnose as ai_diagnose, format_chat_reply_memory, generate_opencode_session_id,
     load_memory_store_with_limits, test_connection, AiMemoryStore, DiagnoseInput,
@@ -557,7 +557,7 @@ fn cmd_ask(
     if use_memory {
         if let Ok(reply) = &res {
             let asst = format_chat_reply_memory(reply, 2000);
-            append_memory_turn_with_limits(
+            append_memory_turn_with_session(
                 "chat",
                 &user_prompt,
                 &asst,
@@ -568,6 +568,7 @@ fn cmd_ask(
                 max_chars,
                 max_summary,
                 compact_ratio,
+                Some(store.session_id.as_str()),
             );
         }
     }
@@ -670,7 +671,7 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
     if use_memory {
         if let Ok(reply) = &res {
             let asst = format_chat_reply_memory(reply, 2000);
-            append_memory_turn_with_limits(
+            append_memory_turn_with_session(
                 "chat",
                 &user_prompt,
                 &asst,
@@ -681,6 +682,7 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
                 max_chars,
                 max_summary,
                 compact_ratio,
+                Some(store.session_id.as_str()),
             );
         }
     }

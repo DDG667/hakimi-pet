@@ -1207,7 +1207,15 @@ pub fn pid_path() -> PathBuf {
 pub fn sock_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        PathBuf::from(r"\\.\pipe\hakimi_pet")
+        let user = std::env::var("USERNAME")
+            .unwrap_or_else(|_| "user".to_string())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(32)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let suffix = if user.is_empty() { "user" } else { &user };
+        PathBuf::from(format!(r"\\.\pipe\hakimi_pet_{suffix}"))
     }
     #[cfg(not(target_os = "windows"))]
     {

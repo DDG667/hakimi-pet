@@ -2,7 +2,8 @@ use crate::core::config::sock_path;
 use crate::core::ipc::IpcRequest;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, HANDLE,
     INVALID_HANDLE_VALUE,
@@ -51,6 +52,64 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
+const MAX_IPC_FRAME_BYTES: usize = 256 * 1024;
+const MAX_CONCURRENT_PIPE_WORKERS: usize = 8;
+
+struct SendHandle(HANDLE);
+// SAFETY: Win32 pipe HANDLE is exclusively owned and moved to a single worker thread.
+unsafe impl Send for SendHandle {}
+
+fn write_all_pipe(handle: HANDLE, mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        let chunk = bytes.len().min(u32::MAX as usize) as u32;
+        let mut written: u32 = 0;
+        let ok = unsafe {
+            WriteFile(
+                handle,
+                bytes.as_ptr(),
+                chunk,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || written == 0 {
+            return false;
+        }
+        bytes = &bytes[written as usize..];
+    }
+    true
+}
+
+fn read_pipe_frame(handle: HANDLE, stop_at_newline: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while out.len() < MAX_IPC_FRAME_BYTES {
+        let want = chunk.len().min(MAX_IPC_FRAME_BYTES - out.len()) as u32;
+        let mut read_bytes: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                chunk.as_mut_ptr(),
+                want,
+                &mut read_bytes,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || read_bytes == 0 {
+            break;
+        }
+        let slice = &chunk[..read_bytes as usize];
+        if stop_at_newline {
+            if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
+                out.extend_from_slice(&slice[..pos]);
+                break;
+            }
+        }
+        out.extend_from_slice(slice);
+    }
+    out
+}
+
 pub enum IpcEvent {
     Request {
         req: IpcRequest,
@@ -63,6 +122,8 @@ where
     F: Fn(IpcEvent) + Send + 'static,
 {
     let pipe_name = to_wide(&sock_path().to_string_lossy());
+    let on_event = Arc::new(Mutex::new(on_event));
+    let active_workers = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("hakimi-win-ipc".to_string())
         .spawn(move || loop {
@@ -71,9 +132,9 @@ where
                     pipe_name.as_ptr(),
                     PIPE_ACCESS_DUPLEX,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    8,
-                    16384,
-                    16384,
+                    MAX_CONCURRENT_PIPE_WORKERS as u32,
+                    65536,
+                    65536,
                     0,
                     std::ptr::null(),
                 )
@@ -84,55 +145,65 @@ where
             }
             let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0
                 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-            if connected {
-                let mut buf = [0u8; 16384];
-                let mut read_bytes: u32 = 0;
-                let ok = unsafe {
-                    ReadFile(
-                        pipe,
-                        buf.as_mut_ptr(),
-                        buf.len() as u32,
-                        &mut read_bytes,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if ok != 0 && read_bytes > 0 {
-                    let raw = String::from_utf8_lossy(&buf[..read_bytes as usize]);
-                    if let Ok(req) = IpcRequest::parse_json(&raw) {
-                        if req.expects_reply() {
-                            let (tx, rx) = mpsc::channel();
-                            on_event(IpcEvent::Request {
-                                req,
-                                reply_tx: Some(tx),
-                            });
-                            if let Ok(reply) =
-                                rx.recv_timeout(std::time::Duration::from_millis(800))
-                            {
-                                let mut written: u32 = 0;
-                                unsafe {
-                                    WriteFile(
-                                        pipe,
-                                        reply.as_ptr(),
-                                        reply.len() as u32,
-                                        &mut written,
-                                        std::ptr::null_mut(),
-                                    );
-                                }
-                            }
-                        } else {
-                            on_event(IpcEvent::Request {
-                                req,
-                                reply_tx: None,
-                            });
-                        }
-                    }
+            if !connected {
+                unsafe {
+                    CloseHandle(pipe);
                 }
+                continue;
+            }
+
+            if active_workers.load(Ordering::Relaxed) >= MAX_CONCURRENT_PIPE_WORKERS {
                 unsafe {
                     DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
                 }
+                continue;
             }
-            unsafe {
-                CloseHandle(pipe);
+            active_workers.fetch_add(1, Ordering::Relaxed);
+            let cb = Arc::clone(&on_event);
+            let workers = Arc::clone(&active_workers);
+            let handle = SendHandle(pipe);
+            let spawned = std::thread::Builder::new()
+                .name("hakimi-win-ipc-req".to_string())
+                .spawn(move || {
+                    let pipe = handle.0;
+                    let raw_bytes = read_pipe_frame(pipe, true);
+                    if !raw_bytes.is_empty() {
+                        let raw = String::from_utf8_lossy(&raw_bytes);
+                        if let Ok(req) = IpcRequest::parse_json(&raw) {
+                            if req.expects_reply() {
+                                let (tx, rx) = mpsc::channel();
+                                if let Ok(f) = cb.lock() {
+                                    f(IpcEvent::Request {
+                                        req,
+                                        reply_tx: Some(tx),
+                                    });
+                                }
+                                if let Ok(reply) =
+                                    rx.recv_timeout(std::time::Duration::from_millis(800))
+                                {
+                                    let _ = write_all_pipe(pipe, reply.as_bytes());
+                                }
+                            } else if let Ok(f) = cb.lock() {
+                                f(IpcEvent::Request {
+                                    req,
+                                    reply_tx: None,
+                                });
+                            }
+                        }
+                    }
+                    unsafe {
+                        DisconnectNamedPipe(pipe);
+                        CloseHandle(pipe);
+                    }
+                    workers.fetch_sub(1, Ordering::Relaxed);
+                });
+            if spawned.is_err() {
+                active_workers.fetch_sub(1, Ordering::Relaxed);
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
+                }
             }
         })
         .map_err(|e| format!("failed to spawn pipe server: {e}"))?;
@@ -158,39 +229,15 @@ pub fn send_ipc(req: &IpcRequest) -> Result<Option<String>, String> {
     }
 
     let json = format!("{}\n", req.to_json());
-    let mut written: u32 = 0;
-    let ok = unsafe {
-        WriteFile(
-            handle,
-            json.as_ptr(),
-            json.len() as u32,
-            &mut written,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
+    if !write_all_pipe(handle, json.as_bytes()) {
         unsafe { CloseHandle(handle) };
         return Err("IPC write failed".to_string());
     }
 
     let reply = if req.expects_reply() {
-        let mut buf = [0u8; 16384];
-        let mut read_bytes: u32 = 0;
-        let r_ok = unsafe {
-            ReadFile(
-                handle,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                &mut read_bytes,
-                std::ptr::null_mut(),
-            )
-        };
-        if r_ok != 0 {
-            Some(
-                String::from_utf8_lossy(&buf[..read_bytes as usize])
-                    .trim()
-                    .to_string(),
-            )
+        let bytes = read_pipe_frame(handle, false);
+        if !bytes.is_empty() {
+            Some(String::from_utf8_lossy(&bytes).trim().to_string())
         } else {
             None
         }
@@ -251,7 +298,7 @@ pub fn stop_daemon() -> Result<bool, String> {
 
 pub fn autostart_enable() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate current_exe: {e}"))?;
-    let val = format!("\"{}\" run", exe.display());
+    let val = format!("\"{}\" start", exe.display());
     let status = std::process::Command::new("reg")
         .args([
             "add",

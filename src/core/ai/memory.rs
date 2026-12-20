@@ -450,6 +450,8 @@ struct MemoryLockGuard {
     _in_proc: std::sync::MutexGuard<'static, ()>,
     #[cfg(unix)]
     file: Option<fs::File>,
+    #[cfg(target_os = "windows")]
+    mutex: windows_sys::Win32::Foundation::HANDLE,
 }
 
 #[cfg(unix)]
@@ -464,7 +466,19 @@ impl Drop for MemoryLockGuard {
     }
 }
 
-#[cfg_attr(not(unix), allow(unused_variables))]
+#[cfg(target_os = "windows")]
+impl Drop for MemoryLockGuard {
+    fn drop(&mut self) {
+        if !self.mutex.is_null() {
+            unsafe {
+                windows_sys::Win32::System::Threading::ReleaseMutex(self.mutex);
+                windows_sys::Win32::Foundation::CloseHandle(self.mutex);
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(any(unix, target_os = "windows")), allow(unused_variables))]
 fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
     let in_proc = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unix)]
@@ -490,10 +504,30 @@ fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
             Some(f)
         })
     };
+    #[cfg(target_os = "windows")]
+    let mutex = {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        let name: Vec<u16> = OsStr::new(&format!(r"Local\HakimiPetAiMem_{scope}"))
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let h = unsafe {
+            windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr())
+        };
+        if !h.is_null() {
+            unsafe {
+                windows_sys::Win32::System::Threading::WaitForSingleObject(h, 5_000);
+            }
+        }
+        h
+    };
     MemoryLockGuard {
         _in_proc: in_proc,
         #[cfg(unix)]
         file,
+        #[cfg(target_os = "windows")]
+        mutex,
     }
 }
 
@@ -630,6 +664,35 @@ pub fn append_memory_turn_with_limits(
     max_summary_chars: usize,
     compact_ratio: u8,
 ) -> AiMemoryStore {
+    append_memory_turn_with_session(
+        scope,
+        user_text,
+        assistant_text,
+        max_turns,
+        ttl_mins,
+        max_user_chars,
+        max_asst_chars,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn append_memory_turn_with_session(
+    scope: &str,
+    user_text: &str,
+    assistant_text: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_user_chars: usize,
+    max_asst_chars: usize,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+    preferred_session_id: Option<&str>,
+) -> AiMemoryStore {
     let _guard = acquire_memory_lock(scope);
     let mut store = load_memory_store_unlocked(
         scope,
@@ -641,6 +704,11 @@ pub fn append_memory_turn_with_limits(
     );
     if max_turns == 0 {
         return store;
+    }
+    if store.messages.is_empty() && store.summary.is_empty() {
+        if let Some(sid) = preferred_session_id.filter(|s| !s.trim().is_empty()) {
+            store.session_id = sid.to_string();
+        }
     }
     let now = unix_now_secs();
     store.messages.push(ChatMessage {

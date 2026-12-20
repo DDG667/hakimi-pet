@@ -379,5 +379,10 @@ mod tests {
             IpcRequest::parse_json(r#"{"cmd":"status"}"#),
             Ok(IpcRequest::Status)
         );
+        // Strict validation rejects unknown scope/action/mood
+        assert!(IpcRequest::parse_json(r#"{"cmd":"clear_ai_memory","scope":"invalid"}"#).is_err());
+        assert!(IpcRequest::parse_json(r#"{"cmd":"pomodoro","action":"boom"}"#).is_err());
+        assert!(IpcRequest::parse_json(r#"{"cmd":"mood","mood":"nope"}"#).is_err());
+        assert!(IpcRequest::parse_json(r#"{"cmd":"mood"}"#).is_err());
     }
 }

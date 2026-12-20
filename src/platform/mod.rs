@@ -92,31 +92,53 @@ pub fn read_clipboard_text() -> Result<String, String> {
 }
 
 #[cfg(target_os = "windows")]
+fn open_clipboard_with_retry() -> Result<(), String> {
+    use windows_sys::Win32::System::DataExchange::OpenClipboard;
+    for _ in 0..5 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err("clipboard unavailable".to_string())
+}
+
+#[cfg(target_os = "windows")]
 pub fn read_clipboard_text() -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-Clipboard -Raw",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("clipboard read failed: {e}"))?;
-    if !out.status.success() {
-        return Err("clipboard read failed".to_string());
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    const MAX_UTF16_UNITS: usize = 1_048_576;
+
+    open_clipboard_with_retry()?;
+    let result = unsafe {
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if handle.is_null() {
+            Err("clipboard empty".to_string())
+        } else {
+            let ptr = GlobalLock(handle) as *const u16;
+            if ptr.is_null() {
+                Err("clipboard lock failed".to_string())
+            } else {
+                let mut len = 0usize;
+                while len < MAX_UTF16_UNITS && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice).trim().to_string();
+                GlobalUnlock(handle);
+                if text.is_empty() {
+                    Err("clipboard empty".to_string())
+                } else {
+                    Ok(text)
+                }
+            }
+        }
+    };
+    unsafe {
+        CloseClipboard();
     }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.is_empty() {
-        Err("clipboard empty".to_string())
-    } else {
-        Ok(text)
-    }
+    result
 }
 
 #[cfg(target_os = "linux")]
@@ -152,34 +174,48 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 pub fn write_clipboard_text(text: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false); Set-Clipboard -Value ([Console]::In.ReadToEnd())",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("clipboard write failed: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(text.as_bytes());
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    const CF_UNICODETEXT: u32 = 13;
+
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    open_clipboard_with_retry()?;
+    let result = unsafe {
+        if EmptyClipboard() == 0 {
+            Err("clipboard clear failed".to_string())
+        } else {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if hmem.is_null() {
+                Err("clipboard alloc failed".to_string())
+            } else {
+                let dst = GlobalLock(hmem) as *mut u16;
+                if dst.is_null() {
+                    GlobalFree(hmem);
+                    Err("clipboard lock failed".to_string())
+                } else {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                    GlobalUnlock(hmem);
+                    if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                        GlobalFree(hmem);
+                        Err("clipboard write failed".to_string())
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+        }
+    };
+    unsafe {
+        CloseClipboard();
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("clipboard write wait failed: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("clipboard write failed".to_string())
-    }
+    result
 }
 
 #[cfg(target_os = "linux")]

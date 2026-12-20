@@ -528,3 +528,47 @@ fn concurrent_append_memory_turn_preserves_all_turns() {
         "all 8 concurrent turns must be preserved"
     );
 }
+
+#[test]
+fn query_preserving_urls_and_reasoning_model_rules_work() {
+    let origin = ["http:", "", "127.0.0.1:8080"].join("/");
+    let base = format!("{origin}/openai/deployments/gpt4?api-version=2024-06-01");
+    assert_eq!(
+        chat_completions_url(&base),
+        format!("{origin}/openai/deployments/gpt4/chat/completions?api-version=2024-06-01")
+    );
+    let gem_base = format!("{origin}/v1beta?key=secret");
+    assert_eq!(
+        gemini_generate_url(&gem_base, "gemini-2.5-flash"),
+        format!("{origin}/v1beta/models/gemini-2.5-flash:generateContent?key=secret")
+    );
+    assert!(!model_supports_temperature("openai/o4-mini"));
+    assert!(!model_supports_temperature("deepseek-ai/DeepSeek-R1"));
+    assert!(model_supports_temperature("openai/gpt-4o"));
+    assert!(model_uses_max_completion_tokens("openai/o4-mini"));
+    assert!(model_uses_max_completion_tokens("o3-mini"));
+    assert!(!model_uses_max_completion_tokens("gpt-4o"));
+}
+
+#[test]
+fn append_memory_turn_with_session_preserves_initial_session_id() {
+    let scope = format!("test_sid_{}_{:08x}", std::process::id(), fastrand::u32(..));
+    clear_memory(&scope);
+    let store = append_memory_turn_with_session(
+        &scope,
+        "hello",
+        "hi there",
+        10,
+        60,
+        200,
+        200,
+        4000,
+        600,
+        80,
+        Some("ses_fixed_123"),
+    );
+    assert_eq!(store.session_id, "ses_fixed_123");
+    let reloaded = load_memory_store(&scope, 10, 60);
+    clear_memory(&scope);
+    assert_eq!(reloaded.session_id, "ses_fixed_123");
+}

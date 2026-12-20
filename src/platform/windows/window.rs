@@ -24,9 +24,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, ScreenToClient,
-    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
+    MonitorFromWindow, ReleaseDC, ScreenToClient, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::MK_CONTROL;
@@ -41,15 +42,16 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChildWindowFromPointEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetCursorPos, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
-    KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor,
-    SetTimer, ShowWindow, SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW,
-    CS_VREDRAW, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GWL_EXSTYLE, GW_HWNDNEXT,
-    IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, MSG, SM_CXSCREEN, SM_CYSCREEN,
-    SPI_GETWORKAREA, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongW,
+    GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetCursor, SetTimer, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, CWP_SKIPDISABLED,
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GWL_EXSTYLE, GW_HWNDNEXT, IDC_ARROW, IDC_HAND,
+    IDC_SIZEALL, IDI_APPLICATION, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_ANIM: usize = 1;
@@ -58,6 +60,7 @@ const TIMER_LONG_PRESS: usize = 3;
 const TIMER_BUBBLE: usize = 4;
 const TIMER_HW: usize = 5;
 const TIMER_POMODORO: usize = 6;
+const TIMER_FULLSCREEN: usize = 7;
 const WM_APP_IPC: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
 
@@ -97,6 +100,43 @@ fn to_wide(s: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+fn is_foreground_fullscreen(own_hwnd: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() || fg == own_hwnd || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32);
+        if n > 0 {
+            let name = String::from_utf16_lossy(&cls[..n as usize]);
+            if matches!(
+                name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+        }
+        let mut rc: RECT = std::mem::zeroed();
+        if GetWindowRect(fg, &mut rc) == 0 {
+            return false;
+        }
+        let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if mon.is_null() {
+            return false;
+        }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return false;
+        }
+        rc.left <= mi.rcMonitor.left
+            && rc.top <= mi.rcMonitor.top
+            && rc.right >= mi.rcMonitor.right
+            && rc.bottom >= mi.rcMonitor.bottom
+    }
 }
 
 fn get_work_area() -> RECT {
@@ -277,6 +317,7 @@ pub fn run_daemon() -> Result<(), String> {
         SetTimer(hwnd, TIMER_HW, 20_000, None);
         SetTimer(hwnd, TIMER_POMODORO, 5_000, None);
         SetTimer(hwnd, TIMER_BUBBLE, 6_000, None);
+        SetTimer(hwnd, TIMER_FULLSCREEN, 1_000, None);
     }
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -467,6 +508,12 @@ impl WinApp {
     }
 
     fn render_layered(&mut self) {
+        if self.pet.is_hidden() {
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            return;
+        }
         let frame = self.renderer.compute_frame_layout(&self.pet, self.scale);
         if let Some(dlg) = self.pet.ai_dialog.as_mut() {
             dlg.max_scroll_y = frame.dialog_max_scroll_y;
@@ -539,6 +586,9 @@ impl WinApp {
             }
             DeleteDC(mem_dc);
             ReleaseDC(std::ptr::null_mut(), screen_dc);
+            if IsWindowVisible(self.hwnd) == 0 {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
         }
 
         self.last_menu_targets = frame.menu_targets;
@@ -659,6 +709,12 @@ unsafe extern "system" fn wnd_proc(
                     let out = app.pet.enter_drag();
                     app.apply_outcome(out);
                 }
+                0
+            }
+            TIMER_FULLSCREEN => {
+                let is_fs = is_foreground_fullscreen(hwnd);
+                let out = app.pet.on_fullscreen_changed(is_fs);
+                app.apply_outcome(out);
                 0
             }
             _ => 0,
