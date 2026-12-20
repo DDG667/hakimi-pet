@@ -96,9 +96,10 @@ impl LinuxSysMon {
         let mut dgpu_asleep = false;
 
         if !self.nvidia_power_paths.is_empty() {
-            let all_suspended = self.nvidia_power_paths.iter().all(|p| {
-                fs::read_to_string(p).is_ok_and(|s| s.trim() == "suspended")
-            });
+            let all_suspended = self
+                .nvidia_power_paths
+                .iter()
+                .all(|p| fs::read_to_string(p).is_ok_and(|s| s.trim() == "suspended"));
             if all_suspended {
                 // Keep hybrid laptop dGPU in D3cold/runtime-suspended without waking it!
                 dgpu_asleep = true;
@@ -141,7 +142,9 @@ pub fn read_ram_pct() -> Option<u8> {
         return None;
     }
     let used = total.saturating_sub(avail);
-    let pct = ((used as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8;
+    let pct = ((used as f64 / total as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8;
     Some(pct)
 }
 

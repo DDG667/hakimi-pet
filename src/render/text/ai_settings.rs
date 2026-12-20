@@ -1,18 +1,22 @@
 use super::primitives::{
-    RoundRect, begin_card_pixmap, draw_buffer_glyphs, draw_circle, draw_filled_rounded,
-    draw_m3_switch, draw_rounded_box, scaled_rect,
+    begin_card_pixmap, draw_buffer_glyphs, draw_circle, draw_filled_rounded, draw_m3_switch,
+    draw_rounded_box, scaled_rect, RoundRect,
 };
-use super::{CachedGraphic, CachedMenu, MenuHitTarget, MenuRenderInput, SHADOW_PAD, TextRenderer};
+use super::{CachedGraphic, CachedMenu, MenuHitTarget, MenuRenderInput, TextRenderer, SHADOW_PAD};
 use crate::core::config::{
-    AI_FORMAT_OPTIONS, AI_PROVIDERS, ApiKeySource, normalize_api_format, normalize_provider_id,
+    normalize_api_format, normalize_provider_id, ApiKeySource, AI_FORMAT_OPTIONS, AI_PROVIDERS,
 };
-use crate::core::i18n::{Language, format_memory_turns_badge, ui_strings};
+use crate::core::i18n::{format_memory_turns_badge, ui_strings, Language};
 use crate::core::pet::{MenuAction, SliderKind};
 use crate::render::theme::{self, col};
 use cosmic_text::Weight;
 
 impl TextRenderer {
-    pub(super) fn render_ai_settings(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
+    pub(super) fn render_ai_settings(
+        &mut self,
+        input: &MenuRenderInput<'_>,
+        scale: f32,
+    ) -> CachedMenu {
         let ui = ui_strings(input.lang);
         let ai = &input.config.ai;
         let shadow = SHADOW_PAD * scale;
@@ -54,8 +58,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, back_w, header_h, 15.0 * scale, back_bg);
-        let (bb, bw, _) = self.shape_text(ui.btn_back, 11.5 * scale, 16.0 * scale, back_w, Weight::BOLD);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.5 * scale,
+            16.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -71,8 +89,13 @@ impl TextRenderer {
         });
         idx_counter += 1;
 
-        let (ht, hw_t, _) =
-            self.shape_text(ui.ai_settings_title, 12.5 * scale, 18.0 * scale, 118.0 * scale, Weight::BOLD);
+        let (ht, hw_t, _) = self.shape_text(
+            ui.ai_settings_title,
+            12.5 * scale,
+            18.0 * scale,
+            118.0 * scale,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -90,8 +113,17 @@ impl TextRenderer {
         } else {
             col(theme::PRIMARY_CONTAINER)
         };
-        draw_filled_rounded(&mut pixmap, tst_x, cur_y, tst_w, header_h, 15.0 * scale, tst_bg);
-        let (tb, tw, _) = self.shape_text(ui.btn_test, 11.5 * scale, 16.0 * scale, tst_w, Weight::BOLD);
+        draw_filled_rounded(
+            &mut pixmap,
+            tst_x,
+            cur_y,
+            tst_w,
+            header_h,
+            15.0 * scale,
+            tst_bg,
+        );
+        let (tb, tw, _) =
+            self.shape_text(ui.btn_test, 11.5 * scale, 16.0 * scale, tst_w, Weight::BOLD);
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -127,7 +159,13 @@ impl TextRenderer {
             ApiKeySource::LoopbackNoKey => (ui.badge_local, [158, 206, 106]),
             ApiKeySource::Missing => (ui.badge_missing, [247, 118, 142]),
         };
-        let (sb, sw, _) = self.shape_text(status_txt, 10.0 * scale, 14.0 * scale, 56.0 * scale, Weight::BOLD);
+        let (sb, sw, _) = self.shape_text(
+            status_txt,
+            10.0 * scale,
+            14.0 * scale,
+            56.0 * scale,
+            Weight::BOLD,
+        );
         let sb_x = x0 + inner_w - 54.0 * scale - sw - 8.0 * scale;
         draw_buffer_glyphs(
             &mut self.font_system,
@@ -138,8 +176,13 @@ impl TextRenderer {
             cur_y + 10.0 * scale,
             status_col,
         );
-        let (e1, _, _) =
-            self.shape_text(ui.ai_row_enable, 11.5 * scale, 16.0 * scale, sb_x - x0 - 16.0 * scale, Weight::MEDIUM);
+        let (e1, _, _) = self.shape_text(
+            ui.ai_row_enable,
+            11.5 * scale,
+            16.0 * scale,
+            sb_x - x0 - 16.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -170,8 +213,13 @@ impl TextRenderer {
             col(theme::SURFACE_TONAL)
         };
         draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, row_h, 12.0 * scale, r2_bg);
-        let (pl, _, _) =
-            self.shape_text(ui.ai_row_provider, 11.5 * scale, 16.0 * scale, 96.0 * scale, Weight::MEDIUM);
+        let (pl, _, _) = self.shape_text(
+            ui.ai_row_provider,
+            11.5 * scale,
+            16.0 * scale,
+            96.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -182,7 +230,13 @@ impl TextRenderer {
             theme::TEXT_PRIMARY,
         );
         let p_txt = format!("{} ▸", ai.provider_label(input.lang));
-        let (pb, pw, _) = self.shape_text(&p_txt, 11.0 * scale, 15.0 * scale, 124.0 * scale, Weight::BOLD);
+        let (pb, pw, _) = self.shape_text(
+            &p_txt,
+            11.0 * scale,
+            15.0 * scale,
+            124.0 * scale,
+            Weight::BOLD,
+        );
         let pp_w = (pw + 16.0 * scale).min(132.0 * scale);
         let pp_x = x0 + inner_w - pp_w - 8.0 * scale;
         draw_filled_rounded(
@@ -219,7 +273,13 @@ impl TextRenderer {
         };
         draw_filled_rounded(&mut pixmap, x0, cur_y, fmt_w, row_h, 12.0 * scale, fmt_bg);
         let fmt_txt = format!("{} ▸", ai.format_badge());
-        let (fb, fw, _) = self.shape_text(&fmt_txt, 10.5 * scale, 15.0 * scale, fmt_w - 8.0 * scale, Weight::BOLD);
+        let (fb, fw, _) = self.shape_text(
+            &fmt_txt,
+            10.5 * scale,
+            15.0 * scale,
+            fmt_w - 8.0 * scale,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -242,7 +302,15 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, mdl_x, cur_y, mdl_w, row_h, 12.0 * scale, mdl_bg);
+        draw_filled_rounded(
+            &mut pixmap,
+            mdl_x,
+            cur_y,
+            mdl_w,
+            row_h,
+            12.0 * scale,
+            mdl_bg,
+        );
         let m_short = {
             let trimmed = ai.model.trim();
             if trimmed.chars().count() <= 17 {
@@ -254,7 +322,13 @@ impl TextRenderer {
             }
         };
         let m_txt = format!("🧠 {m_short} ▸");
-        let (mb, _, _) = self.shape_text(&m_txt, 10.5 * scale, 15.0 * scale, mdl_w - 14.0 * scale, Weight::MEDIUM);
+        let (mb, _, _) = self.shape_text(
+            &m_txt,
+            10.5 * scale,
+            15.0 * scale,
+            mdl_w - 14.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -285,7 +359,13 @@ impl TextRenderer {
                 col(theme::SURFACE_TONAL)
             };
             draw_filled_rounded(&mut pixmap, bx, cur_y, half_w, row_h, 12.0 * scale, bg);
-            let (bt, btw, _) = self.shape_text(label, 11.0 * scale, 15.0 * scale, half_w - 10.0 * scale, Weight::BOLD);
+            let (bt, btw, _) = self.shape_text(
+                label,
+                11.0 * scale,
+                15.0 * scale,
+                half_w - 10.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -312,8 +392,15 @@ impl TextRenderer {
             col(theme::SURFACE_TONAL)
         };
         draw_filled_rounded(&mut pixmap, x0, cur_y, mem_w, row_h, 12.0 * scale, mem_bg);
-        let mem_badge = format_memory_turns_badge(input.lang, ai.memory_turns, input.ai_memory_used);
-        let (mbb, mbw, _) = self.shape_text(&mem_badge, 10.0 * scale, 14.0 * scale, 64.0 * scale, Weight::BOLD);
+        let mem_badge =
+            format_memory_turns_badge(input.lang, ai.memory_turns, input.ai_memory_used);
+        let (mbb, mbw, _) = self.shape_text(
+            &mem_badge,
+            10.0 * scale,
+            14.0 * scale,
+            64.0 * scale,
+            Weight::BOLD,
+        );
         let mpill_w = (mbw + 12.0 * scale).min(70.0 * scale);
         let mpill_x = x0 + mem_w - mpill_w - 6.0 * scale;
         let mpill_bg = if ai.memory_turns > 0 {
@@ -371,7 +458,15 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, clr_x, cur_y, clear_w, row_h, 12.0 * scale, clr_bg);
+        draw_filled_rounded(
+            &mut pixmap,
+            clr_x,
+            cur_y,
+            clear_w,
+            row_h,
+            12.0 * scale,
+            clr_bg,
+        );
         let (clb, clw, _) = self.shape_text(
             ui.btn_clear_short,
             10.5 * scale,
@@ -418,8 +513,13 @@ impl TextRenderer {
                 col(theme::SURFACE_TONAL)
             };
             draw_filled_rounded(&mut pixmap, x0, sy, inner_w, slider_h, 14.0 * scale, bg);
-            let (lb, _, _) =
-                self.shape_text(label, 11.0 * scale, 15.0 * scale, inner_w - 64.0 * scale, Weight::MEDIUM);
+            let (lb, _, _) = self.shape_text(
+                label,
+                11.0 * scale,
+                15.0 * scale,
+                inner_w - 64.0 * scale,
+                Weight::MEDIUM,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -429,8 +529,13 @@ impl TextRenderer {
                 sy + 5.5 * scale,
                 theme::TEXT_PRIMARY,
             );
-            let (vb, vw, _) =
-                self.shape_text(val_txt, 11.0 * scale, 15.0 * scale, 56.0 * scale, Weight::BOLD);
+            let (vb, vw, _) = self.shape_text(
+                val_txt,
+                11.0 * scale,
+                15.0 * scale,
+                56.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -467,8 +572,20 @@ impl TextRenderer {
             );
             let thumb_x = track_x + track_w * r;
             let thumb_y = track_y + track_h * 0.5;
-            draw_circle(&mut pixmap, thumb_x, thumb_y, 7.5 * scale, col(theme::PRIMARY));
-            draw_circle(&mut pixmap, thumb_x, thumb_y, 5.2 * scale, col(theme::SLIDER_THUMB));
+            draw_circle(
+                &mut pixmap,
+                thumb_x,
+                thumb_y,
+                7.5 * scale,
+                col(theme::PRIMARY),
+            );
+            draw_circle(
+                &mut pixmap,
+                thumb_x,
+                thumb_y,
+                5.2 * scale,
+                col(theme::SLIDER_THUMB),
+            );
 
             targets.push(MenuHitTarget::Slider {
                 rect: scaled_rect(x0, sy, inner_w, slider_h, scale),
@@ -481,9 +598,21 @@ impl TextRenderer {
 
         // Row 7: 5 M3 Trigger Chips (3 top + 2 bottom)
         let row1_chips: [(&str, bool, MenuAction); 3] = [
-            (ui.chip_poke, ai.react_to_poke, MenuAction::ToggleAiReactPoke),
-            (ui.chip_media, ai.react_to_media, MenuAction::ToggleAiReactMedia),
-            (ui.chip_alerts, ai.react_to_alerts, MenuAction::ToggleAiReactAlerts),
+            (
+                ui.chip_poke,
+                ai.react_to_poke,
+                MenuAction::ToggleAiReactPoke,
+            ),
+            (
+                ui.chip_media,
+                ai.react_to_media,
+                MenuAction::ToggleAiReactMedia,
+            ),
+            (
+                ui.chip_alerts,
+                ai.react_to_alerts,
+                MenuAction::ToggleAiReactAlerts,
+            ),
         ];
         let chip3_w = (inner_w - gap * 2.0) / 3.0;
         for (i, (label, on, act)) in row1_chips.iter().enumerate() {
@@ -504,7 +633,13 @@ impl TextRenderer {
                 theme::TEXT_SECONDARY
             };
             draw_filled_rounded(&mut pixmap, cx, cur_y, chip3_w, chip_h, 14.0 * scale, bg);
-            let (cb, cw, _) = self.shape_text(label, 11.0 * scale, 15.0 * scale, chip3_w - 8.0 * scale, Weight::BOLD);
+            let (cb, cw, _) = self.shape_text(
+                label,
+                11.0 * scale,
+                15.0 * scale,
+                chip3_w - 8.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -523,8 +658,16 @@ impl TextRenderer {
         cur_y += chip_h + gap;
 
         let row2_chips: [(&str, bool, MenuAction); 2] = [
-            (ui.chip_pomo, ai.react_to_pomodoro, MenuAction::ToggleAiReactPomodoro),
-            (ui.chip_night, ai.react_to_late_night, MenuAction::ToggleAiReactLateNight),
+            (
+                ui.chip_pomo,
+                ai.react_to_pomodoro,
+                MenuAction::ToggleAiReactPomodoro,
+            ),
+            (
+                ui.chip_night,
+                ai.react_to_late_night,
+                MenuAction::ToggleAiReactLateNight,
+            ),
         ];
         for (i, (label, on, act)) in row2_chips.iter().enumerate() {
             let cx = x0 + (i as f32) * (half_w + gap);
@@ -544,7 +687,13 @@ impl TextRenderer {
                 theme::TEXT_SECONDARY
             };
             draw_filled_rounded(&mut pixmap, cx, cur_y, half_w, chip_h, 14.0 * scale, bg);
-            let (cb, cw, _) = self.shape_text(label, 11.0 * scale, 15.0 * scale, half_w - 8.0 * scale, Weight::BOLD);
+            let (cb, cw, _) = self.shape_text(
+                label,
+                11.0 * scale,
+                15.0 * scale,
+                half_w - 8.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -571,7 +720,11 @@ impl TextRenderer {
         }
     }
 
-    pub(super) fn render_ai_providers(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
+    pub(super) fn render_ai_providers(
+        &mut self,
+        input: &MenuRenderInput<'_>,
+        scale: f32,
+    ) -> CachedMenu {
         let ui = ui_strings(input.lang);
         let shadow = SHADOW_PAD * scale;
         let card_w = 272.0 * scale;
@@ -605,8 +758,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, back_w, header_h, 15.0 * scale, back_bg);
-        let (bb, bw, _) = self.shape_text(ui.btn_back, 11.5 * scale, 16.0 * scale, back_w, Weight::BOLD);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.5 * scale,
+            16.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -624,8 +791,13 @@ impl TextRenderer {
 
         let title_area_x = x0 + back_w + 6.0 * scale;
         let title_area_w = inner_w - back_w - 6.0 * scale;
-        let (ht, hw_t, _) =
-            self.shape_text(ui.ai_providers_title, 12.5 * scale, 18.0 * scale, title_area_w, Weight::BOLD);
+        let (ht, hw_t, _) = self.shape_text(
+            ui.ai_providers_title,
+            12.5 * scale,
+            18.0 * scale,
+            title_area_w,
+            Weight::BOLD,
+        );
         let title_x = (x0 + (inner_w - hw_t) * 0.5).max(title_area_x);
         draw_buffer_glyphs(
             &mut self.font_system,
@@ -697,7 +869,11 @@ impl TextRenderer {
                 10.5 * scale,
                 14.5 * scale,
                 col_w - 8.0 * scale,
-                if selected { Weight::BOLD } else { Weight::MEDIUM },
+                if selected {
+                    Weight::BOLD
+                } else {
+                    Weight::MEDIUM
+                },
             );
             draw_buffer_glyphs(
                 &mut self.font_system,
@@ -726,7 +902,11 @@ impl TextRenderer {
         }
     }
 
-    pub(super) fn render_ai_formats(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
+    pub(super) fn render_ai_formats(
+        &mut self,
+        input: &MenuRenderInput<'_>,
+        scale: f32,
+    ) -> CachedMenu {
         let ui = ui_strings(input.lang);
         let shadow = SHADOW_PAD * scale;
         let card_w = 272.0 * scale;
@@ -759,8 +939,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, back_w, header_h, 15.0 * scale, back_bg);
-        let (bb, bw, _) = self.shape_text(ui.btn_back, 11.5 * scale, 16.0 * scale, back_w, Weight::BOLD);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.5 * scale,
+            16.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -815,7 +1009,11 @@ impl TextRenderer {
                 (false, false) => col(theme::SURFACE_TONAL),
             };
             let fg_t = if selected {
-                if hovered { [22, 24, 38] } else { [214, 222, 255] }
+                if hovered {
+                    [22, 24, 38]
+                } else {
+                    [214, 222, 255]
+                }
             } else {
                 theme::TEXT_PRIMARY
             };
@@ -847,8 +1045,13 @@ impl TextRenderer {
             } else {
                 title.to_string()
             };
-            let (tb, _, _) =
-                self.shape_text(&t_txt, 11.5 * scale, 15.0 * scale, inner_w - 20.0 * scale, Weight::BOLD);
+            let (tb, _, _) = self.shape_text(
+                &t_txt,
+                11.5 * scale,
+                15.0 * scale,
+                inner_w - 20.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -858,8 +1061,13 @@ impl TextRenderer {
                 cur_y + 5.5 * scale,
                 fg_t,
             );
-            let (sb, _, _) =
-                self.shape_text(sub, 9.5 * scale, 13.0 * scale, inner_w - 20.0 * scale, Weight::NORMAL);
+            let (sb, _, _) = self.shape_text(
+                sub,
+                9.5 * scale,
+                13.0 * scale,
+                inner_w - 20.0 * scale,
+                Weight::NORMAL,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -888,7 +1096,11 @@ impl TextRenderer {
         }
     }
 
-    pub(super) fn render_ai_models(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
+    pub(super) fn render_ai_models(
+        &mut self,
+        input: &MenuRenderInput<'_>,
+        scale: f32,
+    ) -> CachedMenu {
         let ui = ui_strings(input.lang);
         let models = input.config.ai.selectable_models();
         let shadow = SHADOW_PAD * scale;
@@ -923,8 +1135,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, back_w, header_h, 15.0 * scale, back_bg);
-        let (bb, bw, _) = self.shape_text(ui.btn_back, 11.5 * scale, 16.0 * scale, back_w, Weight::BOLD);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.5 * scale,
+            16.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -940,8 +1166,13 @@ impl TextRenderer {
         });
         idx_counter += 1;
 
-        let (ht, hw_t, _) =
-            self.shape_text(ui.ai_models_title, 12.5 * scale, 18.0 * scale, 116.0 * scale, Weight::BOLD);
+        let (ht, hw_t, _) = self.shape_text(
+            ui.ai_models_title,
+            12.5 * scale,
+            18.0 * scale,
+            116.0 * scale,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -959,9 +1190,22 @@ impl TextRenderer {
         } else {
             col(theme::PRIMARY_CONTAINER)
         };
-        draw_filled_rounded(&mut pixmap, pst_x, cur_y, pst_w, header_h, 15.0 * scale, pst_bg);
-        let (pb, pw, _) =
-            self.shape_text(ui.btn_paste_short, 11.0 * scale, 16.0 * scale, pst_w, Weight::BOLD);
+        draw_filled_rounded(
+            &mut pixmap,
+            pst_x,
+            cur_y,
+            pst_w,
+            header_h,
+            15.0 * scale,
+            pst_bg,
+        );
+        let (pb, pw, _) = self.shape_text(
+            ui.btn_paste_short,
+            11.0 * scale,
+            16.0 * scale,
+            pst_w,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -994,7 +1238,11 @@ impl TextRenderer {
                 (false, false) => col(theme::SURFACE_TONAL),
             };
             let fg = if selected {
-                if hovered { [22, 24, 38] } else { [214, 222, 255] }
+                if hovered {
+                    [22, 24, 38]
+                } else {
+                    [214, 222, 255]
+                }
             } else {
                 theme::TEXT_PRIMARY
             };
@@ -1027,7 +1275,11 @@ impl TextRenderer {
                 11.0 * scale,
                 15.0 * scale,
                 inner_w - 20.0 * scale,
-                if selected { Weight::BOLD } else { Weight::MEDIUM },
+                if selected {
+                    Weight::BOLD
+                } else {
+                    Weight::MEDIUM
+                },
             );
             draw_buffer_glyphs(
                 &mut self.font_system,
@@ -1056,7 +1308,6 @@ impl TextRenderer {
             targets,
         }
     }
-
 }
 
 pub(super) fn key_src_code(src: ApiKeySource) -> u8 {
@@ -1075,4 +1326,3 @@ pub(super) fn ai_react_mask(ai: &crate::core::config::AiConfig) -> u8 {
         | ((ai.react_to_pomodoro as u8) << 3)
         | ((ai.react_to_late_night as u8) << 4)
 }
-

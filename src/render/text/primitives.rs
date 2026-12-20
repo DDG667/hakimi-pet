@@ -40,7 +40,11 @@ pub(super) fn draw_m3_switch(pixmap: &mut Pixmap, x: f32, y: f32, on: bool, scal
         );
     }
     let thumb_r = if on { 7.5 * scale } else { 6.0 * scale };
-    let thumb_cx = if on { x + w - 11.0 * scale } else { x + 11.0 * scale };
+    let thumb_cx = if on {
+        x + w - 11.0 * scale
+    } else {
+        x + 11.0 * scale
+    };
     let thumb_cy = y + h * 0.5;
     let thumb_col = if on {
         col(theme::SWITCH_THUMB_ON)
@@ -55,16 +59,36 @@ pub(super) fn draw_circle(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: 
         let mut paint = Paint::default();
         paint.set_color(color);
         paint.anti_alias = true;
-        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
-pub(super) fn draw_filled_rounded(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color) {
+pub(super) fn draw_filled_rounded(
+    pixmap: &mut Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    fill: Color,
+) {
     if let Some(path) = rounded_rect_path(x, y, w, h, r) {
         let mut paint = Paint::default();
         paint.set_color(fill);
         paint.anti_alias = true;
-        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -77,7 +101,12 @@ pub(super) struct RoundRect {
     pub(super) r: f32,
 }
 
-pub(super) fn draw_rounded_stroke(pixmap: &mut Pixmap, rect: RoundRect, border: Color, border_w: f32) {
+pub(super) fn draw_rounded_stroke(
+    pixmap: &mut Pixmap,
+    rect: RoundRect,
+    border: Color,
+    border_w: f32,
+) {
     let inset = border_w * 0.5;
     if let Some(stroke_path) = rounded_rect_path(
         rect.x + inset,
@@ -103,15 +132,20 @@ pub(super) fn draw_rounded_stroke(pixmap: &mut Pixmap, rect: RoundRect, border: 
     }
 }
 
-pub(super) fn begin_card_pixmap(card_w: f32, card_h: f32, radius: f32, scale: f32) -> (Pixmap, i32, i32) {
+pub(super) fn begin_card_pixmap(
+    card_w: f32,
+    card_h: f32,
+    radius: f32,
+    scale: f32,
+) -> (Pixmap, i32, i32) {
     let shadow = SHADOW_PAD * scale;
     let total_w = (card_w + shadow * 2.0).ceil() as u32;
     let total_h = (card_h + shadow * 2.0).ceil() as u32;
     let logical_w = (total_w as f32 / scale).ceil() as i32;
     let logical_h = (total_h as f32 / scale).ceil() as i32;
 
-    let mut pixmap = Pixmap::new(total_w.max(1), total_h.max(1))
-        .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+    let mut pixmap =
+        Pixmap::new(total_w.max(1), total_h.max(1)).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
 
     let rect = RoundRect {
         x: shadow,
@@ -131,7 +165,12 @@ pub(super) fn begin_card_pixmap(card_w: f32, card_h: f32, radius: f32, scale: f3
     (pixmap, logical_w, logical_h)
 }
 
-pub(super) fn draw_soft_shadow(pixmap: &mut Pixmap, rect: RoundRect, rgb: (u8, u8, u8), scale: f32) {
+pub(super) fn draw_soft_shadow(
+    pixmap: &mut Pixmap,
+    rect: RoundRect,
+    rgb: (u8, u8, u8),
+    scale: f32,
+) {
     let layers = [(3.8, 22u8), (2.2, 34u8), (1.0, 44u8)];
     for (expand, alpha) in layers {
         let ex = expand * scale;
@@ -146,7 +185,13 @@ pub(super) fn draw_soft_shadow(pixmap: &mut Pixmap, rect: RoundRect, rgb: (u8, u
             let mut paint = Paint::default();
             paint.set_color(Color::from_rgba8(rgb.0, rgb.1, rgb.2, alpha));
             paint.anti_alias = true;
-            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 }
@@ -194,7 +239,17 @@ pub(super) fn draw_buffer_glyphs(
     text_rgb: [u8; 3],
 ) {
     let ph = pixmap.height() as i32;
-    draw_buffer_glyphs_clipped(font_system, swash_cache, buffer, pixmap, origin_x, origin_y, text_rgb, 0, ph);
+    draw_buffer_glyphs_clipped(
+        font_system,
+        swash_cache,
+        buffer,
+        pixmap,
+        origin_x,
+        origin_y,
+        text_rgb,
+        0,
+        ph,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -324,4 +379,3 @@ fn blend_straight_pixel(dst: &mut PremultipliedColorU8, sr: u8, sg: u8, sb: u8, 
         *dst = c;
     }
 }
-

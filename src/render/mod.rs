@@ -100,12 +100,8 @@ impl Renderer {
         };
 
         let layout = pet.compute_layout(bubble_size, menu_size, dialog_size);
-        let phys_w = ((layout.surf_w as f64) * monitor_scale)
-            .round()
-            .max(1.0) as u32;
-        let phys_h = ((layout.surf_h as f64) * monitor_scale)
-            .round()
-            .max(1.0) as u32;
+        let phys_w = ((layout.surf_w as f64) * monitor_scale).round().max(1.0) as u32;
+        let phys_h = ((layout.surf_h as f64) * monitor_scale).round().max(1.0) as u32;
 
         FrameLayout {
             layout,
@@ -151,8 +147,14 @@ impl Renderer {
                     opacity: alpha,
                     ..PixmapPaint::default()
                 };
-                self.canvas
-                    .draw_pixmap(px, py, g.pixmap.as_ref(), &paint, Transform::identity(), None);
+                self.canvas.draw_pixmap(
+                    px,
+                    py,
+                    g.pixmap.as_ref(),
+                    &paint,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
 
@@ -174,9 +176,8 @@ impl Renderer {
                 pet.config.normal_opacity
             };
 
-            let is_identity = (sx - 1.0).abs() < 0.001
-                && (sy - 1.0).abs() < 0.001
-                && angle_rad.abs() < 0.001;
+            let is_identity =
+                (sx - 1.0).abs() < 0.001 && (sy - 1.0).abs() < 0.001 && angle_rad.abs() < 0.001;
 
             if is_identity {
                 let paint = PixmapPaint {
@@ -332,7 +333,12 @@ mod tests {
         let rgba = renderer.render_frame(&pet, &frame, 1.6, 3);
         assert_eq!(rgba.len(), (frame.phys_w * frame.phys_h * 4) as usize);
 
-        let opaque_count = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200).count();
+        let opaque_count = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 200)
+            .count();
         assert!(opaque_count > 5000, "too few opaque pixels: {opaque_count}");
 
         let b_rect = frame.layout.bubble_rect.expect("bubble rect missing");
@@ -365,37 +371,55 @@ mod tests {
             let settings_frame = renderer.compute_frame_layout(&pet, 1.6);
             assert_eq!(settings_frame.menu_targets.len(), 13);
             let s_rgba = renderer.render_frame(&pet, &settings_frame, 1.6, 0);
-            assert_eq!(s_rgba.len(), (settings_frame.phys_w * settings_frame.phys_h * 4) as usize);
+            assert_eq!(
+                s_rgba.len(),
+                (settings_frame.phys_w * settings_frame.phys_h * 4) as usize
+            );
 
             pet.menu_page = MenuPage::About;
             let about_frame = renderer.compute_frame_layout(&pet, 1.6);
             assert_eq!(about_frame.menu_targets.len(), 5);
             let ab_rgba = renderer.render_frame(&pet, &about_frame, 1.6, 0);
-            assert_eq!(ab_rgba.len(), (about_frame.phys_w * about_frame.phys_h * 4) as usize);
+            assert_eq!(
+                ab_rgba.len(),
+                (about_frame.phys_w * about_frame.phys_h * 4) as usize
+            );
 
             pet.menu_page = MenuPage::AiSettings;
             let ai_frame = renderer.compute_frame_layout(&pet, 1.6);
             assert_eq!(ai_frame.menu_targets.len(), 17);
             let a_rgba = renderer.render_frame(&pet, &ai_frame, 1.6, 0);
-            assert_eq!(a_rgba.len(), (ai_frame.phys_w * ai_frame.phys_h * 4) as usize);
+            assert_eq!(
+                a_rgba.len(),
+                (ai_frame.phys_w * ai_frame.phys_h * 4) as usize
+            );
 
             pet.menu_page = MenuPage::AiProviders;
             let prov_frame = renderer.compute_frame_layout(&pet, 1.6);
             assert_eq!(prov_frame.menu_targets.len(), expected_providers);
             let p_rgba = renderer.render_frame(&pet, &prov_frame, 1.6, 0);
-            assert_eq!(p_rgba.len(), (prov_frame.phys_w * prov_frame.phys_h * 4) as usize);
+            assert_eq!(
+                p_rgba.len(),
+                (prov_frame.phys_w * prov_frame.phys_h * 4) as usize
+            );
 
             pet.menu_page = MenuPage::AiFormats;
             let fmt_frame = renderer.compute_frame_layout(&pet, 1.6);
             assert_eq!(fmt_frame.menu_targets.len(), expected_formats);
             let f_rgba = renderer.render_frame(&pet, &fmt_frame, 1.6, 0);
-            assert_eq!(f_rgba.len(), (fmt_frame.phys_w * fmt_frame.phys_h * 4) as usize);
+            assert_eq!(
+                f_rgba.len(),
+                (fmt_frame.phys_w * fmt_frame.phys_h * 4) as usize
+            );
 
             pet.menu_page = MenuPage::AiModels;
             let mdl_frame = renderer.compute_frame_layout(&pet, 1.6);
             assert_eq!(mdl_frame.menu_targets.len(), expected_models);
             let m_rgba = renderer.render_frame(&pet, &mdl_frame, 1.6, 0);
-            assert_eq!(m_rgba.len(), (mdl_frame.phys_w * mdl_frame.phys_h * 4) as usize);
+            assert_eq!(
+                m_rgba.len(),
+                (mdl_frame.phys_w * mdl_frame.phys_h * 4) as usize
+            );
         }
 
         // Verify AI Diagnosis Dialog across all 4 languages (Markdown + follow-up drawer + multi-turn + loading)
@@ -412,7 +436,9 @@ cargo check --all-targets\n\
 ```\n",
         );
         for i in 1..=16 {
-            md_detail.push_str(&format!("- Step {i}: Run `cargo check` and verify output.\n"));
+            md_detail.push_str(&format!(
+                "- Step {i}: Run `cargo check` and verify output.\n"
+            ));
         }
         for lang_code in ["zh-CN", "zh-TW", "en", "ja"] {
             pet.config.language = lang_code.to_string();
@@ -452,20 +478,41 @@ cargo check --all-targets\n\
                 assert_eq!(dlg_frame.dialog_targets.len(), 4);
                 assert_eq!(dlg_frame.dialog_targets[0].action, AiDialogAction::Close);
                 assert_eq!(dlg_frame.dialog_targets[1].action, AiDialogAction::Copy);
-                assert_eq!(dlg_frame.dialog_targets[2].action, AiDialogAction::ToggleFollowUp);
+                assert_eq!(
+                    dlg_frame.dialog_targets[2].action,
+                    AiDialogAction::ToggleFollowUp
+                );
                 assert_eq!(dlg_frame.dialog_targets[3].action, AiDialogAction::Close);
             } else {
                 assert_eq!(dlg_frame.dialog_targets.len(), 8);
-                assert_eq!(dlg_frame.dialog_targets[1].action, AiDialogAction::FollowUpExplain);
-                assert_eq!(dlg_frame.dialog_targets[2].action, AiDialogAction::FollowUpAlternative);
-                assert_eq!(dlg_frame.dialog_targets[3].action, AiDialogAction::FollowUpClipboard);
-                assert_eq!(dlg_frame.dialog_targets[4].action, AiDialogAction::CopyTerminalAsk);
+                assert_eq!(
+                    dlg_frame.dialog_targets[1].action,
+                    AiDialogAction::FollowUpExplain
+                );
+                assert_eq!(
+                    dlg_frame.dialog_targets[2].action,
+                    AiDialogAction::FollowUpAlternative
+                );
+                assert_eq!(
+                    dlg_frame.dialog_targets[3].action,
+                    AiDialogAction::FollowUpClipboard
+                );
+                assert_eq!(
+                    dlg_frame.dialog_targets[4].action,
+                    AiDialogAction::CopyTerminalAsk
+                );
             }
-            assert!(dlg_frame.dialog_max_scroll_y > 0, "expected scrollable detail");
+            assert!(
+                dlg_frame.dialog_max_scroll_y > 0,
+                "expected scrollable detail"
+            );
             assert!(dlg_frame.layout.dialog_rect.is_some());
             assert!(dlg_frame.layout.bubble_rect.is_none());
             let d_rgba = renderer.render_frame(&pet, &dlg_frame, 1.6, 0);
-            assert_eq!(d_rgba.len(), (dlg_frame.phys_w * dlg_frame.phys_h * 4) as usize);
+            assert_eq!(
+                d_rgba.len(),
+                (dlg_frame.phys_w * dlg_frame.phys_h * 4) as usize
+            );
         }
     }
 }

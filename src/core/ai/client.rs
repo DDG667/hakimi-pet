@@ -1,8 +1,8 @@
 use super::memory::{
-    AiMemoryStore, append_memory_turn, clip_text_chars, compact_memory_store,
-    compose_system_with_summary, format_ambient_user_memory, format_chat_reply_memory,
-    generate_opencode_session_id, load_memory_store, save_memory_store, scope_context_limits,
-    should_carry_chat_context, unix_now_secs,
+    append_memory_turn, clip_text_chars, compact_memory_store, compose_system_with_summary,
+    format_ambient_user_memory, format_chat_reply_memory, generate_opencode_session_id,
+    load_memory_store, save_memory_store, scope_context_limits, should_carry_chat_context,
+    unix_now_secs, AiMemoryStore,
 };
 use super::protocol::{
     anthropic_messages_url, build_anthropic_messages, build_gemini_contents, build_openai_messages,
@@ -11,14 +11,14 @@ use super::protocol::{
     sanitize_bubble,
 };
 use super::{
-    ALL_MOOD_LIST, AiReply, AiRequest, AiResult, AiTrigger, ChatMessage, ChatRole, DiagnoseInput,
     build_ambient_prompts, build_ask_user_prompt, build_diagnose_user_prompt,
-    diagnose_system_prompt, lang_instruction, persona_block,
+    diagnose_system_prompt, lang_instruction, persona_block, AiReply, AiRequest, AiResult,
+    AiTrigger, ChatMessage, ChatRole, DiagnoseInput, ALL_MOOD_LIST,
 };
 use crate::core::config::{AiConfig, AiProtocol};
 use crate::core::i18n::Language;
 use crate::core::mood::Mood;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::time::Duration;
 
 fn format_ureq_err(err: ureq::Error) -> String {
@@ -58,7 +58,10 @@ fn apply_common_headers(
     url_lower: &str,
     session_id: Option<&str>,
 ) -> ureq::Request {
-    req = req.set("User-Agent", concat!("hakimi-pet/", env!("CARGO_PKG_VERSION")));
+    req = req.set(
+        "User-Agent",
+        concat!("hakimi-pet/", env!("CARGO_PKG_VERSION")),
+    );
     if url_lower.contains("opencode.ai") {
         let sid = session_id
             .filter(|s| !s.trim().is_empty())
@@ -76,7 +79,6 @@ fn apply_common_headers(
     }
     req
 }
-
 
 fn call_llm(
     cfg: &AiConfig,
@@ -96,7 +98,9 @@ fn call_llm(
     let proto = cfg.resolved_protocol();
     let api_key = cfg.resolved_api_key();
     if api_key.is_none() && !cfg.is_loopback_endpoint() {
-        return Err("AI API key is not configured (set HAKIMI_AI_API_KEY or [ai].api_key)".to_string());
+        return Err(
+            "AI API key is not configured (set HAKIMI_AI_API_KEY or [ai].api_key)".to_string(),
+        );
     }
 
     let agent = build_agent(cfg);
@@ -455,7 +459,6 @@ fn call_ollama_chat(
     Err("empty Ollama message content".to_string())
 }
 
-
 pub fn execute_ambient_request(req: AiRequest) -> AiResult {
     if let AiTrigger::DiagnoseBubble {
         command,
@@ -666,13 +669,11 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
 }
 
 pub fn test_connection(cfg: &AiConfig, lang: Language) -> Result<AiReply, String> {
-    let (system, user, default_mood) =
-        build_ambient_prompts(cfg, lang, &AiTrigger::ConnectionTest);
+    let (system, user, default_mood) = build_ambient_prompts(cfg, lang, &AiTrigger::ConnectionTest);
     let sid = generate_opencode_session_id();
     let raw = call_llm(cfg, &system, &[], &user, Some(&sid), 0.7, 256)?;
     Ok(parse_ai_reply(&raw, default_mood))
 }
-
 
 pub fn ask(
     cfg: &AiConfig,
@@ -697,7 +698,6 @@ Keep 'detail' practical and concise.",
     let raw = call_llm(cfg, &system, history, &user, session_id, 0.5, 900)?;
     Ok(parse_ai_reply(&raw, Mood::Think))
 }
-
 
 pub fn diagnose(
     cfg: &AiConfig,
@@ -725,4 +725,3 @@ pub fn diagnose_follow_up(
     let raw = call_llm(cfg, &system, history, prompt, session_id, 0.35, 1100)?;
     Ok(parse_ai_reply(&raw, Mood::Think))
 }
-

@@ -6,16 +6,20 @@ pub const APP_AUTHOR: &str = "DDG667";
 pub const APP_REPO_SHORT: &str = "DDG667/hakimi-pet";
 pub const APP_REPO_URL: &str = "https://github.com/DDG667/hakimi-pet";
 pub const APP_RELEASES_URL: &str = "https://github.com/DDG667/hakimi-pet/releases/latest";
-const GITHUB_LATEST_API: &str =
-    "https://api.github.com/repos/DDG667/hakimi-pet/releases/latest";
+const GITHUB_LATEST_API: &str = "https://api.github.com/repos/DDG667/hakimi-pet/releases/latest";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum UpdateStatus {
     #[default]
     Idle,
     Checking,
-    UpToDate { latest: String },
-    Available { latest: String, url: String },
+    UpToDate {
+        latest: String,
+    },
+    Available {
+        latest: String,
+        url: String,
+    },
     Error(String),
 }
 
@@ -25,11 +29,7 @@ pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
         .strip_prefix('v')
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed);
-    let core = stripped
-        .split(['-', '+'])
-        .next()
-        .unwrap_or(stripped)
-        .trim();
+    let core = stripped.split(['-', '+']).next().unwrap_or(stripped).trim();
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -55,7 +55,10 @@ pub fn check_latest_release() -> UpdateStatus {
 
     let resp = agent
         .get(GITHUB_LATEST_API)
-        .set("User-Agent", concat!("hakimi-pet/", env!("CARGO_PKG_VERSION")))
+        .set(
+            "User-Agent",
+            concat!("hakimi-pet/", env!("CARGO_PKG_VERSION")),
+        )
         .set("Accept", "application/vnd.github+json")
         .call();
 

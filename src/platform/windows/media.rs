@@ -1,18 +1,18 @@
 use crate::platform::TrackInfo;
 use std::time::Duration;
+use windows::core::Interface;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-    ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender,
+    eConsole, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
+    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
-use windows::core::Interface;
 
 fn is_junk_title(title: &str) -> bool {
     let tl = title.trim().to_ascii_lowercase();
@@ -64,7 +64,9 @@ fn query_smtc_state() -> (bool, Option<TrackInfo>) {
             let playing = session
                 .GetPlaybackInfo()
                 .and_then(|info| info.PlaybackStatus())
-                .is_ok_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                .is_ok_and(|s| {
+                    s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+                });
             if !playing {
                 continue;
             }
@@ -81,7 +83,8 @@ fn query_smtc_state() -> (bool, Option<TrackInfo>) {
             let replace = match &best {
                 None => true,
                 Some(cur) => {
-                    score > cur.score || (score == cur.score && source_id.as_str() < cur.source_id.as_str())
+                    score > cur.score
+                        || (score == cur.score && source_id.as_str() < cur.source_id.as_str())
                 }
             };
             if replace {
@@ -240,9 +243,7 @@ unsafe fn query_wasapi_active_audio() -> bool {
                 continue;
             };
             let sess_id = pwstr.to_string().ok();
-            windows::Win32::System::Com::CoTaskMemFree(Some(
-                pwstr.0 as *const std::ffi::c_void,
-            ));
+            windows::Win32::System::Com::CoTaskMemFree(Some(pwstr.0 as *const std::ffi::c_void));
             let is_media = sess_id
                 .as_deref()
                 .and_then(extract_exe_stem_from_session_id)

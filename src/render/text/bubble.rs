@@ -1,7 +1,5 @@
-use super::primitives::{
-    RoundRect, draw_buffer_glyphs, draw_rounded_box, draw_soft_shadow,
-};
-use super::{BUBBLE_TAIL_H, CachedGraphic, SHADOW_PAD, TextRenderer};
+use super::primitives::{draw_buffer_glyphs, draw_rounded_box, draw_soft_shadow, RoundRect};
+use super::{CachedGraphic, TextRenderer, BUBBLE_TAIL_H, SHADOW_PAD};
 use crate::core::mood::BubbleStyle;
 use crate::render::theme::{self, col};
 use cosmic_text::Weight;
@@ -39,14 +37,29 @@ impl TextRenderer {
             .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
 
         let (bg_col, border_col, shadow_rgb) = match style {
-            BubbleStyle::Normal => (col(theme::BUBBLE_NORMAL_BG), col(theme::BUBBLE_NORMAL_BORDER), (10, 12, 22)),
-            BubbleStyle::Roast => (col(theme::BUBBLE_ROAST_BG), col(theme::BUBBLE_ROAST_BORDER), (14, 10, 24)),
-            BubbleStyle::Angry => (col(theme::BUBBLE_ANGRY_BG), col(theme::BUBBLE_ANGRY_BORDER), (22, 8, 16)),
+            BubbleStyle::Normal => (
+                col(theme::BUBBLE_NORMAL_BG),
+                col(theme::BUBBLE_NORMAL_BORDER),
+                (10, 12, 22),
+            ),
+            BubbleStyle::Roast => (
+                col(theme::BUBBLE_ROAST_BG),
+                col(theme::BUBBLE_ROAST_BORDER),
+                (14, 10, 24),
+            ),
+            BubbleStyle::Angry => (
+                col(theme::BUBBLE_ANGRY_BG),
+                col(theme::BUBBLE_ANGRY_BORDER),
+                (22, 8, 16),
+            ),
         };
 
         let box_x = shadow;
         let box_y = if above { shadow } else { shadow + tail_h };
-        let tail_cx = (tail_x_logical * scale).clamp(box_x + radius + 8.0 * scale, box_x + box_w - radius - 8.0 * scale);
+        let tail_cx = (tail_x_logical * scale).clamp(
+            box_x + radius + 8.0 * scale,
+            box_x + box_w - radius - 8.0 * scale,
+        );
 
         draw_soft_shadow(
             &mut pixmap,
@@ -120,7 +133,13 @@ impl TextRenderer {
                     width: 1.25 * scale,
                     ..Default::default()
                 };
-                pixmap.stroke_path(&edge_path, &stroke_paint, &stroke, Transform::identity(), None);
+                pixmap.stroke_path(
+                    &edge_path,
+                    &stroke_paint,
+                    &stroke,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
 
@@ -140,7 +159,6 @@ impl TextRenderer {
             logical_h,
         }
     }
-
 }
 
 pub(super) fn clip_bubble_text(text: &str) -> String {
@@ -152,4 +170,3 @@ pub(super) fn clip_bubble_text(text: &str) -> String {
         head
     }
 }
-

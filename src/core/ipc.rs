@@ -27,7 +27,9 @@ pub enum IpcRequest {
         mins: Option<u64>,
     },
     ReloadConfig,
-    ClearAiMemory { scope: Option<String> },
+    ClearAiMemory {
+        scope: Option<String>,
+    },
     SetScale(f32),
     SetLanguage(String),
     Status,
@@ -218,8 +220,12 @@ impl IpcRequest {
                 Some(sc) => serde_json::json!({"cmd": "clear_ai_memory", "scope": sc}).to_string(),
                 None => r#"{"cmd":"clear_ai_memory"}"#.to_string(),
             },
-            IpcRequest::SetScale(s) => serde_json::json!({"cmd": "set_scale", "scale": s}).to_string(),
-            IpcRequest::SetLanguage(l) => serde_json::json!({"cmd": "set_language", "language": l}).to_string(),
+            IpcRequest::SetScale(s) => {
+                serde_json::json!({"cmd": "set_scale", "scale": s}).to_string()
+            }
+            IpcRequest::SetLanguage(l) => {
+                serde_json::json!({"cmd": "set_language", "language": l}).to_string()
+            }
             IpcRequest::Pomodoro { action, mins } => {
                 serde_json::json!({"cmd": "pomodoro", "action": action, "mins": mins}).to_string()
             }
@@ -242,11 +248,20 @@ impl IpcRequest {
                     "duration": duration,
                 });
                 if let (Some(ctx), Some(obj)) = (err_ctx, val.as_object_mut()) {
-                    obj.insert("err_cmd".to_string(), serde_json::Value::String(ctx.cmd.clone()));
+                    obj.insert(
+                        "err_cmd".to_string(),
+                        serde_json::Value::String(ctx.cmd.clone()),
+                    );
                     obj.insert("err_code".to_string(), serde_json::json!(ctx.exit_code));
-                    obj.insert("err_cwd".to_string(), serde_json::Value::String(ctx.cwd.clone()));
+                    obj.insert(
+                        "err_cwd".to_string(),
+                        serde_json::Value::String(ctx.cwd.clone()),
+                    );
                     if let Some(h) = &ctx.local_hint {
-                        obj.insert("err_detail".to_string(), serde_json::Value::String(h.clone()));
+                        obj.insert(
+                            "err_detail".to_string(),
+                            serde_json::Value::String(h.clone()),
+                        );
                     }
                 }
                 val.to_string()
@@ -268,7 +283,10 @@ mod tests {
 
     #[test]
     fn parses_legacy_and_new_ipc_payloads() {
-        assert_eq!(IpcRequest::parse_json(r#"{"cmd":"quit"}"#), Ok(IpcRequest::Quit));
+        assert_eq!(
+            IpcRequest::parse_json(r#"{"cmd":"quit"}"#),
+            Ok(IpcRequest::Quit)
+        );
         assert_eq!(
             IpcRequest::parse_json(r#"{"cmd":"reset_pos"}"#),
             Ok(IpcRequest::ResetPos)

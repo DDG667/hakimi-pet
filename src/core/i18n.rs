@@ -48,7 +48,8 @@ impl Language {
         for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
             if let Ok(val) = std::env::var(var) {
                 let s = val.trim();
-                if !s.is_empty() && !s.eq_ignore_ascii_case("C") && !s.eq_ignore_ascii_case("POSIX") {
+                if !s.is_empty() && !s.eq_ignore_ascii_case("C") && !s.eq_ignore_ascii_case("POSIX")
+                {
                     let norm = s.to_ascii_lowercase().replace('_', "-");
                     if norm.starts_with("zh-tw")
                         || norm.starts_with("zh-hk")
@@ -464,17 +465,14 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             btn_followup_clip: "📋 クリップボード質問",
             btn_followup_cli: "🖥️ 端末で続行",
             ai_followup_thinking: "🤔 追加の質問を思考中…",
-            ai_followup_clip_empty: "クリップボードが空にゃ：質問やエラーをコピーしてから押してにゃ〜",
+            ai_followup_clip_empty:
+                "クリップボードが空にゃ：質問やエラーをコピーしてから押してにゃ〜",
             ai_followup_cmd_hint: "✅ 続行コマンドをコピー済み、端末に貼って続けてにゃ",
         },
     }
 }
 
-pub fn format_about_update_status(
-    lang: Language,
-    status: &UpdateStatus,
-    cur_ver: &str,
-) -> String {
+pub fn format_about_update_status(lang: Language, status: &UpdateStatus, cur_ver: &str) -> String {
     match (lang, status) {
         (Language::ZhCn, UpdateStatus::Idle) => format!("当前版本 v{cur_ver} · 点击下方检测更新"),
         (Language::ZhTw, UpdateStatus::Idle) => format!("目前版本 v{cur_ver} · 點擊下方檢測更新"),
@@ -514,8 +512,12 @@ pub fn format_about_update_status(
 
         (Language::ZhCn, UpdateStatus::Error(_)) => "⚠️ 检测更新失败，请检查网络或代理".to_string(),
         (Language::ZhTw, UpdateStatus::Error(_)) => "⚠️ 檢測更新失敗，請檢查網路或代理".to_string(),
-        (Language::En, UpdateStatus::Error(_)) => "⚠️ Update check failed — check network/proxy".to_string(),
-        (Language::Ja, UpdateStatus::Error(_)) => "⚠️ 更新確認に失敗したにゃ（通信環境を確認）".to_string(),
+        (Language::En, UpdateStatus::Error(_)) => {
+            "⚠️ Update check failed — check network/proxy".to_string()
+        }
+        (Language::Ja, UpdateStatus::Error(_)) => {
+            "⚠️ 更新確認に失敗したにゃ（通信環境を確認）".to_string()
+        }
     }
 }
 
@@ -721,12 +723,24 @@ pub fn pick_drag_drop_reaction(
                     (Mood::Laugh, "掛在螢幕頂上感覺像在走鋼絲呢，喵~"),
                 ],
                 Language::En => &[
-                    (Mood::Sparkle, "High ground acquired — I can see everything from up here, nya~"),
-                    (Mood::Laugh, "Hanging out near the top feels like walking a tightrope, nya~"),
+                    (
+                        Mood::Sparkle,
+                        "High ground acquired — I can see everything from up here, nya~",
+                    ),
+                    (
+                        Mood::Laugh,
+                        "Hanging out near the top feels like walking a tightrope, nya~",
+                    ),
                 ],
                 Language::Ja => &[
-                    (Mood::Sparkle, "高い所はよく見えるにゃ！見張り番にぴったりにゃ〜"),
-                    (Mood::Laugh, "画面の上のほうは綱渡りみたいでスリル満点にゃ〜"),
+                    (
+                        Mood::Sparkle,
+                        "高い所はよく見えるにゃ！見張り番にぴったりにゃ〜",
+                    ),
+                    (
+                        Mood::Laugh,
+                        "画面の上のほうは綱渡りみたいでスリル満点にゃ〜",
+                    ),
                 ],
             })
         } else if near_left {
@@ -740,12 +754,21 @@ pub fn pick_drag_drop_reaction(
                     (Mood::Paw, "左邊風景也不錯！本貓就在這兒守著，喵~"),
                 ],
                 Language::En => &[
-                    (Mood::Wink, "Perched on the left side now — out of your way, nya~"),
-                    (Mood::Paw, "Nice view from the left corner! Standing guard here, nya~"),
+                    (
+                        Mood::Wink,
+                        "Perched on the left side now — out of your way, nya~",
+                    ),
+                    (
+                        Mood::Paw,
+                        "Nice view from the left corner! Standing guard here, nya~",
+                    ),
                 ],
                 Language::Ja => &[
                     (Mood::Wink, "左側にお引っ越し完了！邪魔にならないようにゃ〜"),
-                    (Mood::Paw, "左からの眺めも悪くないにゃ！ここで見守ってるにゃ〜"),
+                    (
+                        Mood::Paw,
+                        "左からの眺めも悪くないにゃ！ここで見守ってるにゃ〜",
+                    ),
                 ],
             })
         } else if near_home {
@@ -759,8 +782,14 @@ pub fn pick_drag_drop_reaction(
                     (Mood::Love, "回到熟悉的小角落啦，最有安全感了，喵~"),
                 ],
                 Language::En => &[
-                    (Mood::Coffee, "Cozy bottom-right home base! Sipping coffee here, nya~"),
-                    (Mood::Love, "Back in my favorite corner — safest spot on screen, nya~"),
+                    (
+                        Mood::Coffee,
+                        "Cozy bottom-right home base! Sipping coffee here, nya~",
+                    ),
+                    (
+                        Mood::Love,
+                        "Back in my favorite corner — safest spot on screen, nya~",
+                    ),
                 ],
                 Language::Ja => &[
                     (Mood::Coffee, "やっぱり右下の定位置が落ち着くにゃ〜"),
@@ -806,23 +835,59 @@ pub fn pick_drag_drop_reaction(
         ],
         Language::En => &[
             (Mood::Peace, "I'll perch right here — nice view, nya~"),
-            (Mood::Sparkle, "Touchdown! Ten out of ten graceful landing, nya!"),
-            (Mood::Shy, "H-hey, swinging me around messed up my fur, nya…"),
-            (Mood::Shock, "Whoa, that was fast — thought I'd fly off-screen, nya!"),
-            (Mood::Laugh, "New outpost claimed! This spot is officially mine now, nya~"),
-            (Mood::Paw, "Paw report: signal full bars at the new spot, nya!"),
-            (Mood::Sweat, "Easy on the grip, you bent my ahoge in the wind, nya…"),
-            (Mood::Love, "As long as I'm in your view, any spot is cozy, nya~"),
-            (Mood::Wink, "All settled? Back to supervising your code, nya~"),
-            (Mood::Coffee, "Steady landing — didn't spill a single drop of coffee, nya~"),
-            (Mood::Stare, "Hey… no tossing the cat around again for a bit, okay, nya!"),
-            (Mood::Yawn, "*Yawn*… moving takes effort, gonna rest right here, nya~"),
+            (
+                Mood::Sparkle,
+                "Touchdown! Ten out of ten graceful landing, nya!",
+            ),
+            (
+                Mood::Shy,
+                "H-hey, swinging me around messed up my fur, nya…",
+            ),
+            (
+                Mood::Shock,
+                "Whoa, that was fast — thought I'd fly off-screen, nya!",
+            ),
+            (
+                Mood::Laugh,
+                "New outpost claimed! This spot is officially mine now, nya~",
+            ),
+            (
+                Mood::Paw,
+                "Paw report: signal full bars at the new spot, nya!",
+            ),
+            (
+                Mood::Sweat,
+                "Easy on the grip, you bent my ahoge in the wind, nya…",
+            ),
+            (
+                Mood::Love,
+                "As long as I'm in your view, any spot is cozy, nya~",
+            ),
+            (
+                Mood::Wink,
+                "All settled? Back to supervising your code, nya~",
+            ),
+            (
+                Mood::Coffee,
+                "Steady landing — didn't spill a single drop of coffee, nya~",
+            ),
+            (
+                Mood::Stare,
+                "Hey… no tossing the cat around again for a bit, okay, nya!",
+            ),
+            (
+                Mood::Yawn,
+                "*Yawn*… moving takes effort, gonna rest right here, nya~",
+            ),
         ],
         Language::Ja => &[
             (Mood::Peace, "ここにするにゃ、なかなか見晴らしいいにゃ〜"),
             (Mood::Sparkle, "着地成功！優雅なランディング10点満点にゃ！"),
             (Mood::Shy, "も、もう…ぶら下げられて毛がボサボサにゃ…"),
-            (Mood::Shock, "ひゃっ！速すぎて画面から落ちるかと思ったにゃ！"),
+            (
+                Mood::Shock,
+                "ひゃっ！速すぎて画面から落ちるかと思ったにゃ！",
+            ),
             (Mood::Laugh, "新拠点確保！今日からここはボクの縄張りにゃ〜"),
             (Mood::Paw, "点呼！新しい場所でもバッチリ待機中にゃ！"),
             (Mood::Sweat, "ゆっくり運んでにゃ、アホ毛が曲がっちゃうにゃ…"),
@@ -922,8 +987,12 @@ pub fn msg_gpu_hot(lang: Language, gpu: i32) -> String {
     match lang {
         Language::ZhCn => format!("🔥 显卡都飙到 {gpu}°C 了，机箱马上能煎猫粮了，喵！"),
         Language::ZhTw => format!("🔥 顯示卡都飆到 {gpu}°C 了，機殼馬上能煎貓糧了，喵！"),
-        Language::En => format!("🔥 GPU hit {gpu}°C! Your rig could fry cat treats right now, nya!"),
-        Language::Ja => format!("🔥 GPUが {gpu}°C まで上がったにゃ！ケースでカリカリ焼けそうにゃ！"),
+        Language::En => {
+            format!("🔥 GPU hit {gpu}°C! Your rig could fry cat treats right now, nya!")
+        }
+        Language::Ja => {
+            format!("🔥 GPUが {gpu}°C まで上がったにゃ！ケースでカリカリ焼けそうにゃ！")
+        }
     }
 }
 
@@ -938,8 +1007,12 @@ pub fn msg_ram_high(lang: Language, ram: u8) -> String {
 
 pub fn msg_late_night(lang: Language, hour: u32, min: u32) -> String {
     match lang {
-        Language::ZhCn => format!("🌙 都 {hour:02}:{min:02} 了还在肝啊？早点睡吧，头发和猫都很珍贵，喵~"),
-        Language::ZhTw => format!("🌙 都 {hour:02}:{min:02} 了還在肝啊？早點睡吧，頭髮和貓都很珍貴，喵~"),
+        Language::ZhCn => {
+            format!("🌙 都 {hour:02}:{min:02} 了还在肝啊？早点睡吧，头发和猫都很珍贵，喵~")
+        }
+        Language::ZhTw => {
+            format!("🌙 都 {hour:02}:{min:02} 了還在肝啊？早點睡吧，頭髮和貓都很珍貴，喵~")
+        }
         Language::En => format!("🌙 It's {hour:02}:{min:02} already — get some sleep, human, nya~"),
         Language::Ja => format!("🌙 もう {hour:02}:{min:02} にゃ…そろそろ寝たほうがいいにゃ〜"),
     }
@@ -979,16 +1052,28 @@ pub fn msg_ai_thinking(lang: Language) -> String {
 pub fn msg_ai_toggled(lang: Language, enabled: bool, configured: bool) -> String {
     match (lang, enabled, configured) {
         (Language::ZhCn, true, true) => "🤖 AI 灵动陪伴已开启，待会就给你整活，喵！".to_string(),
-        (Language::ZhCn, true, false) => "🤖 已开启 AI 开关，别忘在 config.toml 配 API key 或模型哦，喵~".to_string(),
+        (Language::ZhCn, true, false) => {
+            "🤖 已开启 AI 开关，别忘在 config.toml 配 API key 或模型哦，喵~".to_string()
+        }
         (Language::ZhCn, false, _) => "🤖 AI 灵动陪伴已暂停，省 Token 模式下班中，喵。".to_string(),
         (Language::ZhTw, true, true) => "🤖 AI 靈動陪伴已開啟，待會就給你整活，喵！".to_string(),
-        (Language::ZhTw, true, false) => "🤖 已開啟 AI 開關，別忘在 config.toml 配 API key 或模型喔，喵~".to_string(),
+        (Language::ZhTw, true, false) => {
+            "🤖 已開啟 AI 開關，別忘在 config.toml 配 API key 或模型喔，喵~".to_string()
+        }
         (Language::ZhTw, false, _) => "🤖 AI 靈動陪伴已暫停，省 Token 模式待機中，喵。".to_string(),
-        (Language::En, true, true) => "🤖 AI companion enabled — ready to riff with you, nya!".to_string(),
-        (Language::En, true, false) => "🤖 AI toggle on — add API key & model in config.toml to activate, nya~".to_string(),
+        (Language::En, true, true) => {
+            "🤖 AI companion enabled — ready to riff with you, nya!".to_string()
+        }
+        (Language::En, true, false) => {
+            "🤖 AI toggle on — add API key & model in config.toml to activate, nya~".to_string()
+        }
         (Language::En, false, _) => "🤖 AI companion paused, saving tokens, nya.".to_string(),
-        (Language::Ja, true, true) => "🤖 AI コンパニオン有効！気の利いたセリフ考えておくにゃ！".to_string(),
-        (Language::Ja, true, false) => "🤖 AI スイッチON！config.toml にキーとモデルを設定してにゃ〜".to_string(),
+        (Language::Ja, true, true) => {
+            "🤖 AI コンパニオン有効！気の利いたセリフ考えておくにゃ！".to_string()
+        }
+        (Language::Ja, true, false) => {
+            "🤖 AI スイッチON！config.toml にキーとモデルを設定してにゃ〜".to_string()
+        }
         (Language::Ja, false, _) => "🤖 AI コンパニオンを一時停止したにゃ。".to_string(),
     }
 }
@@ -1076,7 +1161,10 @@ pub fn msg_ai_model_clipboard_invalid(lang: Language) -> String {
 
 fn pick_non_repeating_owned(pool: Vec<(Mood, String)>, avoid: Option<&str>) -> (Mood, String) {
     if pool.len() <= 1 {
-        return pool.into_iter().next().unwrap_or((Mood::Wink, "...".to_string()));
+        return pool
+            .into_iter()
+            .next()
+            .unwrap_or((Mood::Wink, "...".to_string()));
     }
     if let Some(prev) = avoid {
         let count = pool.iter().filter(|(_, t)| t.as_str() != prev).count();
@@ -1189,36 +1277,114 @@ pub fn pick_localized_quip(
         if (3..=5).contains(&poke_streak) {
             let pool: Vec<(Mood, String)> = match lang {
                 Language::ZhCn => vec![
-                    (Mood::Music, "别连戳啦！副歌刚进来就被你打断拍子了，喵~".to_string()),
-                    (Mood::Laugh, format!("咚咚咚 {poke_streak} 下！你这是在给我打 BGM 节奏吗，喵~")),
-                    (Mood::Shock, "呜哇！刚闭眼陶醉呢，突然连戳差点把耳机甩飞，喵！".to_string()),
-                    (Mood::Paw, "举爪比划节拍！要跟着一起晃就老实打拍子，喵~".to_string()),
-                    (Mood::Shy, "哼…想分你一只耳机听的话直说就好，别一直戳嘛，喵…".to_string()),
-                    (Mood::Sweat, "喂喂，现在是听歌时间，不是敲木鱼时间哦，喵…".to_string()),
+                    (
+                        Mood::Music,
+                        "别连戳啦！副歌刚进来就被你打断拍子了，喵~".to_string(),
+                    ),
+                    (
+                        Mood::Laugh,
+                        format!("咚咚咚 {poke_streak} 下！你这是在给我打 BGM 节奏吗，喵~"),
+                    ),
+                    (
+                        Mood::Shock,
+                        "呜哇！刚闭眼陶醉呢，突然连戳差点把耳机甩飞，喵！".to_string(),
+                    ),
+                    (
+                        Mood::Paw,
+                        "举爪比划节拍！要跟着一起晃就老实打拍子，喵~".to_string(),
+                    ),
+                    (
+                        Mood::Shy,
+                        "哼…想分你一只耳机听的话直说就好，别一直戳嘛，喵…".to_string(),
+                    ),
+                    (
+                        Mood::Sweat,
+                        "喂喂，现在是听歌时间，不是敲木鱼时间哦，喵…".to_string(),
+                    ),
                 ],
                 Language::ZhTw => vec![
-                    (Mood::Music, "別連戳啦！副歌剛進來就被你打斷拍子了，喵~".to_string()),
-                    (Mood::Laugh, format!("咚咚咚 {poke_streak} 下！你這是在給我打 BGM 節奏嗎，喵~")),
-                    (Mood::Shock, "嗚哇！剛閉眼陶醉呢，突然連戳差點把耳機甩飛，喵！".to_string()),
-                    (Mood::Paw, "舉爪比劃節拍！要跟著一起晃就老實打拍子，喵~".to_string()),
-                    (Mood::Shy, "哼…想分你一隻耳機聽的話直說就好，別一直戳嘛，喵…".to_string()),
-                    (Mood::Sweat, "喂喂，現在是聽歌時間，不是敲木魚時間喔，喵…".to_string()),
+                    (
+                        Mood::Music,
+                        "別連戳啦！副歌剛進來就被你打斷拍子了，喵~".to_string(),
+                    ),
+                    (
+                        Mood::Laugh,
+                        format!("咚咚咚 {poke_streak} 下！你這是在給我打 BGM 節奏嗎，喵~"),
+                    ),
+                    (
+                        Mood::Shock,
+                        "嗚哇！剛閉眼陶醉呢，突然連戳差點把耳機甩飛，喵！".to_string(),
+                    ),
+                    (
+                        Mood::Paw,
+                        "舉爪比劃節拍！要跟著一起晃就老實打拍子，喵~".to_string(),
+                    ),
+                    (
+                        Mood::Shy,
+                        "哼…想分你一隻耳機聽的話直說就好，別一直戳嘛，喵…".to_string(),
+                    ),
+                    (
+                        Mood::Sweat,
+                        "喂喂，現在是聽歌時間，不是敲木魚時間喔，喵…".to_string(),
+                    ),
                 ],
                 Language::En => vec![
-                    (Mood::Music, "Hey! The chorus just dropped and you threw off my groove, nya~".to_string()),
-                    (Mood::Laugh, format!("Tap-tap-tap ({poke_streak}x)! Keeping the beat for the BGM, nya~?")),
-                    (Mood::Shock, "Whoa! Eyes closed vibing and you nearly knocked my headphones off, nya!".to_string()),
-                    (Mood::Paw, "Paws keeping tempo! If you wanna jam, tap on beat properly, nya~".to_string()),
-                    (Mood::Shy, "H-hey… if you want to share an earbud just ask, don't spam-poke, nya…".to_string()),
-                    (Mood::Sweat, "Come on, this is listening time, not click-spam time, nya…".to_string()),
+                    (
+                        Mood::Music,
+                        "Hey! The chorus just dropped and you threw off my groove, nya~"
+                            .to_string(),
+                    ),
+                    (
+                        Mood::Laugh,
+                        format!(
+                            "Tap-tap-tap ({poke_streak}x)! Keeping the beat for the BGM, nya~?"
+                        ),
+                    ),
+                    (
+                        Mood::Shock,
+                        "Whoa! Eyes closed vibing and you nearly knocked my headphones off, nya!"
+                            .to_string(),
+                    ),
+                    (
+                        Mood::Paw,
+                        "Paws keeping tempo! If you wanna jam, tap on beat properly, nya~"
+                            .to_string(),
+                    ),
+                    (
+                        Mood::Shy,
+                        "H-hey… if you want to share an earbud just ask, don't spam-poke, nya…"
+                            .to_string(),
+                    ),
+                    (
+                        Mood::Sweat,
+                        "Come on, this is listening time, not click-spam time, nya…".to_string(),
+                    ),
                 ],
                 Language::Ja => vec![
-                    (Mood::Music, "もう〜！サビのとこでリズム崩れちゃったにゃ〜".to_string()),
-                    (Mood::Laugh, format!("トントン{poke_streak}回！BGMの拍子取ってくれてるのかにゃ〜")),
-                    (Mood::Shock, "わっ！ノリノリだったのにヘッドホン飛びそうだったにゃ！".to_string()),
-                    (Mood::Paw, "肉球でカウント中！ノるならちゃんと拍に合わせてにゃ〜".to_string()),
-                    (Mood::Shy, "も、もう…片耳イヤホン貸してって言えばいいのにゃ…".to_string()),
-                    (Mood::Sweat, "今は音楽鑑賞タイムにゃ、連打タイムじゃにゃいよ…".to_string()),
+                    (
+                        Mood::Music,
+                        "もう〜！サビのとこでリズム崩れちゃったにゃ〜".to_string(),
+                    ),
+                    (
+                        Mood::Laugh,
+                        format!("トントン{poke_streak}回！BGMの拍子取ってくれてるのかにゃ〜"),
+                    ),
+                    (
+                        Mood::Shock,
+                        "わっ！ノリノリだったのにヘッドホン飛びそうだったにゃ！".to_string(),
+                    ),
+                    (
+                        Mood::Paw,
+                        "肉球でカウント中！ノるならちゃんと拍に合わせてにゃ〜".to_string(),
+                    ),
+                    (
+                        Mood::Shy,
+                        "も、もう…片耳イヤホン貸してって言えばいいのにゃ…".to_string(),
+                    ),
+                    (
+                        Mood::Sweat,
+                        "今は音楽鑑賞タイムにゃ、連打タイムじゃにゃいよ…".to_string(),
+                    ),
                 ],
             };
             return pick_non_repeating_owned(pool, avoid);
@@ -1228,44 +1394,142 @@ pub fn pick_localized_quip(
             let s = tr.format_short();
             match lang {
                 Language::ZhCn => vec![
-                    (Mood::Music, format!("正在循环《{s}》呢，本猫跟着晃脑袋中，喵~")),
-                    (Mood::Sparkle, format!("《{s}》的前奏一响耳朵就竖起来了，品味真不错，喵！")),
-                    (Mood::Love, format!("分你一只耳机一起听《{s}》，感觉今天心情都变好了，喵~")),
-                    (Mood::Laugh, format!("嘿嘿，本猫已经把《{s}》偷偷加入心头好歌单了，喵~")),
-                    (Mood::Peace, format!("比个耶！配着《{s}》摸鱼或者写代码都超舒服，喵！")),
-                    (Mood::Wink, format!("嘘——别打扰本猫听《{s}》的副歌啦，等会再聊，喵~")),
-                    (Mood::Coffee, format!("边听《{s}》边喝口热咖啡，这才是理想桌面生活，喵~")),
-                    (Mood::Shy, format!("被你抓到本猫跟着《{s}》小声哼歌啦…怪不好意思的，喵…")),
+                    (
+                        Mood::Music,
+                        format!("正在循环《{s}》呢，本猫跟着晃脑袋中，喵~"),
+                    ),
+                    (
+                        Mood::Sparkle,
+                        format!("《{s}》的前奏一响耳朵就竖起来了，品味真不错，喵！"),
+                    ),
+                    (
+                        Mood::Love,
+                        format!("分你一只耳机一起听《{s}》，感觉今天心情都变好了，喵~"),
+                    ),
+                    (
+                        Mood::Laugh,
+                        format!("嘿嘿，本猫已经把《{s}》偷偷加入心头好歌单了，喵~"),
+                    ),
+                    (
+                        Mood::Peace,
+                        format!("比个耶！配着《{s}》摸鱼或者写代码都超舒服，喵！"),
+                    ),
+                    (
+                        Mood::Wink,
+                        format!("嘘——别打扰本猫听《{s}》的副歌啦，等会再聊，喵~"),
+                    ),
+                    (
+                        Mood::Coffee,
+                        format!("边听《{s}》边喝口热咖啡，这才是理想桌面生活，喵~"),
+                    ),
+                    (
+                        Mood::Shy,
+                        format!("被你抓到本猫跟着《{s}》小声哼歌啦…怪不好意思的，喵…"),
+                    ),
                 ],
                 Language::ZhTw => vec![
-                    (Mood::Music, format!("正在循環《{s}》呢，本貓跟著晃腦袋中，喵~")),
-                    (Mood::Sparkle, format!("《{s}》的前奏一響耳朵就豎起來了，品味真不錯，喵！")),
-                    (Mood::Love, format!("分你一隻耳機一起聽《{s}》，感覺今天心情都變好了，喵~")),
-                    (Mood::Laugh, format!("嘿嘿，本貓已經把《{s}》偷偷加入心頭好歌單了，喵~")),
-                    (Mood::Peace, format!("比個耶！配著《{s}》摸魚或者寫程式碼都超舒服，喵！")),
-                    (Mood::Wink, format!("噓——別打擾本貓聽《{s}》的副歌啦，等會再聊，喵~")),
-                    (Mood::Coffee, format!("邊聽《{s}》邊喝口熱咖啡，這才是理想桌面生活，喵~")),
-                    (Mood::Shy, format!("被你抓到本貓跟著《{s}》小聲哼歌啦…怪不好意思的，喵…")),
+                    (
+                        Mood::Music,
+                        format!("正在循環《{s}》呢，本貓跟著晃腦袋中，喵~"),
+                    ),
+                    (
+                        Mood::Sparkle,
+                        format!("《{s}》的前奏一響耳朵就豎起來了，品味真不錯，喵！"),
+                    ),
+                    (
+                        Mood::Love,
+                        format!("分你一隻耳機一起聽《{s}》，感覺今天心情都變好了，喵~"),
+                    ),
+                    (
+                        Mood::Laugh,
+                        format!("嘿嘿，本貓已經把《{s}》偷偷加入心頭好歌單了，喵~"),
+                    ),
+                    (
+                        Mood::Peace,
+                        format!("比個耶！配著《{s}》摸魚或者寫程式碼都超舒服，喵！"),
+                    ),
+                    (
+                        Mood::Wink,
+                        format!("噓——別打擾本貓聽《{s}》的副歌啦，等會再聊，喵~"),
+                    ),
+                    (
+                        Mood::Coffee,
+                        format!("邊聽《{s}》邊喝口熱咖啡，這才是理想桌面生活，喵~"),
+                    ),
+                    (
+                        Mood::Shy,
+                        format!("被你抓到本貓跟著《{s}》小聲哼歌啦…怪不好意思的，喵…"),
+                    ),
                 ],
                 Language::En => vec![
-                    (Mood::Music, format!("Head-bobbing to \"{s}\" right now, nya~")),
-                    (Mood::Sparkle, format!("My ears perked up the second \"{s}\" started — great taste, nya!")),
-                    (Mood::Love, format!("Sharing an earbud with you for \"{s}\" makes today way brighter, nya~")),
-                    (Mood::Laugh, format!("Hehe, sneaking \"{s}\" straight onto my favorite playlist, nya~")),
-                    (Mood::Peace, format!("Peace! \"{s}\" is peak cozy coding soundtrack energy, nya!")),
-                    (Mood::Wink, format!("Shh — the best part of \"{s}\" is coming up, nya~")),
-                    (Mood::Coffee, format!("Sipping warm coffee while \"{s}\" plays — pure bliss, nya~")),
-                    (Mood::Shy, format!("Y-you caught me humming along to \"{s}\"… embarrassing, nya…")),
+                    (
+                        Mood::Music,
+                        format!("Head-bobbing to \"{s}\" right now, nya~"),
+                    ),
+                    (
+                        Mood::Sparkle,
+                        format!("My ears perked up the second \"{s}\" started — great taste, nya!"),
+                    ),
+                    (
+                        Mood::Love,
+                        format!(
+                            "Sharing an earbud with you for \"{s}\" makes today way brighter, nya~"
+                        ),
+                    ),
+                    (
+                        Mood::Laugh,
+                        format!("Hehe, sneaking \"{s}\" straight onto my favorite playlist, nya~"),
+                    ),
+                    (
+                        Mood::Peace,
+                        format!("Peace! \"{s}\" is peak cozy coding soundtrack energy, nya!"),
+                    ),
+                    (
+                        Mood::Wink,
+                        format!("Shh — the best part of \"{s}\" is coming up, nya~"),
+                    ),
+                    (
+                        Mood::Coffee,
+                        format!("Sipping warm coffee while \"{s}\" plays — pure bliss, nya~"),
+                    ),
+                    (
+                        Mood::Shy,
+                        format!("Y-you caught me humming along to \"{s}\"… embarrassing, nya…"),
+                    ),
                 ],
                 Language::Ja => vec![
-                    (Mood::Music, format!("今「{s}」を聴きながらノリノリで揺れてるにゃ〜")),
-                    (Mood::Sparkle, format!("「{s}」のイントロで耳がピンとなったにゃ、センス抜群にゃ！")),
-                    (Mood::Love, format!("片耳イヤホンで「{s}」をシェア、いい気分だにゃ〜")),
-                    (Mood::Laugh, format!("ふふっ、「{s}」をこっそりお気に入りに入れといたにゃ〜")),
-                    (Mood::Peace, format!("ピース！「{s}」をBGMに作業するの最高に快適にゃ！")),
-                    (Mood::Wink, format!("しーっ、「{s}」のサビがもうすぐ来るにゃ〜")),
-                    (Mood::Coffee, format!("「{s}」とホットコーヒーの組み合わせ、至福だにゃ〜")),
-                    (Mood::Shy, format!("「{s}」に合わせて鼻歌してたのバレたかにゃ…照れるにゃ…")),
+                    (
+                        Mood::Music,
+                        format!("今「{s}」を聴きながらノリノリで揺れてるにゃ〜"),
+                    ),
+                    (
+                        Mood::Sparkle,
+                        format!("「{s}」のイントロで耳がピンとなったにゃ、センス抜群にゃ！"),
+                    ),
+                    (
+                        Mood::Love,
+                        format!("片耳イヤホンで「{s}」をシェア、いい気分だにゃ〜"),
+                    ),
+                    (
+                        Mood::Laugh,
+                        format!("ふふっ、「{s}」をこっそりお気に入りに入れといたにゃ〜"),
+                    ),
+                    (
+                        Mood::Peace,
+                        format!("ピース！「{s}」をBGMに作業するの最高に快適にゃ！"),
+                    ),
+                    (
+                        Mood::Wink,
+                        format!("しーっ、「{s}」のサビがもうすぐ来るにゃ〜"),
+                    ),
+                    (
+                        Mood::Coffee,
+                        format!("「{s}」とホットコーヒーの組み合わせ、至福だにゃ〜"),
+                    ),
+                    (
+                        Mood::Shy,
+                        format!("「{s}」に合わせて鼻歌してたのバレたかにゃ…照れるにゃ…"),
+                    ),
                 ],
             }
         } else {
@@ -1476,36 +1740,96 @@ pub fn pick_localized_quip(
     if poke_streak == 4 || poke_streak == 5 {
         let pool: Vec<(Mood, String)> = match lang {
             Language::ZhCn => vec![
-                (Mood::Shock, "哇哇别连点啦！毛都要被你撸炸了，先歇会儿，喵！".to_string()),
-                (Mood::Cry, "呜…怎么连着戳我，本猫今天很乖的呀，喵…".to_string()),
+                (
+                    Mood::Shock,
+                    "哇哇别连点啦！毛都要被你撸炸了，先歇会儿，喵！".to_string(),
+                ),
+                (
+                    Mood::Cry,
+                    "呜…怎么连着戳我，本猫今天很乖的呀，喵…".to_string(),
+                ),
                 (Mood::Sweat, "慢点慢点！你手指装了弹簧吗，喵…".to_string()),
                 (Mood::Shy, "喂…连着戳这么多下，会害羞的啦，喵…".to_string()),
-                (Mood::Paw, "举起肉垫防御！不许再偷袭本猫了，喵！".to_string()),
-                (Mood::Angry, "哼！再连点就要收你小鱼干当精神损失费了，喵！".to_string()),
+                (
+                    Mood::Paw,
+                    "举起肉垫防御！不许再偷袭本猫了，喵！".to_string(),
+                ),
+                (
+                    Mood::Angry,
+                    "哼！再连点就要收你小鱼干当精神损失费了，喵！".to_string(),
+                ),
             ],
             Language::ZhTw => vec![
-                (Mood::Shock, "哇哇別連點啦！毛都要被你擼炸了，先歇會兒，喵！".to_string()),
-                (Mood::Cry, "嗚…怎麼連著戳我，本貓今天很乖的呀，喵…".to_string()),
+                (
+                    Mood::Shock,
+                    "哇哇別連點啦！毛都要被你擼炸了，先歇會兒，喵！".to_string(),
+                ),
+                (
+                    Mood::Cry,
+                    "嗚…怎麼連著戳我，本貓今天很乖的呀，喵…".to_string(),
+                ),
                 (Mood::Sweat, "慢點慢點！你手指裝了彈簧嗎，喵…".to_string()),
                 (Mood::Shy, "喂…連著戳這麼多下，會害羞的啦，喵…".to_string()),
-                (Mood::Paw, "舉起肉墊防禦！不許再偷襲本貓了，喵！".to_string()),
-                (Mood::Angry, "哼！再連點就要收你小魚乾當精神損失費了，喵！".to_string()),
+                (
+                    Mood::Paw,
+                    "舉起肉墊防禦！不許再偷襲本貓了，喵！".to_string(),
+                ),
+                (
+                    Mood::Angry,
+                    "哼！再連點就要收你小魚乾當精神損失費了，喵！".to_string(),
+                ),
             ],
             Language::En => vec![
-                (Mood::Shock, "Whoa stop spamming clicks! My fur is all static now, nya!".to_string()),
-                (Mood::Cry, "Sniff… why keep poking me, I've been a good cat today, nya…".to_string()),
-                (Mood::Sweat, format!("Easy easy! Are your fingers spring-loaded? ({poke_streak}x)")),
-                (Mood::Shy, "H-hey… poking me this much is embarrassing, nya…".to_string()),
-                (Mood::Paw, "Paws up, shield mode! No more sneak attacks, nya!".to_string()),
-                (Mood::Angry, "Hmph! One more spam click and I'm charging a fish-treat tax, nya!".to_string()),
+                (
+                    Mood::Shock,
+                    "Whoa stop spamming clicks! My fur is all static now, nya!".to_string(),
+                ),
+                (
+                    Mood::Cry,
+                    "Sniff… why keep poking me, I've been a good cat today, nya…".to_string(),
+                ),
+                (
+                    Mood::Sweat,
+                    format!("Easy easy! Are your fingers spring-loaded? ({poke_streak}x)"),
+                ),
+                (
+                    Mood::Shy,
+                    "H-hey… poking me this much is embarrassing, nya…".to_string(),
+                ),
+                (
+                    Mood::Paw,
+                    "Paws up, shield mode! No more sneak attacks, nya!".to_string(),
+                ),
+                (
+                    Mood::Angry,
+                    "Hmph! One more spam click and I'm charging a fish-treat tax, nya!".to_string(),
+                ),
             ],
             Language::Ja => vec![
-                (Mood::Shock, "わわっ連打やめてにゃ！毛が逆立っちゃうにゃ！".to_string()),
-                (Mood::Cry, "うぅ…なんで連打するのにゃ、今日お利口だったのにゃ…".to_string()),
-                (Mood::Sweat, "ゆっくり押してにゃ！指にバネでも入ってるのかにゃ…".to_string()),
-                (Mood::Shy, "も、もう…連続でつつくのは照れるにゃ…".to_string()),
-                (Mood::Paw, format!("肉球ガード発動！不意打ち禁止にゃ！({poke_streak}回)")),
-                (Mood::Angry, "ふんっ！これ以上連打したら煮干し代請求するにゃ！".to_string()),
+                (
+                    Mood::Shock,
+                    "わわっ連打やめてにゃ！毛が逆立っちゃうにゃ！".to_string(),
+                ),
+                (
+                    Mood::Cry,
+                    "うぅ…なんで連打するのにゃ、今日お利口だったのにゃ…".to_string(),
+                ),
+                (
+                    Mood::Sweat,
+                    "ゆっくり押してにゃ！指にバネでも入ってるのかにゃ…".to_string(),
+                ),
+                (
+                    Mood::Shy,
+                    "も、もう…連続でつつくのは照れるにゃ…".to_string(),
+                ),
+                (
+                    Mood::Paw,
+                    format!("肉球ガード発動！不意打ち禁止にゃ！({poke_streak}回)"),
+                ),
+                (
+                    Mood::Angry,
+                    "ふんっ！これ以上連打したら煮干し代請求するにゃ！".to_string(),
+                ),
             ],
         };
         return pick_non_repeating_owned(pool, avoid);
@@ -1515,32 +1839,92 @@ pub fn pick_localized_quip(
     if poke_streak == 3 {
         let pool: Vec<(Mood, String)> = match lang {
             Language::ZhCn => vec![
-                (Mood::Laugh, format!("今天都摸 {daily_pokes} 次头了，是有多无聊啊你，喵~")),
-                (Mood::Wink, "三连戳达成！这是在跟我打暗号吗，喵~".to_string()),
-                (Mood::Stare, "盯——突然连戳三下，是不是想偷偷摸鱼，喵？".to_string()),
-                (Mood::Shy, "唔…一下两下三下，耳朵都要被你揉软了，喵…".to_string()),
-                (Mood::Think, format!("第 {daily_pokes} 次互动啦，要不要本猫给你泡杯咖啡？喵~")),
+                (
+                    Mood::Laugh,
+                    format!("今天都摸 {daily_pokes} 次头了，是有多无聊啊你，喵~"),
+                ),
+                (
+                    Mood::Wink,
+                    "三连戳达成！这是在跟我打暗号吗，喵~".to_string(),
+                ),
+                (
+                    Mood::Stare,
+                    "盯——突然连戳三下，是不是想偷偷摸鱼，喵？".to_string(),
+                ),
+                (
+                    Mood::Shy,
+                    "唔…一下两下三下，耳朵都要被你揉软了，喵…".to_string(),
+                ),
+                (
+                    Mood::Think,
+                    format!("第 {daily_pokes} 次互动啦，要不要本猫给你泡杯咖啡？喵~"),
+                ),
             ],
             Language::ZhTw => vec![
-                (Mood::Laugh, format!("今天都摸 {daily_pokes} 次頭了，是有多無聊啊你，喵~")),
-                (Mood::Wink, "三連戳達成！這是在跟我打暗號嗎，喵~".to_string()),
-                (Mood::Stare, "盯——突然連戳三下，是不是想偷偷摸魚，喵？".to_string()),
-                (Mood::Shy, "唔…一下兩下三下，耳朵都要被你揉軟了，喵…".to_string()),
-                (Mood::Think, format!("第 {daily_pokes} 次互動啦，要不要本貓給你泡杯咖啡？喵~")),
+                (
+                    Mood::Laugh,
+                    format!("今天都摸 {daily_pokes} 次頭了，是有多無聊啊你，喵~"),
+                ),
+                (
+                    Mood::Wink,
+                    "三連戳達成！這是在跟我打暗號嗎，喵~".to_string(),
+                ),
+                (
+                    Mood::Stare,
+                    "盯——突然連戳三下，是不是想偷偷摸魚，喵？".to_string(),
+                ),
+                (
+                    Mood::Shy,
+                    "唔…一下兩下三下，耳朵都要被你揉軟了，喵…".to_string(),
+                ),
+                (
+                    Mood::Think,
+                    format!("第 {daily_pokes} 次互動啦，要不要本貓給你泡杯咖啡？喵~"),
+                ),
             ],
             Language::En => vec![
-                (Mood::Laugh, format!("{daily_pokes} headpats today already — procrastinating, nya~?")),
-                (Mood::Wink, "Triple poke! Is that a secret Morse code, nya~".to_string()),
-                (Mood::Stare, "*Stare*… three pokes in a row. Taking a sneaky break, nya?".to_string()),
-                (Mood::Shy, "One, two, three… careful, my ears are ticklish, nya…".to_string()),
-                (Mood::Think, format!("Interaction #{daily_pokes} today — should I brew coffee, nya~")),
+                (
+                    Mood::Laugh,
+                    format!("{daily_pokes} headpats today already — procrastinating, nya~?"),
+                ),
+                (
+                    Mood::Wink,
+                    "Triple poke! Is that a secret Morse code, nya~".to_string(),
+                ),
+                (
+                    Mood::Stare,
+                    "*Stare*… three pokes in a row. Taking a sneaky break, nya?".to_string(),
+                ),
+                (
+                    Mood::Shy,
+                    "One, two, three… careful, my ears are ticklish, nya…".to_string(),
+                ),
+                (
+                    Mood::Think,
+                    format!("Interaction #{daily_pokes} today — should I brew coffee, nya~"),
+                ),
             ],
             Language::Ja => vec![
-                (Mood::Laugh, format!("今日もう {daily_pokes} 回も撫でてるにゃ、暇なのかにゃ〜？")),
-                (Mood::Wink, "3連つつき！秘密のモールス信号かにゃ〜".to_string()),
-                (Mood::Stare, "じーっ…急に3連打、サボりたいだけじゃにゃいの？".to_string()),
-                (Mood::Shy, "いち、に、さん…耳がくすぐったいにゃ…".to_string()),
-                (Mood::Think, format!("本日{daily_pokes}回目のタップにゃ、コーヒー淹れよっかにゃ〜")),
+                (
+                    Mood::Laugh,
+                    format!("今日もう {daily_pokes} 回も撫でてるにゃ、暇なのかにゃ〜？"),
+                ),
+                (
+                    Mood::Wink,
+                    "3連つつき！秘密のモールス信号かにゃ〜".to_string(),
+                ),
+                (
+                    Mood::Stare,
+                    "じーっ…急に3連打、サボりたいだけじゃにゃいの？".to_string(),
+                ),
+                (
+                    Mood::Shy,
+                    "いち、に、さん…耳がくすぐったいにゃ…".to_string(),
+                ),
+                (
+                    Mood::Think,
+                    format!("本日{daily_pokes}回目のタップにゃ、コーヒー淹れよっかにゃ〜"),
+                ),
             ],
         };
         return pick_non_repeating_owned(pool, avoid);
@@ -1564,72 +1948,251 @@ pub fn pick_localized_quip(
     let hw_str = format_hw_summary(lang, hw);
     let quips: Vec<(Mood, String)> = match lang {
         Language::ZhCn => vec![
-            (Mood::Wink, format!("戳我干嘛？当前 {hw_str}，还挺稳的嘛，喵~")),
-            (Mood::Stare, "别光顾着戳猫，刚才敲的代码编译过了没，喵？".to_string()),
-            (Mood::Peace, "比个耶！今天折腾系统还算顺利吧，喵！".to_string()),
-            (Mood::Laugh, "噗嗤，你不会以为本猫没看见你刚才偷偷摸鱼吧，喵？".to_string()),
-            (Mood::Paw, format!("举爪报数！当前 {hw_str}，一切尽在本猫掌握中，喵~")),
-            (Mood::Shock, "哇！突然戳我一下吓本猫一跳，耳朵都要竖直了，喵！".to_string()),
-            (Mood::Angry, "再戳本猫就要咬你光标了啊！长按可以拖我去别处，喵！".to_string()),
-            (Mood::Sweat, "窗口滑这么快，本猫在角落里都要晕车了，喵...".to_string()),
-            (Mood::Sparkle, format!("巡检报告：{hw_str}。右键可以打开设置卡片调参数哦，喵~")),
-            (Mood::Think, "嗯哼…在想你下一行代码会不会又写出新 Bug 呢，喵~".to_string()),
-            (Mood::Shy, "干、干嘛一直戳本猫啦…怪不好意思的，喵…".to_string()),
-            (Mood::Cry, "呜呜…写不出代码也别拿本猫出气嘛，喵…".to_string()),
-            (Mood::Yawn, "哈啊——稍微有点困了呢，你也别太肝啦，喵~".to_string()),
-            (Mood::Love, "给认真写代码的你比个心！今天也辛苦啦，喵~".to_string()),
-            (Mood::Coffee, "端杯热咖啡续续命，记得起身伸个懒腰喝口水哦，喵~".to_string()),
+            (
+                Mood::Wink,
+                format!("戳我干嘛？当前 {hw_str}，还挺稳的嘛，喵~"),
+            ),
+            (
+                Mood::Stare,
+                "别光顾着戳猫，刚才敲的代码编译过了没，喵？".to_string(),
+            ),
+            (
+                Mood::Peace,
+                "比个耶！今天折腾系统还算顺利吧，喵！".to_string(),
+            ),
+            (
+                Mood::Laugh,
+                "噗嗤，你不会以为本猫没看见你刚才偷偷摸鱼吧，喵？".to_string(),
+            ),
+            (
+                Mood::Paw,
+                format!("举爪报数！当前 {hw_str}，一切尽在本猫掌握中，喵~"),
+            ),
+            (
+                Mood::Shock,
+                "哇！突然戳我一下吓本猫一跳，耳朵都要竖直了，喵！".to_string(),
+            ),
+            (
+                Mood::Angry,
+                "再戳本猫就要咬你光标了啊！长按可以拖我去别处，喵！".to_string(),
+            ),
+            (
+                Mood::Sweat,
+                "窗口滑这么快，本猫在角落里都要晕车了，喵...".to_string(),
+            ),
+            (
+                Mood::Sparkle,
+                format!("巡检报告：{hw_str}。右键可以打开设置卡片调参数哦，喵~"),
+            ),
+            (
+                Mood::Think,
+                "嗯哼…在想你下一行代码会不会又写出新 Bug 呢，喵~".to_string(),
+            ),
+            (
+                Mood::Shy,
+                "干、干嘛一直戳本猫啦…怪不好意思的，喵…".to_string(),
+            ),
+            (
+                Mood::Cry,
+                "呜呜…写不出代码也别拿本猫出气嘛，喵…".to_string(),
+            ),
+            (
+                Mood::Yawn,
+                "哈啊——稍微有点困了呢，你也别太肝啦，喵~".to_string(),
+            ),
+            (
+                Mood::Love,
+                "给认真写代码的你比个心！今天也辛苦啦，喵~".to_string(),
+            ),
+            (
+                Mood::Coffee,
+                "端杯热咖啡续续命，记得起身伸个懒腰喝口水哦，喵~".to_string(),
+            ),
         ],
         Language::ZhTw => vec![
-            (Mood::Wink, format!("戳我幹嘛？目前 {hw_str}，還挺穩的嘛，喵~")),
-            (Mood::Stare, "別光顧著戳貓，剛才敲的程式碼編譯過了沒，喵？".to_string()),
-            (Mood::Peace, "比個耶！今天折騰系統還算順利吧，喵！".to_string()),
-            (Mood::Laugh, "噗嗤，你不會以為本貓沒看見你剛才偷偷摸魚吧，喵？".to_string()),
-            (Mood::Paw, format!("舉爪報數！目前 {hw_str}，一切盡在本貓掌握中，喵~")),
-            (Mood::Shock, "哇！突然戳我一下嚇本貓一跳，耳朵都要豎直了，喵！".to_string()),
-            (Mood::Angry, "再戳本貓就要咬你游標了啊！長按可以拖我去別處，喵！".to_string()),
-            (Mood::Sweat, "視窗滑這麼快，本貓在角落裡都要暈車了，喵...".to_string()),
-            (Mood::Sparkle, format!("巡檢報告：{hw_str}。右鍵可以打開設定卡片調參數喔，喵~")),
-            (Mood::Think, "嗯哼…在想你下一行程式碼會不會又寫出新 Bug 呢，喵~".to_string()),
-            (Mood::Shy, "幹、幹嘛一直戳本貓啦…怪不好意思的，喵…".to_string()),
-            (Mood::Cry, "嗚嗚…寫不出程式碼也別拿本貓出氣嘛，喵…".to_string()),
-            (Mood::Yawn, "哈啊——稍微有點睏了呢，你也別太肝啦，喵~".to_string()),
-            (Mood::Love, "給認真寫程式碼的你比個心！今天也辛苦啦，喵~".to_string()),
-            (Mood::Coffee, "端杯熱咖啡續續命，記得起身伸個懶腰喝口水喔，喵~".to_string()),
+            (
+                Mood::Wink,
+                format!("戳我幹嘛？目前 {hw_str}，還挺穩的嘛，喵~"),
+            ),
+            (
+                Mood::Stare,
+                "別光顧著戳貓，剛才敲的程式碼編譯過了沒，喵？".to_string(),
+            ),
+            (
+                Mood::Peace,
+                "比個耶！今天折騰系統還算順利吧，喵！".to_string(),
+            ),
+            (
+                Mood::Laugh,
+                "噗嗤，你不會以為本貓沒看見你剛才偷偷摸魚吧，喵？".to_string(),
+            ),
+            (
+                Mood::Paw,
+                format!("舉爪報數！目前 {hw_str}，一切盡在本貓掌握中，喵~"),
+            ),
+            (
+                Mood::Shock,
+                "哇！突然戳我一下嚇本貓一跳，耳朵都要豎直了，喵！".to_string(),
+            ),
+            (
+                Mood::Angry,
+                "再戳本貓就要咬你游標了啊！長按可以拖我去別處，喵！".to_string(),
+            ),
+            (
+                Mood::Sweat,
+                "視窗滑這麼快，本貓在角落裡都要暈車了，喵...".to_string(),
+            ),
+            (
+                Mood::Sparkle,
+                format!("巡檢報告：{hw_str}。右鍵可以打開設定卡片調參數喔，喵~"),
+            ),
+            (
+                Mood::Think,
+                "嗯哼…在想你下一行程式碼會不會又寫出新 Bug 呢，喵~".to_string(),
+            ),
+            (
+                Mood::Shy,
+                "幹、幹嘛一直戳本貓啦…怪不好意思的，喵…".to_string(),
+            ),
+            (
+                Mood::Cry,
+                "嗚嗚…寫不出程式碼也別拿本貓出氣嘛，喵…".to_string(),
+            ),
+            (
+                Mood::Yawn,
+                "哈啊——稍微有點睏了呢，你也別太肝啦，喵~".to_string(),
+            ),
+            (
+                Mood::Love,
+                "給認真寫程式碼的你比個心！今天也辛苦啦，喵~".to_string(),
+            ),
+            (
+                Mood::Coffee,
+                "端杯熱咖啡續續命，記得起身伸個懶腰喝口水喔，喵~".to_string(),
+            ),
         ],
         Language::En => vec![
-            (Mood::Wink, format!("Why poke me? {hw_str} — running smooth, nya~")),
-            (Mood::Stare, "Quit poking the cat — did your last build even compile, nya?".to_string()),
-            (Mood::Peace, "Peace sign! Hope your workflow is going smoothly today, nya!".to_string()),
-            (Mood::Laugh, "Hehe, did you think I didn't notice you slacking off, nya?".to_string()),
-            (Mood::Paw, format!("Paw check! {hw_str} — everything's under control, nya~")),
-            (Mood::Shock, "Whoa! You startled me — my ears went straight up, nya!".to_string()),
-            (Mood::Angry, "Poke me again and I'll nibble your cursor! Hold to drag me, nya!".to_string()),
-            (Mood::Sweat, "Windows flying so fast I'm getting dizzy in the corner, nya...".to_string()),
-            (Mood::Sparkle, format!("Status report: {hw_str}. Right-click to open Settings, nya~")),
-            (Mood::Think, "Hmm... wondering if your next line of code will summon a new bug, nya~".to_string()),
-            (Mood::Shy, "H-hey, why do you keep poking me like that... it's embarrassing, nya...".to_string()),
-            (Mood::Cry, "Sniffle... don't take your bugs out on poor little me, nya...".to_string()),
-            (Mood::Yawn, "*Yaaawn*... getting a bit drowsy — don't overwork yourself, nya~".to_string()),
-            (Mood::Love, "Sending you a big heart for working so hard today, nya~".to_string()),
-            (Mood::Coffee, "Sipping a hot coffee — remember to stretch and hydrate too, nya~".to_string()),
+            (
+                Mood::Wink,
+                format!("Why poke me? {hw_str} — running smooth, nya~"),
+            ),
+            (
+                Mood::Stare,
+                "Quit poking the cat — did your last build even compile, nya?".to_string(),
+            ),
+            (
+                Mood::Peace,
+                "Peace sign! Hope your workflow is going smoothly today, nya!".to_string(),
+            ),
+            (
+                Mood::Laugh,
+                "Hehe, did you think I didn't notice you slacking off, nya?".to_string(),
+            ),
+            (
+                Mood::Paw,
+                format!("Paw check! {hw_str} — everything's under control, nya~"),
+            ),
+            (
+                Mood::Shock,
+                "Whoa! You startled me — my ears went straight up, nya!".to_string(),
+            ),
+            (
+                Mood::Angry,
+                "Poke me again and I'll nibble your cursor! Hold to drag me, nya!".to_string(),
+            ),
+            (
+                Mood::Sweat,
+                "Windows flying so fast I'm getting dizzy in the corner, nya...".to_string(),
+            ),
+            (
+                Mood::Sparkle,
+                format!("Status report: {hw_str}. Right-click to open Settings, nya~"),
+            ),
+            (
+                Mood::Think,
+                "Hmm... wondering if your next line of code will summon a new bug, nya~"
+                    .to_string(),
+            ),
+            (
+                Mood::Shy,
+                "H-hey, why do you keep poking me like that... it's embarrassing, nya..."
+                    .to_string(),
+            ),
+            (
+                Mood::Cry,
+                "Sniffle... don't take your bugs out on poor little me, nya...".to_string(),
+            ),
+            (
+                Mood::Yawn,
+                "*Yaaawn*... getting a bit drowsy — don't overwork yourself, nya~".to_string(),
+            ),
+            (
+                Mood::Love,
+                "Sending you a big heart for working so hard today, nya~".to_string(),
+            ),
+            (
+                Mood::Coffee,
+                "Sipping a hot coffee — remember to stretch and hydrate too, nya~".to_string(),
+            ),
         ],
         Language::Ja => vec![
-            (Mood::Wink, format!("つついてどうしたにゃ？{hw_str}、快調だにゃ〜")),
-            (Mood::Stare, "猫をつついてる場合かにゃ？さっきのコード通ったかにゃ？".to_string()),
+            (
+                Mood::Wink,
+                format!("つついてどうしたにゃ？{hw_str}、快調だにゃ〜"),
+            ),
+            (
+                Mood::Stare,
+                "猫をつついてる場合かにゃ？さっきのコード通ったかにゃ？".to_string(),
+            ),
             (Mood::Peace, "ピース！今日も開発は順調かにゃ？".to_string()),
-            (Mood::Laugh, "ふふっ、さっきサボってたのバレてるにゃ〜？".to_string()),
-            (Mood::Paw, format!("点呼するにゃ！現在 {hw_str}、異常なしにゃ〜")),
-            (Mood::Shock, "わっ！急につつかれてビックリしたにゃ！耳がピンとなったにゃ！".to_string()),
-            (Mood::Angry, "またつついたらカーソル噛むにゃ！長押しで移動できるにゃ！".to_string()),
-            (Mood::Sweat, "ウィンドウ速すぎて隅っこで画面酔いしそうにゃ…".to_string()),
-            (Mood::Sparkle, format!("点検報告：{hw_str}。右クリックで設定カードが開くにゃ〜")),
-            (Mood::Think, "んー…次のコードでまた新しいバグ生まないか考え中にゃ〜".to_string()),
-            (Mood::Shy, "な、なんでそんなにつつくのにゃ…ちょっと照れるにゃ…".to_string()),
-            (Mood::Cry, "うぅ…バグが出ても猫に八つ当たりしないでにゃ…".to_string()),
-            (Mood::Yawn, "ふぁぁ…ちょっと眠くなってきたにゃ、無理しすぎないでにゃ〜".to_string()),
-            (Mood::Love, "頑張ってるキミにハート送るにゃ！今日もお疲れさまにゃ〜".to_string()),
-            (Mood::Coffee, "ホットコーヒーで一息ついてるにゃ、キミも少し休憩してにゃ〜".to_string()),
+            (
+                Mood::Laugh,
+                "ふふっ、さっきサボってたのバレてるにゃ〜？".to_string(),
+            ),
+            (
+                Mood::Paw,
+                format!("点呼するにゃ！現在 {hw_str}、異常なしにゃ〜"),
+            ),
+            (
+                Mood::Shock,
+                "わっ！急につつかれてビックリしたにゃ！耳がピンとなったにゃ！".to_string(),
+            ),
+            (
+                Mood::Angry,
+                "またつついたらカーソル噛むにゃ！長押しで移動できるにゃ！".to_string(),
+            ),
+            (
+                Mood::Sweat,
+                "ウィンドウ速すぎて隅っこで画面酔いしそうにゃ…".to_string(),
+            ),
+            (
+                Mood::Sparkle,
+                format!("点検報告：{hw_str}。右クリックで設定カードが開くにゃ〜"),
+            ),
+            (
+                Mood::Think,
+                "んー…次のコードでまた新しいバグ生まないか考え中にゃ〜".to_string(),
+            ),
+            (
+                Mood::Shy,
+                "な、なんでそんなにつつくのにゃ…ちょっと照れるにゃ…".to_string(),
+            ),
+            (
+                Mood::Cry,
+                "うぅ…バグが出ても猫に八つ当たりしないでにゃ…".to_string(),
+            ),
+            (
+                Mood::Yawn,
+                "ふぁぁ…ちょっと眠くなってきたにゃ、無理しすぎないでにゃ〜".to_string(),
+            ),
+            (
+                Mood::Love,
+                "頑張ってるキミにハート送るにゃ！今日もお疲れさまにゃ〜".to_string(),
+            ),
+            (
+                Mood::Coffee,
+                "ホットコーヒーで一息ついてるにゃ、キミも少し休憩してにゃ〜".to_string(),
+            ),
         ],
     };
     pick_non_repeating_owned(quips, avoid)

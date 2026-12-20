@@ -1,11 +1,11 @@
 use super::primitives::{
-    RoundRect, begin_card_pixmap, draw_buffer_glyphs, draw_circle, draw_filled_rounded,
-    draw_m3_switch, draw_rounded_stroke, scaled_rect,
+    begin_card_pixmap, draw_buffer_glyphs, draw_circle, draw_filled_rounded, draw_m3_switch,
+    draw_rounded_stroke, scaled_rect, RoundRect,
 };
-use super::{CachedGraphic, CachedMenu, MenuHitTarget, MenuRenderInput, SHADOW_PAD, TextRenderer};
-use crate::core::i18n::{Language, format_about_update_status, format_pomo_tile_sub, ui_strings};
+use super::{CachedGraphic, CachedMenu, MenuHitTarget, MenuRenderInput, TextRenderer, SHADOW_PAD};
+use crate::core::i18n::{format_about_update_status, format_pomo_tile_sub, ui_strings, Language};
 use crate::core::pet::{MenuAction, SliderKind};
-use crate::core::update::{APP_AUTHOR, APP_REPO_SHORT, APP_VERSION, UpdateStatus};
+use crate::core::update::{UpdateStatus, APP_AUTHOR, APP_REPO_SHORT, APP_VERSION};
 use crate::platform::HwStatus;
 use crate::render::theme::{self, col};
 use cosmic_text::Weight;
@@ -49,8 +49,13 @@ impl TextRenderer {
         let ui = ui_strings(input.lang);
 
         // 1. Header
-        let (title_buf, _, _) =
-            self.shape_text(ui.app_title, 13.5 * scale, 18.0 * scale, 120.0 * scale, Weight::BOLD);
+        let (title_buf, _, _) = self.shape_text(
+            ui.app_title,
+            13.5 * scale,
+            18.0 * scale,
+            120.0 * scale,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -61,8 +66,13 @@ impl TextRenderer {
             theme::TEXT_PRIMARY,
         );
 
-        let (pill_buf, pill_tw, _) =
-            self.shape_text(status_pill, 11.0 * scale, 15.0 * scale, 145.0 * scale, Weight::MEDIUM);
+        let (pill_buf, pill_tw, _) = self.shape_text(
+            status_pill,
+            11.0 * scale,
+            15.0 * scale,
+            145.0 * scale,
+            Weight::MEDIUM,
+        );
         let pill_w = pill_tw + 16.0 * scale;
         let pill_h = 22.0 * scale;
         let pill_x = shadow + card_w - pad - pill_w;
@@ -92,15 +102,38 @@ impl TextRenderer {
         let mut idx_counter = 0usize;
 
         // 2. 2x2 Android QS Tonal Tiles
-        let pom_sub =
-            format_pomo_tile_sub(input.lang, input.pomodoro_rem_secs, input.config.pomodoro_mins);
+        let pom_sub = format_pomo_tile_sub(
+            input.lang,
+            input.pomodoro_rem_secs,
+            input.config.pomodoro_mins,
+        );
         let pom_active = input.pomodoro_rem_secs.is_some();
 
         let tiles: [(&str, &str, bool, MenuAction); 4] = [
-            (ui.tile_sleep_title, ui.tile_sleep_sub, false, MenuAction::EnterStealth),
-            (ui.tile_pose_title, ui.tile_pose_sub, false, MenuAction::RandomPose),
-            (ui.tile_pomo_title, &pom_sub, pom_active, MenuAction::TogglePomodoro),
-            (ui.tile_settings_title, ui.tile_settings_sub, false, MenuAction::OpenSettings),
+            (
+                ui.tile_sleep_title,
+                ui.tile_sleep_sub,
+                false,
+                MenuAction::EnterStealth,
+            ),
+            (
+                ui.tile_pose_title,
+                ui.tile_pose_sub,
+                false,
+                MenuAction::RandomPose,
+            ),
+            (
+                ui.tile_pomo_title,
+                &pom_sub,
+                pom_active,
+                MenuAction::TogglePomodoro,
+            ),
+            (
+                ui.tile_settings_title,
+                ui.tile_settings_sub,
+                false,
+                MenuAction::OpenSettings,
+            ),
         ];
 
         for (i, (title, sub, active, action)) in tiles.iter().enumerate() {
@@ -132,8 +165,13 @@ impl TextRenderer {
                 );
             }
 
-            let (tb, _, _) =
-                self.shape_text(title, 12.5 * scale, 16.0 * scale, tile_w - 18.0 * scale, Weight::BOLD);
+            let (tb, _, _) = self.shape_text(
+                title,
+                12.5 * scale,
+                16.0 * scale,
+                tile_w - 18.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -144,8 +182,13 @@ impl TextRenderer {
                 theme::TEXT_PRIMARY,
             );
 
-            let (sb, _, _) =
-                self.shape_text(sub, 10.5 * scale, 14.0 * scale, tile_w - 18.0 * scale, Weight::MEDIUM);
+            let (sb, _, _) = self.shape_text(
+                sub,
+                10.5 * scale,
+                14.0 * scale,
+                tile_w - 18.0 * scale,
+                Weight::MEDIUM,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -153,7 +196,11 @@ impl TextRenderer {
                 &mut pixmap,
                 tx + 11.0 * scale,
                 ty + 30.0 * scale,
-                if *active { [204, 210, 255] } else { theme::TEXT_SECONDARY },
+                if *active {
+                    [204, 210, 255]
+                } else {
+                    theme::TEXT_SECONDARY
+                },
             );
 
             targets.push(MenuHitTarget::Click {
@@ -173,7 +220,15 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, switch_w, switch_h, 14.0 * scale, row_bg);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            switch_w,
+            switch_h,
+            14.0 * scale,
+            row_bg,
+        );
         let (rb, _, _) = self.shape_text(
             ui.row_roast,
             12.5 * scale,
@@ -220,8 +275,13 @@ impl TextRenderer {
                 (false, false) => col(theme::SURFACE_TONAL),
             };
             draw_filled_rounded(&mut pixmap, bx, cur_y, tile_w, bottom_h, 18.0 * scale, bg);
-            let (lb, lw, _) =
-                self.shape_text(label, 12.5 * scale, 17.0 * scale, tile_w - 16.0 * scale, Weight::BOLD);
+            let (lb, lw, _) = self.shape_text(
+                label,
+                12.5 * scale,
+                17.0 * scale,
+                tile_w - 16.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -229,7 +289,11 @@ impl TextRenderer {
                 &mut pixmap,
                 bx + (tile_w - lw) * 0.5,
                 cur_y + 9.0 * scale,
-                if *is_danger { [247, 150, 170] } else { theme::TEXT_PRIMARY },
+                if *is_danger {
+                    [247, 150, 170]
+                } else {
+                    theme::TEXT_PRIMARY
+                },
             );
             targets.push(MenuHitTarget::Click {
                 rect: scaled_rect(bx, cur_y, tile_w, bottom_h, scale),
@@ -248,8 +312,11 @@ impl TextRenderer {
         }
     }
 
-
-    pub(super) fn render_settings(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
+    pub(super) fn render_settings(
+        &mut self,
+        input: &MenuRenderInput<'_>,
+        scale: f32,
+    ) -> CachedMenu {
         let ui = ui_strings(input.lang);
         let shadow = SHADOW_PAD * scale;
         let card_w = 272.0 * scale;
@@ -289,8 +356,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, back_w, header_h, 15.0 * scale, back_bg);
-        let (bb, bw, _) = self.shape_text(ui.btn_back, 11.5 * scale, 16.0 * scale, back_w, Weight::BOLD);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.5 * scale,
+            16.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -306,8 +387,13 @@ impl TextRenderer {
         });
         idx_counter += 1;
 
-        let (ht, hw_t, _) =
-            self.shape_text(ui.settings_title, 13.0 * scale, 18.0 * scale, 110.0 * scale, Weight::BOLD);
+        let (ht, hw_t, _) = self.shape_text(
+            ui.settings_title,
+            13.0 * scale,
+            18.0 * scale,
+            110.0 * scale,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -325,8 +411,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, rst_x, cur_y, rst_w, header_h, 15.0 * scale, rst_bg);
-        let (rb, rw, _) = self.shape_text(ui.btn_defaults, 11.5 * scale, 16.0 * scale, rst_w, Weight::MEDIUM);
+        draw_filled_rounded(
+            &mut pixmap,
+            rst_x,
+            cur_y,
+            rst_w,
+            header_h,
+            15.0 * scale,
+            rst_bg,
+        );
+        let (rb, rw, _) = self.shape_text(
+            ui.btn_defaults,
+            11.5 * scale,
+            16.0 * scale,
+            rst_w,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -350,9 +450,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, lang_row_h, 12.0 * scale, lang_bg);
-        let (lb, _, _) =
-            self.shape_text(ui.row_language, 12.0 * scale, 16.0 * scale, inner_w - 92.0 * scale, Weight::MEDIUM);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            inner_w,
+            lang_row_h,
+            12.0 * scale,
+            lang_bg,
+        );
+        let (lb, _, _) = self.shape_text(
+            ui.row_language,
+            12.0 * scale,
+            16.0 * scale,
+            inner_w - 92.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -428,8 +541,13 @@ impl TextRenderer {
             };
             draw_filled_rounded(&mut pixmap, x0, sy, inner_w, slider_h, 14.0 * scale, bg);
 
-            let (lb, _, _) =
-                self.shape_text(label, 11.5 * scale, 15.0 * scale, inner_w - 70.0 * scale, Weight::MEDIUM);
+            let (lb, _, _) = self.shape_text(
+                label,
+                11.5 * scale,
+                15.0 * scale,
+                inner_w - 70.0 * scale,
+                Weight::MEDIUM,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -440,8 +558,13 @@ impl TextRenderer {
                 theme::TEXT_PRIMARY,
             );
 
-            let (vb, vw, _) =
-                self.shape_text(val_txt, 11.5 * scale, 15.0 * scale, 60.0 * scale, Weight::BOLD);
+            let (vb, vw, _) = self.shape_text(
+                val_txt,
+                11.5 * scale,
+                15.0 * scale,
+                60.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -480,8 +603,20 @@ impl TextRenderer {
 
             let thumb_x = track_x + track_w * r;
             let thumb_y = track_y + track_h * 0.5;
-            draw_circle(&mut pixmap, thumb_x, thumb_y, 7.5 * scale, col(theme::PRIMARY));
-            draw_circle(&mut pixmap, thumb_x, thumb_y, 5.2 * scale, col(theme::SLIDER_THUMB));
+            draw_circle(
+                &mut pixmap,
+                thumb_x,
+                thumb_y,
+                7.5 * scale,
+                col(theme::PRIMARY),
+            );
+            draw_circle(
+                &mut pixmap,
+                thumb_x,
+                thumb_y,
+                5.2 * scale,
+                col(theme::SLIDER_THUMB),
+            );
 
             targets.push(MenuHitTarget::Slider {
                 rect: scaled_rect(x0, sy, inner_w, slider_h, scale),
@@ -525,8 +660,13 @@ impl TextRenderer {
                 col(theme::SURFACE_TONAL)
             };
             draw_filled_rounded(&mut pixmap, x0, swy, inner_w, switch_h, 12.0 * scale, bg);
-            let (lb, _, _) =
-                self.shape_text(label, 12.0 * scale, 16.0 * scale, inner_w - 64.0 * scale, Weight::MEDIUM);
+            let (lb, _, _) = self.shape_text(
+                label,
+                12.0 * scale,
+                16.0 * scale,
+                inner_w - 64.0 * scale,
+                Weight::MEDIUM,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -560,14 +700,28 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, aiy, left_w, switch_h, 12.0 * scale, left_bg);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            aiy,
+            left_w,
+            switch_h,
+            12.0 * scale,
+            left_bg,
+        );
 
         let badge_txt = if input.config.ai.is_configured() {
             format!("{} ▸", input.config.ai.provider_label(input.lang))
         } else {
             format!("{} ▸", ui.badge_configure)
         };
-        let (bb, bw, _) = self.shape_text(&badge_txt, 10.0 * scale, 14.0 * scale, 82.0 * scale, Weight::BOLD);
+        let (bb, bw, _) = self.shape_text(
+            &badge_txt,
+            10.0 * scale,
+            14.0 * scale,
+            82.0 * scale,
+            Weight::BOLD,
+        );
         let pill_w = (bw + 12.0 * scale).min(88.0 * scale);
         let pill_x = x0 + left_w - pill_w - 6.0 * scale;
         draw_filled_rounded(
@@ -589,8 +743,13 @@ impl TextRenderer {
             [204, 210, 255],
         );
 
-        let (alb, _, _) =
-            self.shape_text(ui.sw_ai, 11.5 * scale, 16.0 * scale, left_w - pill_w - 18.0 * scale, Weight::MEDIUM);
+        let (alb, _, _) = self.shape_text(
+            ui.sw_ai,
+            11.5 * scale,
+            16.0 * scale,
+            left_w - pill_w - 18.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -612,7 +771,15 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, right_x, aiy, right_w, switch_h, 12.0 * scale, right_bg);
+        draw_filled_rounded(
+            &mut pixmap,
+            right_x,
+            aiy,
+            right_w,
+            switch_h,
+            12.0 * scale,
+            right_bg,
+        );
         draw_m3_switch(
             &mut pixmap,
             right_x + (right_w - 38.0 * scale) * 0.5,
@@ -633,15 +800,28 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, about_y, inner_w, switch_h, 12.0 * scale, about_bg);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            about_y,
+            inner_w,
+            switch_h,
+            12.0 * scale,
+            about_bg,
+        );
         let has_update = matches!(input.update_status, UpdateStatus::Available { .. });
         let ab_badge = if has_update {
             format!("{} ▸", ui.badge_update_new)
         } else {
             format!("v{APP_VERSION} ▸")
         };
-        let (abb, abw, _) =
-            self.shape_text(&ab_badge, 10.0 * scale, 14.0 * scale, 90.0 * scale, Weight::BOLD);
+        let (abb, abw, _) = self.shape_text(
+            &ab_badge,
+            10.0 * scale,
+            14.0 * scale,
+            90.0 * scale,
+            Weight::BOLD,
+        );
         let ab_pill_w = (abw + 14.0 * scale).min(96.0 * scale);
         let ab_pill_x = x0 + inner_w - ab_pill_w - 8.0 * scale;
         draw_filled_rounded(
@@ -701,7 +881,6 @@ impl TextRenderer {
         }
     }
 
-
     pub(super) fn render_about(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
         let ui = ui_strings(input.lang);
         let shadow = SHADOW_PAD * scale;
@@ -742,8 +921,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, back_w, header_h, 15.0 * scale, back_bg);
-        let (bb, bw, _) = self.shape_text(ui.btn_back, 11.5 * scale, 16.0 * scale, back_w, Weight::BOLD);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.5 * scale,
+            16.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -789,8 +982,13 @@ impl TextRenderer {
             col(theme::SURFACE_TONAL),
         );
         let ver_txt = format!("v{APP_VERSION}");
-        let (vb, vw, _) =
-            self.shape_text(&ver_txt, 10.5 * scale, 15.0 * scale, 68.0 * scale, Weight::BOLD);
+        let (vb, vw, _) = self.shape_text(
+            &ver_txt,
+            10.5 * scale,
+            15.0 * scale,
+            68.0 * scale,
+            Weight::BOLD,
+        );
         let vp_w = vw + 14.0 * scale;
         let vp_x = x0 + inner_w - vp_w - 10.0 * scale;
         draw_filled_rounded(
@@ -855,8 +1053,13 @@ impl TextRenderer {
             12.0 * scale,
             col(theme::SURFACE_TONAL),
         );
-        let (al, _, _) =
-            self.shape_text(ui.about_author, 11.5 * scale, 16.0 * scale, 96.0 * scale, Weight::MEDIUM);
+        let (al, _, _) = self.shape_text(
+            ui.about_author,
+            11.5 * scale,
+            16.0 * scale,
+            96.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -866,8 +1069,13 @@ impl TextRenderer {
             cur_y + 9.0 * scale,
             theme::TEXT_PRIMARY,
         );
-        let (avb, avw, _) =
-            self.shape_text(APP_AUTHOR, 11.5 * scale, 16.0 * scale, 120.0 * scale, Weight::BOLD);
+        let (avb, avw, _) = self.shape_text(
+            APP_AUTHOR,
+            11.5 * scale,
+            16.0 * scale,
+            120.0 * scale,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -885,9 +1093,22 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, row_h, 12.0 * scale, repo_bg);
-        let (rl, _, _) =
-            self.shape_text(ui.about_repo, 11.5 * scale, 16.0 * scale, 84.0 * scale, Weight::MEDIUM);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            inner_w,
+            row_h,
+            12.0 * scale,
+            repo_bg,
+        );
+        let (rl, _, _) = self.shape_text(
+            ui.about_repo,
+            11.5 * scale,
+            16.0 * scale,
+            84.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -943,17 +1164,32 @@ impl TextRenderer {
             UpdateStatus::UpToDate { .. } => (col([40, 62, 54, 235]), [158, 206, 106]),
             UpdateStatus::Available { .. } => (col([76, 42, 58, 235]), [255, 168, 184]),
             UpdateStatus::Checking => (col(theme::PRIMARY_CONTAINER), [125, 207, 255]),
-            UpdateStatus::Idle | UpdateStatus::Error(_) => (col(theme::SURFACE_TONAL), theme::TEXT_SECONDARY),
+            UpdateStatus::Idle | UpdateStatus::Error(_) => {
+                (col(theme::SURFACE_TONAL), theme::TEXT_SECONDARY)
+            }
         };
         let st_fill = if input.hovered_idx == Some(idx_counter) {
             col(theme::SURFACE_TONAL_HOVER)
         } else {
             st_bg
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, status_h, 12.0 * scale, st_fill);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            inner_w,
+            status_h,
+            12.0 * scale,
+            st_fill,
+        );
         let status_txt = format_about_update_status(input.lang, input.update_status, APP_VERSION);
-        let (stb, stw, _) =
-            self.shape_text(&status_txt, 10.5 * scale, 15.0 * scale, inner_w - 18.0 * scale, Weight::MEDIUM);
+        let (stb, stw, _) = self.shape_text(
+            &status_txt,
+            10.5 * scale,
+            15.0 * scale,
+            inner_w - 18.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -986,13 +1222,22 @@ impl TextRenderer {
                 (false, false) => col(theme::SURFACE_TONAL),
             };
             let fg = if *primary {
-                if hovered { [22, 24, 38] } else { [214, 222, 255] }
+                if hovered {
+                    [22, 24, 38]
+                } else {
+                    [214, 222, 255]
+                }
             } else {
                 theme::TEXT_PRIMARY
             };
             draw_filled_rounded(&mut pixmap, bx, cur_y, half_w, row_h, 12.0 * scale, bg);
-            let (bt, btw, _) =
-                self.shape_text(label, 11.0 * scale, 15.0 * scale, half_w - 8.0 * scale, Weight::BOLD);
+            let (bt, btw, _) = self.shape_text(
+                label,
+                11.0 * scale,
+                15.0 * scale,
+                half_w - 8.0 * scale,
+                Weight::BOLD,
+            );
             draw_buffer_glyphs(
                 &mut self.font_system,
                 &mut self.swash_cache,
@@ -1020,7 +1265,12 @@ impl TextRenderer {
     }
 }
 
-pub(super) fn format_status_pill(lang: Language, hw: &HwStatus, media_playing: bool, pom_rem: Option<u64>) -> String {
+pub(super) fn format_status_pill(
+    lang: Language,
+    hw: &HwStatus,
+    media_playing: bool,
+    pom_rem: Option<u64>,
+) -> String {
     if let Some(rem) = pom_rem {
         return format!("🍅 {:02}:{:02}", rem / 60, rem % 60);
     }
@@ -1034,4 +1284,3 @@ pub(super) fn format_status_pill(lang: Language, hw: &HwStatus, media_playing: b
         (None, None) => ui_strings(lang).status_idle.to_string(),
     }
 }
-

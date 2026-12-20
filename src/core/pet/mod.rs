@@ -5,10 +5,10 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 
-use crate::core::ai::{AiRequest, AiTrigger, ChatMessage, generate_opencode_session_id};
+use crate::core::ai::{generate_opencode_session_id, AiRequest, AiTrigger, ChatMessage};
 use crate::core::config::AppConfig;
 use crate::core::i18n::{
-    Language, msg_ai_diagnosing, msg_ai_not_configured_hint, msg_ai_test_failed,
+    msg_ai_diagnosing, msg_ai_not_configured_hint, msg_ai_test_failed, Language,
 };
 use crate::core::ipc::FailedCmdContext;
 use crate::core::mood::{BubbleStyle, Mood};
@@ -260,7 +260,12 @@ pub struct PetState {
 }
 
 impl PetState {
-    pub fn new(margin_right: i32, margin_bottom: i32, roast_disabled: bool, config: AppConfig) -> Self {
+    pub fn new(
+        margin_right: i32,
+        margin_bottom: i32,
+        roast_disabled: bool,
+        config: AppConfig,
+    ) -> Self {
         let now = Instant::now();
         let mut cfg = config;
         cfg.clamp();
@@ -413,7 +418,8 @@ impl PetState {
                     self.ai_diagnose_hint_seen = true;
                 }
                 if !self.config.ai.is_configured() {
-                    let mut out = self.show_message(msg_ai_not_configured_hint(lang), Mood::Think, 5);
+                    let mut out =
+                        self.show_message(msg_ai_not_configured_hint(lang), Mood::Think, 5);
                     out.mark_ai_diagnose_hint_seen = mark_seen;
                     return out;
                 }
@@ -490,5 +496,4 @@ impl PetState {
         out.bubble_timeout = Some(dur);
         out
     }
-
 }

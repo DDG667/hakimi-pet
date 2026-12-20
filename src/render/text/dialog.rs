@@ -1,9 +1,11 @@
-use super::markdown::{DialogBlock, parse_markdown_blocks};
+use super::markdown::{parse_markdown_blocks, DialogBlock};
 use super::primitives::{
-    RoundRect, begin_card_pixmap, draw_buffer_glyphs,
-    draw_filled_rounded, draw_rounded_stroke, scaled_rect,
+    begin_card_pixmap, draw_buffer_glyphs, draw_filled_rounded, draw_rounded_stroke, scaled_rect,
+    RoundRect,
 };
-use super::{AiDialogHitTarget, AiDialogRenderInput, CachedDialog, CachedGraphic, SHADOW_PAD, TextRenderer};
+use super::{
+    AiDialogHitTarget, AiDialogRenderInput, CachedDialog, CachedGraphic, TextRenderer, SHADOW_PAD,
+};
 use crate::core::i18n::ui_strings;
 use crate::core::pet::AiDialogAction;
 use crate::render::theme::{self, col};
@@ -11,7 +13,11 @@ use cosmic_text::{Buffer, Weight};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
 impl TextRenderer {
-    pub(super) fn render_ai_dialog(&mut self, input: &AiDialogRenderInput<'_>, scale: f32) -> CachedDialog {
+    pub(super) fn render_ai_dialog(
+        &mut self,
+        input: &AiDialogRenderInput<'_>,
+        scale: f32,
+    ) -> CachedDialog {
         let ui = ui_strings(input.lang);
         let shadow = SHADOW_PAD * scale;
         let card_w = 428.0 * scale;
@@ -252,7 +258,11 @@ impl TextRenderer {
                     }
                     let is_ordered = marker.chars().next().is_some_and(|c| c.is_ascii_digit());
                     let indent_x = (indent as f32) * 14.0 * scale;
-                    let marker_w = if is_ordered { 18.0 * scale } else { 12.0 * scale };
+                    let marker_w = if is_ordered {
+                        18.0 * scale
+                    } else {
+                        12.0 * scale
+                    };
                     let (marker_buf, _mw, _mh) = self.shape_text(
                         &marker,
                         11.6 * scale,
@@ -343,9 +353,15 @@ impl TextRenderer {
         let card_h = pad
             + header_h
             + gap
-            + summary_layout.as_ref().map(|(_, h)| *h + gap).unwrap_or(0.0)
+            + summary_layout
+                .as_ref()
+                .map(|(_, h)| *h + gap)
+                .unwrap_or(0.0)
             + body_box_h
-            + hint_layout.as_ref().map(|(_, h, _, _)| gap + *h).unwrap_or(0.0)
+            + hint_layout
+                .as_ref()
+                .map(|(_, h, _, _)| gap + *h)
+                .unwrap_or(0.0)
             + if input.dialog.follow_up_open {
                 gap + drawer_h
             } else {
@@ -402,7 +418,13 @@ impl TextRenderer {
             theme::TEXT_SECONDARY,
         );
         targets.push(AiDialogHitTarget {
-            rect: scaled_rect(close_x, cur_y + (header_h - close_sz) * 0.5, close_sz, close_sz, scale),
+            rect: scaled_rect(
+                close_x,
+                cur_y + (header_h - close_sz) * 0.5,
+                close_sz,
+                close_sz,
+                scale,
+            ),
             action: AiDialogAction::Close,
         });
 
@@ -441,7 +463,15 @@ impl TextRenderer {
             } else {
                 theme::PRIMARY
             };
-            draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, sh, 12.0 * scale, col(strip_bg));
+            draw_filled_rounded(
+                &mut pixmap,
+                x0,
+                cur_y,
+                inner_w,
+                sh,
+                12.0 * scale,
+                col(strip_bg),
+            );
             draw_filled_rounded(
                 &mut pixmap,
                 x0 + 4.0 * scale,
@@ -778,9 +808,21 @@ impl TextRenderer {
             cur_y += gap;
             let chip_w = (inner_w - drawer_gap) * 0.5;
             let drawer_items: [(AiDialogAction, &str, bool); 4] = [
-                (AiDialogAction::FollowUpExplain, ui.btn_followup_explain, false),
-                (AiDialogAction::FollowUpAlternative, ui.btn_followup_alt, false),
-                (AiDialogAction::FollowUpClipboard, ui.btn_followup_clip, false),
+                (
+                    AiDialogAction::FollowUpExplain,
+                    ui.btn_followup_explain,
+                    false,
+                ),
+                (
+                    AiDialogAction::FollowUpAlternative,
+                    ui.btn_followup_alt,
+                    false,
+                ),
+                (
+                    AiDialogAction::FollowUpClipboard,
+                    ui.btn_followup_clip,
+                    false,
+                ),
                 (
                     AiDialogAction::CopyTerminalAsk,
                     ui.btn_followup_cli,
@@ -801,7 +843,15 @@ impl TextRenderer {
                 } else {
                     theme::SURFACE_TONAL
                 };
-                draw_filled_rounded(&mut pixmap, cx, cy, chip_w, drawer_row_h, 11.0 * scale, col(bg));
+                draw_filled_rounded(
+                    &mut pixmap,
+                    cx,
+                    cy,
+                    chip_w,
+                    drawer_row_h,
+                    11.0 * scale,
+                    col(bg),
+                );
                 draw_rounded_stroke(
                     &mut pixmap,
                     RoundRect {
@@ -863,14 +913,27 @@ impl TextRenderer {
         } else {
             col(theme::PRIMARY_CONTAINER)
         };
-        draw_filled_rounded(&mut pixmap, x0, cur_y, btn_w, footer_h, 17.0 * scale, copy_bg);
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            btn_w,
+            footer_h,
+            17.0 * scale,
+            copy_bg,
+        );
         let copy_lbl = if input.dialog.copied {
             ui.btn_copied
         } else {
             ui.btn_copy_fix
         };
-        let (cb, cw, _) =
-            self.shape_text(copy_lbl, 11.2 * scale, 16.0 * scale, btn_w - 8.0 * scale, Weight::BOLD);
+        let (cb, cw, _) = self.shape_text(
+            copy_lbl,
+            11.2 * scale,
+            16.0 * scale,
+            btn_w - 8.0 * scale,
+            Weight::BOLD,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -898,7 +961,15 @@ impl TextRenderer {
         } else {
             col(theme::SURFACE_TONAL)
         };
-        draw_filled_rounded(&mut pixmap, fu_x, cur_y, btn_w, footer_h, 17.0 * scale, fu_bg);
+        draw_filled_rounded(
+            &mut pixmap,
+            fu_x,
+            cur_y,
+            btn_w,
+            footer_h,
+            17.0 * scale,
+            fu_bg,
+        );
         let fu_lbl = format!(
             "{} {}",
             ui.btn_follow_up,
@@ -908,8 +979,13 @@ impl TextRenderer {
                 "▾"
             }
         );
-        let (fb, fw, _) =
-            self.shape_text(&fu_lbl, 11.2 * scale, 16.0 * scale, btn_w - 8.0 * scale, Weight::MEDIUM);
+        let (fb, fw, _) = self.shape_text(
+            &fu_lbl,
+            11.2 * scale,
+            16.0 * scale,
+            btn_w - 8.0 * scale,
+            Weight::MEDIUM,
+        );
         draw_buffer_glyphs(
             &mut self.font_system,
             &mut self.swash_cache,
@@ -975,5 +1051,4 @@ impl TextRenderer {
             max_scroll_y,
         }
     }
-
 }

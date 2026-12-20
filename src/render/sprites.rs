@@ -1,5 +1,5 @@
-use crate::core::mood::{ALL_MOODS, Mood};
-use image::{RgbaImage, imageops::FilterType};
+use crate::core::mood::{Mood, ALL_MOODS};
+use image::{imageops::FilterType, RgbaImage};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tiny_skia::{Pixmap, PremultipliedColorU8};
@@ -72,7 +72,9 @@ enum SpriteSource {
 impl SpriteSource {
     fn decode(&self) -> Option<RgbaImage> {
         match self {
-            SpriteSource::Embedded(bytes) => image::load_from_memory(bytes).ok().map(|i| i.to_rgba8()),
+            SpriteSource::Embedded(bytes) => {
+                image::load_from_memory(bytes).ok().map(|i| i.to_rgba8())
+            }
             SpriteSource::External(path) => {
                 let bytes = std::fs::read(path).ok()?;
                 image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8())
@@ -160,10 +162,7 @@ impl SpriteStore {
         let key = (resolved_mood, idx);
         if !self.scaled.contains_key(&key) {
             let phys = self.scaled_phys_size.max(32);
-            let cached_match = self
-                .last_decoded
-                .as_ref()
-                .is_some_and(|(k, _)| *k == key);
+            let cached_match = self.last_decoded.as_ref().is_some_and(|(k, _)| *k == key);
             if !cached_match {
                 let decoded = variants[idx].decode().or_else(|| {
                     let fallback = embedded_pngs(resolved_mood)
@@ -201,7 +200,10 @@ mod tests {
         let mut store = SpriteStore::load();
         assert_eq!(ALL_MOODS.len(), 18);
         assert_eq!(store.sources.len(), ALL_MOODS.len());
-        assert!(store.scaled.is_empty(), "lazy loader must not decode on startup");
+        assert!(
+            store.scaled.is_empty(),
+            "lazy loader must not decode on startup"
+        );
         assert_eq!(store.variant_count(Mood::Sweat), 2);
         assert_eq!(store.variant_count(Mood::Sparkle), 2);
 

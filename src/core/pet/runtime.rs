@@ -1,14 +1,14 @@
 use super::{PetState, StateOutcome};
 use crate::core::ai::AiTrigger;
 use crate::core::config::{
-    BUBBLE_FADE_IN_MS, BUBBLE_FADE_OUT_MS, FLOAT_AMP_NORMAL, FLOAT_AMP_STEALTH,
+    local_hour_minute, BUBBLE_FADE_IN_MS, BUBBLE_FADE_OUT_MS, FLOAT_AMP_NORMAL, FLOAT_AMP_STEALTH,
     FLOAT_PERIOD_MUSIC, FLOAT_PERIOD_NORMAL, FLOAT_PERIOD_STEALTH, HW_ALERT_COOLDOWN_SEC,
-    LATE_NIGHT_COOLDOWN_SEC, local_hour_minute,
+    LATE_NIGHT_COOLDOWN_SEC,
 };
 use crate::core::i18n::{
     msg_gpu_hot, msg_late_night, msg_now_playing, msg_pomo_done, msg_ram_high,
 };
-use crate::core::mood::{AWAKE_IDLE_MOODS, Mood};
+use crate::core::mood::{Mood, AWAKE_IDLE_MOODS};
 use crate::platform::{HwStatus, TrackInfo};
 use std::time::{Duration, Instant};
 
@@ -358,7 +358,10 @@ impl PetState {
 
     pub fn advance_animation(&mut self) -> bool {
         let now = Instant::now();
-        let dt = now.duration_since(self.last_float_tick).as_secs_f64().min(0.5);
+        let dt = now
+            .duration_since(self.last_float_tick)
+            .as_secs_f64()
+            .min(0.5);
         self.last_float_tick = now;
 
         let mut changed = false;
@@ -447,5 +450,4 @@ impl PetState {
         }
         Duration::from_millis(450)
     }
-
 }

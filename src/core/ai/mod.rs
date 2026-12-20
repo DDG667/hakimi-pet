@@ -97,7 +97,6 @@ pub struct DiagnoseInput<'a> {
     pub user_note: Option<&'a str>,
 }
 
-
 fn lang_instruction(lang: Language) -> &'static str {
     match lang {
         Language::ZhCn => "Simplified Chinese (简体中文)",
@@ -120,7 +119,11 @@ pub(super) fn persona_block(cfg: &AiConfig, lang: Language) -> String {
     }
 }
 
-pub(super) fn build_ambient_prompts(cfg: &AiConfig, lang: Language, trigger: &AiTrigger) -> (String, String, Mood) {
+pub(super) fn build_ambient_prompts(
+    cfg: &AiConfig,
+    lang: Language,
+    trigger: &AiTrigger,
+) -> (String, String, Mood) {
     let persona = persona_block(cfg, lang);
     let system = format!(
         "{persona}\n\
@@ -233,14 +236,12 @@ Give a cheerful, short 1-sentence greeting confirming you are online and ready."
     (system, user, default_mood)
 }
 
-
 pub fn build_ask_user_prompt(prompt: &str, context: Option<&str>) -> String {
     match context.map(str::trim).filter(|s| !s.is_empty()) {
         Some(ctx) => format!("Question:\n{prompt}\n\nStdin / Context:\n{ctx}"),
         None => prompt.to_string(),
     }
 }
-
 
 pub fn build_diagnose_user_prompt(input: &DiagnoseInput<'_>) -> String {
     let cmd = if input.command.trim().is_empty() {
@@ -252,7 +253,11 @@ pub fn build_diagnose_user_prompt(input: &DiagnoseInput<'_>) -> String {
         "Failed command: {cmd}\nExit code: {}\nWorking directory: {}",
         input.exit_code, input.cwd
     );
-    if let Some(err) = input.stderr_snippet.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(err) = input
+        .stderr_snippet
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         user.push_str("\n\nError / Log output:\n");
         user.push_str(err);
     }
@@ -285,4 +290,3 @@ Format `detail` cleanly using Markdown:\n\
         lang_name = lang_instruction(lang)
     )
 }
-

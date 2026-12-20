@@ -35,7 +35,10 @@ impl PetState {
                     Some("chat") => AiMemoryClearScope::Chat,
                     _ => AiMemoryClearScope::All,
                 };
-                if matches!(clear_scope, AiMemoryClearScope::Ambient | AiMemoryClearScope::All) {
+                if matches!(
+                    clear_scope,
+                    AiMemoryClearScope::Ambient | AiMemoryClearScope::All
+                ) {
                     self.ai_history.clear();
                     self.ai_summary.clear();
                     self.ai_updated_at = 0;
@@ -355,4 +358,3 @@ impl PetState {
         }
     }
 }
-

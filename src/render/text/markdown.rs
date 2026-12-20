@@ -182,11 +182,21 @@ pub(super) fn parse_inline_markdown(input: &str) -> Vec<MdSpan> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DialogBlock {
     TurnDivider(String),
-    Heading { level: u8, text: String },
-    CodeBlock { lang: Option<String>, code: String },
+    Heading {
+        level: u8,
+        text: String,
+    },
+    CodeBlock {
+        lang: Option<String>,
+        code: String,
+    },
     Blockquote(String),
     HorizontalRule,
-    Bullet { marker: String, indent: u8, text: String },
+    Bullet {
+        marker: String,
+        indent: u8,
+        text: String,
+    },
     Paragraph(String),
 }
 
@@ -442,4 +452,3 @@ pub(super) fn parse_markdown_blocks(text: &str) -> Vec<DialogBlock> {
 
     blocks
 }
-

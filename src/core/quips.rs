@@ -1,5 +1,5 @@
 use crate::core::config::AppConfig;
-use crate::core::i18n::{Language, pick_localized_quip};
+use crate::core::i18n::{pick_localized_quip, Language};
 use crate::core::mood::Mood;
 use crate::platform::{HwStatus, TrackInfo};
 
@@ -22,5 +22,13 @@ pub fn pick_short_click_quip(
             return (mood, candidate.clone());
         }
     }
-    pick_localized_quip(lang, hw, poke_streak, daily_pokes, media_playing, track, avoid)
+    pick_localized_quip(
+        lang,
+        hw,
+        poke_streak,
+        daily_pokes,
+        media_playing,
+        track,
+        avoid,
+    )
 }

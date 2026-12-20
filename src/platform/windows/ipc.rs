@@ -4,11 +4,11 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::mpsc;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_GENERIC_READ, FILE_GENERIC_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-    ReadFile, WriteFile,
+    CreateFileW, ReadFile, WriteFile, FILE_GENERIC_READ, FILE_GENERIC_WRITE, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
@@ -17,7 +17,10 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
 fn to_wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 pub struct SingleInstanceGuard {
@@ -100,7 +103,8 @@ where
                                 req,
                                 reply_tx: Some(tx),
                             });
-                            if let Ok(reply) = rx.recv_timeout(std::time::Duration::from_millis(800))
+                            if let Ok(reply) =
+                                rx.recv_timeout(std::time::Duration::from_millis(800))
                             {
                                 let mut written: u32 = 0;
                                 unsafe {
@@ -114,7 +118,10 @@ where
                                 }
                             }
                         } else {
-                            on_event(IpcEvent::Request { req, reply_tx: None });
+                            on_event(IpcEvent::Request {
+                                req,
+                                reply_tx: None,
+                            });
                         }
                     }
                 }

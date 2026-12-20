@@ -1,23 +1,23 @@
 use crate::core::ai::{
-    AiResult, clear_all_memory, execute_ambient_request, load_memory_store, save_memory_store,
+    clear_all_memory, execute_ambient_request, load_memory_store, save_memory_store, AiResult,
 };
 use crate::core::config::{
-    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, config_path, is_ai_diagnose_hint_seen, is_roast_disabled,
-    load_config, load_saved_pos, mark_ai_diagnose_hint_seen, save_config, save_pos,
-    toggle_roast_disabled,
+    config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
+    mark_ai_diagnose_hint_seen, save_config, save_pos, toggle_roast_disabled, DRAG_CANCEL_DIST_PX,
+    LONG_PRESS_MS,
 };
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_welcome};
 use crate::core::mood::Mood;
 use crate::core::pet::{
     AiDialogAction, MenuAction, PetState, Rect, SliderKind, StateOutcome, SurfaceLayout,
 };
-use crate::core::update::{UpdateStatus, check_latest_release};
-use crate::platform::{HwStatus, TrackInfo};
-use crate::platform::linux::ipc::{IpcEvent, PidLock, spawn_ipc_server};
+use crate::core::update::{check_latest_release, UpdateStatus};
+use crate::platform::linux::ipc::{spawn_ipc_server, IpcEvent, PidLock};
 use crate::platform::linux::media::spawn_mpris_listener;
-use crate::platform::linux::sysmon::{LinuxSysMon, read_ram_pct};
+use crate::platform::linux::sysmon::{read_ram_pct, LinuxSysMon};
+use crate::platform::{HwStatus, TrackInfo};
 use crate::render::text::{AiDialogHitTarget, MenuHitTarget};
-use crate::render::{Renderer, copy_rgba_to_bgra};
+use crate::render::{copy_rgba_to_bgra, Renderer};
 use calloop::channel::{self, Event as ChannelEvent};
 use calloop::signals::{Signal, Signals};
 use calloop::timer::{TimeoutAction, Timer};
@@ -25,38 +25,38 @@ use calloop::{EventLoop, LoopHandle, RegistrationToken};
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_relative_pointer, delegate_seat, delegate_shm,
+    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
+    delegate_relative_pointer, delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
     reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
         Shape, WpCursorShapeDeviceV1,
     },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
     seat::{
-        Capability, SeatHandler, SeatState,
         pointer::{
-            AxisScroll, PointerEvent, PointerEventKind, PointerHandler,
-            cursor_shape::CursorShapeManager,
+            cursor_shape::CursorShapeManager, AxisScroll, PointerEvent, PointerEventKind,
+            PointerHandler,
         },
         relative_pointer::{RelativeMotionEvent, RelativePointerHandler, RelativePointerState},
+        Capability, SeatHandler, SeatState,
     },
     shell::{
-        WaylandSurface,
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure, SurfaceKind,
         },
+        WaylandSurface,
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{slot::SlotPool, Shm, ShmHandler},
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle,
     backend::ObjectId,
     globals::registry_queue_init,
     protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    Connection, Dispatch, Proxy, QueueHandle,
 };
 use wayland_protocols::wp::{
     fractional_scale::v1::client::{
@@ -287,11 +287,14 @@ pub fn run_daemon() -> Result<(), String> {
     }
 
     // Idle state machine tick (every 14s)
-    let _ = loop_handle.insert_source(Timer::from_duration(Duration::from_secs(14)), |_, _, app| {
-        let out = app.pet.on_idle_tick();
-        app.apply_outcome(out);
-        TimeoutAction::ToDuration(Duration::from_secs(14))
-    });
+    let _ = loop_handle.insert_source(
+        Timer::from_duration(Duration::from_secs(14)),
+        |_, _, app| {
+            let out = app.pet.on_idle_tick();
+            app.apply_outcome(out);
+            TimeoutAction::ToDuration(Duration::from_secs(14))
+        },
+    );
 
     // Pomodoro + late-night care timer (every 1s when pomodoro running, else 15s)
     let _ = loop_handle.insert_source(Timer::from_duration(Duration::from_secs(5)), |_, _, app| {
@@ -534,12 +537,15 @@ impl App {
             self.loop_handle.remove(tok);
         }
         let delay = self.pet.next_animation_delay();
-        if let Ok(tok) = self.loop_handle.insert_source(Timer::from_duration(delay), |_, _, app| {
-            if app.pet.advance_animation() && app.configured && !app.pet.dragging {
-                app.dirty = true;
-            }
-            TimeoutAction::ToDuration(app.pet.next_animation_delay())
-        }) {
+        if let Ok(tok) = self
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), |_, _, app| {
+                if app.pet.advance_animation() && app.configured && !app.pet.dragging {
+                    app.dirty = true;
+                }
+                TimeoutAction::ToDuration(app.pet.next_animation_delay())
+            })
+        {
             self.anim_timer_token = Some(tok);
         }
     }
@@ -548,12 +554,15 @@ impl App {
         if let Some(tok) = self.bubble_timer_token.take() {
             self.loop_handle.remove(tok);
         }
-        if let Ok(tok) = self.loop_handle.insert_source(Timer::from_duration(dur), |_, _, app| {
-            app.bubble_timer_token = None;
-            let out = app.pet.on_bubble_timeout();
-            app.apply_outcome(out);
-            TimeoutAction::Drop
-        }) {
+        if let Ok(tok) = self
+            .loop_handle
+            .insert_source(Timer::from_duration(dur), |_, _, app| {
+                app.bubble_timer_token = None;
+                let out = app.pet.on_bubble_timeout();
+                app.apply_outcome(out);
+                TimeoutAction::Drop
+            })
+        {
             self.bubble_timer_token = Some(tok);
         }
     }
@@ -684,13 +693,16 @@ impl App {
         } else {
             Duration::from_millis(900)
         };
-        if let Ok(tok) = self.loop_handle.insert_source(Timer::from_duration(dur), |_, _, app| {
-            app.scroll_passthrough_token = None;
-            app.scroll_passthrough = false;
-            app.last_scroll_restore = Some(Instant::now());
-            app.restore_input_region_now();
-            TimeoutAction::Drop
-        }) {
+        if let Ok(tok) = self
+            .loop_handle
+            .insert_source(Timer::from_duration(dur), |_, _, app| {
+                app.scroll_passthrough_token = None;
+                app.scroll_passthrough = false;
+                app.last_scroll_restore = Some(Instant::now());
+                app.restore_input_region_now();
+                TimeoutAction::Drop
+            })
+        {
             self.scroll_passthrough_token = Some(tok);
         }
     }
@@ -701,7 +713,9 @@ impl App {
         let lx = x - m_rect.x as f64;
         for target in &self.last_menu_targets {
             if let MenuHitTarget::Slider {
-                track_rect, kind: k, ..
+                track_rect,
+                kind: k,
+                ..
             } = target
             {
                 if *k == kind {
@@ -733,9 +747,7 @@ impl App {
                 self.layer.set_margin(0, eff_r, eff_b, 0);
                 self.last_margins = (eff_r, eff_b);
             }
-            if self.pet.ai_dialog.is_some()
-                || (self.pet.config.animations && !self.pet.stealth)
-            {
+            if self.pet.ai_dialog.is_some() || (self.pet.config.animations && !self.pet.stealth) {
                 self.redraw_core(false);
             }
             self.drag_frame_pending = true;
@@ -1033,7 +1045,8 @@ impl RelativePointerHandler for App {
         self.drag_acc_y += event.delta.1;
         self.drag_pending_commit = true;
 
-        if !self.drag_frame_pending || self.drag_last_commit.elapsed() >= Duration::from_millis(16) {
+        if !self.drag_frame_pending || self.drag_last_commit.elapsed() >= Duration::from_millis(16)
+        {
             self.flush_drag_frame();
         }
     }
@@ -1060,7 +1073,9 @@ impl PointerHandler for App {
                     if self.pet.dragging {
                         self.set_cursor(Shape::Grabbing);
                     } else if self.hit_menu_target(ev.position.0, ev.position.1).is_some()
-                        || self.hit_dialog_target(ev.position.0, ev.position.1).is_some()
+                        || self
+                            .hit_dialog_target(ev.position.0, ev.position.1)
+                            .is_some()
                         || (self.pet.bubble_is_actionable()
                             && self
                                 .last_layout
@@ -1239,10 +1254,8 @@ impl PointerHandler for App {
                                 self.left_pressed = true;
                                 self.press_pos = ev.position;
                                 self.moved_too_far = false;
-                                self.grab_avatar_rel = (
-                                    px - lay.avatar_rect.x as f64,
-                                    py - lay.avatar_rect.y as f64,
-                                );
+                                self.grab_avatar_rel =
+                                    (px - lay.avatar_rect.x as f64, py - lay.avatar_rect.y as f64);
                                 self.cancel_long_press_timer();
                                 if let Ok(tok) = self.loop_handle.insert_source(
                                     Timer::from_duration(Duration::from_millis(LONG_PRESS_MS)),
@@ -1332,46 +1345,45 @@ impl PointerHandler for App {
                                 Slider(SliderKind),
                                 Action(MenuAction),
                             }
-                            let hit =
-                                match self.hit_menu_target(self.pointer_pos.0, self.pointer_pos.1) {
-                                    Some((_, MenuHitTarget::Slider { kind, .. }, _)) => {
-                                        Some(WheelHit::Slider(*kind))
+                            let hit = match self
+                                .hit_menu_target(self.pointer_pos.0, self.pointer_pos.1)
+                            {
+                                Some((_, MenuHitTarget::Slider { kind, .. }, _)) => {
+                                    Some(WheelHit::Slider(*kind))
+                                }
+                                Some((_, MenuHitTarget::Click { action, .. }, _)) => match action {
+                                    MenuAction::OpenAiProviders => {
+                                        Some(WheelHit::Action(if delta < 0.0 {
+                                            MenuAction::CycleAiProviderPrev
+                                        } else {
+                                            MenuAction::CycleAiProvider
+                                        }))
                                     }
-                                    Some((_, MenuHitTarget::Click { action, .. }, _)) => {
-                                        match action {
-                                            MenuAction::OpenAiProviders => Some(WheelHit::Action(
-                                                if delta < 0.0 {
-                                                    MenuAction::CycleAiProviderPrev
-                                                } else {
-                                                    MenuAction::CycleAiProvider
-                                                },
-                                            )),
-                                            MenuAction::OpenAiFormats => Some(WheelHit::Action(
-                                                if delta < 0.0 {
-                                                    MenuAction::CycleAiFormatPrev
-                                                } else {
-                                                    MenuAction::CycleAiFormat
-                                                },
-                                            )),
-                                            MenuAction::OpenAiModels => Some(WheelHit::Action(
-                                                if delta < 0.0 {
-                                                    MenuAction::CycleAiModelPrev
-                                                } else {
-                                                    MenuAction::CycleAiModel
-                                                },
-                                            )),
-                                            MenuAction::CycleAiMemoryTurns => Some(WheelHit::Action(
-                                                if delta < 0.0 {
-                                                    MenuAction::CycleAiMemoryTurnsPrev
-                                                } else {
-                                                    MenuAction::CycleAiMemoryTurns
-                                                },
-                                            )),
-                                            _ => None,
-                                        }
+                                    MenuAction::OpenAiFormats => {
+                                        Some(WheelHit::Action(if delta < 0.0 {
+                                            MenuAction::CycleAiFormatPrev
+                                        } else {
+                                            MenuAction::CycleAiFormat
+                                        }))
                                     }
-                                    None => None,
-                                };
+                                    MenuAction::OpenAiModels => {
+                                        Some(WheelHit::Action(if delta < 0.0 {
+                                            MenuAction::CycleAiModelPrev
+                                        } else {
+                                            MenuAction::CycleAiModel
+                                        }))
+                                    }
+                                    MenuAction::CycleAiMemoryTurns => {
+                                        Some(WheelHit::Action(if delta < 0.0 {
+                                            MenuAction::CycleAiMemoryTurnsPrev
+                                        } else {
+                                            MenuAction::CycleAiMemoryTurns
+                                        }))
+                                    }
+                                    _ => None,
+                                },
+                                None => None,
+                            };
                             match hit {
                                 Some(WheelHit::Slider(kind)) => {
                                     let step = if delta < 0.0 { 0.04 } else { -0.04 };
@@ -1490,7 +1502,9 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for App {
     ) {
         match event {
             zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } => {
-                state.toplevels.insert(toplevel.id(), ToplevelInfo::default());
+                state
+                    .toplevels
+                    .insert(toplevel.id(), ToplevelInfo::default());
             }
             zwlr_foreign_toplevel_manager_v1::Event::Finished => {
                 state.toplevels.clear();

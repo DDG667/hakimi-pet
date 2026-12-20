@@ -2,7 +2,7 @@ use super::protocol::pick_first_str;
 use super::{AiReply, AiTrigger};
 use crate::core::config::ai_memory_path;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
@@ -145,7 +145,6 @@ pub fn count_valid_turns(
     }
     pairs.min(max_turns)
 }
-
 
 pub fn extract_readable_memory_line(content: &str, max_chars: usize) -> String {
     let trimmed = content.trim();
@@ -528,4 +527,3 @@ pub fn format_chat_reply_memory(reply: &AiReply, max_detail_chars: usize) -> Str
     }
     obj.to_string()
 }
-

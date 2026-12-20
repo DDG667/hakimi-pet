@@ -4,7 +4,7 @@ use crate::core::config::AppConfig;
 use crate::core::i18n::msg_bubble_ask_ai_hint;
 use crate::core::ipc::IpcRequest;
 use crate::core::mood::Mood;
-use crate::core::update::{APP_REPO_URL, UpdateStatus};
+use crate::core::update::{UpdateStatus, APP_REPO_URL};
 use crate::platform::TrackInfo;
 use std::time::{Duration, Instant};
 
@@ -201,7 +201,10 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
 
     // Multi-turn memory records successful replies and sends history on next turn.
     pet.last_ai_call = None;
-    let req2 = pet.short_click().ai_request.expect("expected second AI request");
+    let req2 = pet
+        .short_click()
+        .ai_request
+        .expect("expected second AI request");
     assert!(req2.history.is_empty());
     let ok_out = pet.on_ai_result(AiResult {
         id: req2.id,
@@ -225,7 +228,10 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
     let first_sid = pet.ai_session_id.clone();
 
     pet.last_ai_call = None;
-    let req3 = pet.short_click().ai_request.expect("expected third AI request");
+    let req3 = pet
+        .short_click()
+        .ai_request
+        .expect("expected third AI request");
     assert_eq!(req3.history.len(), 2);
     assert_eq!(req3.session_id, first_sid);
 
@@ -311,7 +317,9 @@ fn ai_settings_page_clipboard_and_connection_test_work() {
     // Explicit test bypasses ai.enabled == false and cooldown
     assert!(!pet.config.ai.enabled);
     let test_out = pet.execute_menu_action(MenuAction::TestAiConnection);
-    let test_req = test_out.ai_request.expect("expected ConnectionTest request");
+    let test_req = test_out
+        .ai_request
+        .expect("expected ConnectionTest request");
     assert!(matches!(
         test_req.trigger,
         crate::core::ai::AiTrigger::ConnectionTest
@@ -331,11 +339,10 @@ fn ai_settings_page_clipboard_and_connection_test_work() {
         user_prompt: "test".to_string(),
         session_id: String::new(),
     });
-    assert!(
-        pet.bubble
-            .as_ref()
-            .is_some_and(|b| b.text.contains("HTTP 401"))
-    );
+    assert!(pet
+        .bubble
+        .as_ref()
+        .is_some_and(|b| b.text.contains("HTTP 401")));
 }
 
 #[test]
@@ -353,7 +360,10 @@ fn drag_drop_reactions_vary_without_immediate_repeat() {
         seen.insert(cur.clone());
         prev = Some(cur);
     }
-    assert!(seen.len() >= 4, "expected varied drag-drop reactions, got {seen:?}");
+    assert!(
+        seen.len() >= 4,
+        "expected varied drag-drop reactions, got {seen:?}"
+    );
 }
 
 #[test]
@@ -417,7 +427,9 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
     assert!(!pet.bubble.as_ref().unwrap().text.contains(hint));
 
     let click_out = pet.on_bubble_click();
-    let req = click_out.ai_request.expect("expected DiagnoseBubble AI request");
+    let req = click_out
+        .ai_request
+        .expect("expected DiagnoseBubble AI request");
     assert!(matches!(req.trigger, AiTrigger::DiagnoseBubble { .. }));
     assert_eq!(pet.current_mood, Mood::Think);
 
@@ -441,7 +453,10 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
     assert!(done_out.needs_redraw);
     assert!(done_out.cancel_bubble_timer);
     assert!(pet.bubble.is_none());
-    let dlg = pet.ai_dialog.as_ref().expect("expected AI diagnosis dialog");
+    let dlg = pet
+        .ai_dialog
+        .as_ref()
+        .expect("expected AI diagnosis dialog");
     assert_eq!(dlg.detail, "Run `cargo test -- --nocapture` to inspect.");
     assert_eq!(dlg.summary, "断言挂了，喵~");
     assert!(!dlg.copied);
@@ -488,7 +503,10 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
     assert!(pet.ai_dialog.as_ref().unwrap().follow_up_open);
 
     let cli_out = pet.execute_ai_dialog_action(AiDialogAction::CopyTerminalAsk);
-    assert_eq!(cli_out.copy_to_clipboard.as_deref(), Some("hakimi-pet ask "));
+    assert_eq!(
+        cli_out.copy_to_clipboard.as_deref(),
+        Some("hakimi-pet ask ")
+    );
     assert!(pet.ai_dialog.as_ref().unwrap().cmd_copied);
     assert!(pet.ai_dialog.as_ref().unwrap().status_hint.is_some());
 
@@ -524,8 +542,11 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
     assert!(pet.ai_dialog.as_ref().unwrap().status_hint.is_some());
 
     // Successful clipboard follow-up appends Turn 2 and scrolls to bottom
-    let clip_fu = pet.apply_clipboard_ai_followup(Ok("error[E0382]: use of moved value".to_string()));
-    let fu_req2 = clip_fu.ai_request.expect("expected clipboard follow-up request");
+    let clip_fu =
+        pet.apply_clipboard_ai_followup(Ok("error[E0382]: use of moved value".to_string()));
+    let fu_req2 = clip_fu
+        .ai_request
+        .expect("expected clipboard follow-up request");
     let ok_fu = pet.on_ai_result(AiResult {
         id: fu_req2.id,
         reply: Ok(AiReply {
@@ -548,7 +569,11 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
     assert_eq!(dlg2.turns.len(), 2);
     assert_eq!(dlg2.dialog_session_id, "ses_diag_1");
     assert_eq!(dlg2.dialog_history.len(), 4);
-    assert!(dlg2.turns[1].user_label.as_deref().unwrap().contains("E0382"));
+    assert!(dlg2.turns[1]
+        .user_label
+        .as_deref()
+        .unwrap()
+        .contains("E0382"));
     assert!(dlg2.scroll_y > 0);
 
     // Follow-up still carries dedicated dialog_history even when global memory_turns == 0
@@ -625,7 +650,10 @@ fn poke_streak_varies_moods_and_never_repeats_consecutive_quips() {
         prev_text = Some(txt);
         moods.insert(pet.current_mood);
     }
-    assert!(moods.len() >= 4, "expected varied moods across 25 pokes, got {moods:?}");
+    assert!(
+        moods.len() >= 4,
+        "expected varied moods across 25 pokes, got {moods:?}"
+    );
 }
 
 #[test]
@@ -661,7 +689,10 @@ fn about_page_and_update_flow_work() {
     assert!(chk.check_update);
     assert_eq!(pet.update_status, UpdateStatus::Checking);
     // Duplicate check while already checking is ignored
-    assert!(!pet.execute_menu_action(MenuAction::CheckUpdate).check_update);
+    assert!(
+        !pet.execute_menu_action(MenuAction::CheckUpdate)
+            .check_update
+    );
 
     let avail = UpdateStatus::Available {
         latest: "v9.9.9".to_string(),

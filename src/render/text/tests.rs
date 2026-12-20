@@ -1,20 +1,28 @@
-use super::markdown::{DialogBlock, MdSpanKind, parse_inline_markdown, parse_markdown_blocks};
+use super::markdown::{parse_inline_markdown, parse_markdown_blocks, DialogBlock, MdSpanKind};
 
 #[test]
 fn inline_markdown_handles_styles_code_links_and_snake_case() {
     let spans = parse_inline_markdown(
         "Use `cargo test` with **bold**, *italic*, ~~old~~, [docs](https://example.com), and foo_bar_baz.",
     );
-    assert!(spans.iter().any(|s| s.kind == MdSpanKind::Code && s.text == "cargo test"));
-    assert!(spans.iter().any(|s| s.kind == MdSpanKind::Bold && s.text == "bold"));
-    assert!(spans.iter().any(|s| s.kind == MdSpanKind::Italic && s.text == "italic"));
-    assert!(spans.iter().any(|s| s.kind == MdSpanKind::Strike && s.text == "old"));
-    assert!(spans.iter().any(|s| s.kind == MdSpanKind::Link && s.text == "docs"));
-    assert!(
-        spans
-            .iter()
-            .any(|s| s.kind == MdSpanKind::Normal && s.text.contains("foo_bar_baz"))
-    );
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == MdSpanKind::Code && s.text == "cargo test"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == MdSpanKind::Bold && s.text == "bold"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == MdSpanKind::Italic && s.text == "italic"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == MdSpanKind::Strike && s.text == "old"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == MdSpanKind::Link && s.text == "docs"));
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == MdSpanKind::Normal && s.text.contains("foo_bar_baz")));
 }
 
 #[test]

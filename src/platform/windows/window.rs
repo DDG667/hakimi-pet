@@ -1,55 +1,54 @@
 use crate::core::ai::{
-    AiResult, clear_all_memory, execute_ambient_request, load_memory_store, save_memory_store,
+    clear_all_memory, execute_ambient_request, load_memory_store, save_memory_store, AiResult,
 };
 use crate::core::config::{
-    DRAG_CANCEL_DIST_PX, LONG_PRESS_MS, config_path, is_ai_diagnose_hint_seen, is_roast_disabled,
-    load_config, load_saved_pos, mark_ai_diagnose_hint_seen, save_config, save_pos,
-    toggle_roast_disabled,
+    config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
+    mark_ai_diagnose_hint_seen, save_config, save_pos, toggle_roast_disabled, DRAG_CANCEL_DIST_PX,
+    LONG_PRESS_MS,
 };
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_tray_tip, msg_welcome};
 use crate::core::mood::Mood;
 use crate::core::pet::{AiDialogAction, MenuAction, PetState, Rect, SliderKind, StateOutcome};
-use crate::core::update::{UpdateStatus, check_latest_release};
-use crate::platform::TrackInfo;
-use crate::platform::windows::ipc::{IpcEvent, SingleInstanceGuard, spawn_ipc_server};
+use crate::core::update::{check_latest_release, UpdateStatus};
+use crate::platform::windows::ipc::{spawn_ipc_server, IpcEvent, SingleInstanceGuard};
 use crate::platform::windows::media::spawn_media_listener;
 use crate::platform::windows::sysmon::query_hw_status;
+use crate::platform::TrackInfo;
 use crate::render::text::{AiDialogHitTarget, MenuHitTarget};
-use crate::render::{Renderer, copy_rgba_to_bgra};
+use crate::render::{copy_rgba_to_bgra, Renderer};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-    ReleaseDC, ScreenToClient, SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, ScreenToClient,
+    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    DIB_RGB_COLORS,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::MK_CONTROL;
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     IsWindowEnabled, ReleaseCapture, SetCapture,
 };
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT,
     ChildWindowFromPointEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GW_HWNDNEXT, GWL_EXSTYLE, GetCursorPos, GetMessageW, GetWindow, GetWindowLongW,
-    GetWindowRect, IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, IsIconic, IsWindowVisible,
-    KillTimer, LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SetCursor, SetTimer, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetCursorPos, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
+    KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor,
+    SetTimer, ShowWindow, SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW,
+    CS_VREDRAW, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GWL_EXSTYLE, GW_HWNDNEXT,
+    IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETWORKAREA, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_ANIM: usize = 1;
@@ -93,7 +92,10 @@ struct WinApp {
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn get_work_area() -> RECT {
@@ -499,8 +501,14 @@ impl WinApp {
             };
 
             let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let hbmp =
-                CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let hbmp = CreateDIBSection(
+                mem_dc,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
             if !hbmp.is_null() && !bits.is_null() {
                 let dst = std::slice::from_raw_parts_mut(bits as *mut u8, rgba.len());
                 copy_rgba_to_bgra(rgba, dst);
@@ -516,15 +524,7 @@ impl WinApp {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
                 UpdateLayeredWindow(
-                    self.hwnd,
-                    screen_dc,
-                    &pt_dst,
-                    &sz,
-                    mem_dc,
-                    &pt_src,
-                    0,
-                    &blend,
-                    ULW_ALPHA,
+                    self.hwnd, screen_dc, &pt_dst, &sz, mem_dc, &pt_src, 0, &blend, ULW_ALPHA,
                 );
                 SelectObject(mem_dc, old);
                 DeleteObject(hbmp as _);
@@ -735,9 +735,9 @@ unsafe extern "system" fn wnd_proc(
                         {
                             if *k == kind {
                                 let mx = lx - mr.x as f64;
-                                let ratio = ((mx - track_rect.x as f64)
-                                    / track_rect.w.max(1) as f64)
-                                    .clamp(0.0, 1.0) as f32;
+                                let ratio =
+                                    ((mx - track_rect.x as f64) / track_rect.w.max(1) as f64)
+                                        .clamp(0.0, 1.0) as f32;
                                 let out = app.pet.apply_slider_value(kind, ratio);
                                 app.apply_outcome(out);
                                 break;
@@ -830,7 +830,11 @@ unsafe extern "system" fn wnd_proc(
             let mly = (sy - app.last_win_pos.1) as f64 / app.scale;
 
             if !app.pet.menu_open
-                && app.pet.ai_dialog.as_ref().is_some_and(|d| d.max_scroll_y > 0)
+                && app
+                    .pet
+                    .ai_dialog
+                    .as_ref()
+                    .is_some_and(|d| d.max_scroll_y > 0)
                 && app.last_dialog_rect.is_some_and(|dr| dr.contains(mlx, mly))
                 && wheel_delta.abs() > 0.0
             {

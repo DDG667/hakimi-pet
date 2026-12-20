@@ -206,7 +206,11 @@ pub const AI_PROVIDERS: &[AiProviderPreset] = &[
         label_en: "Claude",
         base_url: "https://api.anthropic.com/v1",
         api_format: "anthropic",
-        models: &["claude-haiku-4-5", "claude-sonnet-4-5", "claude-3-5-haiku-latest"],
+        models: &[
+            "claude-haiku-4-5",
+            "claude-sonnet-4-5",
+            "claude-3-5-haiku-latest",
+        ],
         env_vars: &["ANTHROPIC_API_KEY"],
     },
     AiProviderPreset {
@@ -651,7 +655,11 @@ impl AiConfig {
             _ => {}
         }
 
-        let lower = self.base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+        let lower = self
+            .base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
         if self.is_opencode_endpoint() {
             if lower.ends_with("/responses") {
                 return AiProtocol::OpenAiResponses;
@@ -682,8 +690,7 @@ impl AiConfig {
         {
             return AiProtocol::Anthropic;
         }
-        if lower.contains("generativelanguage.googleapis.com")
-            || lower.contains(":generatecontent")
+        if lower.contains("generativelanguage.googleapis.com") || lower.contains(":generatecontent")
         {
             return AiProtocol::Gemini;
         }
@@ -739,7 +746,10 @@ impl AiConfig {
         if let Ok(v) = std::env::var("HAKIMI_AI_API_KEY") {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                return (Some(trimmed.to_string()), ApiKeySource::Env("HAKIMI_AI_API_KEY"));
+                return (
+                    Some(trimmed.to_string()),
+                    ApiKeySource::Env("HAKIMI_AI_API_KEY"),
+                );
             }
         }
         let cfg_key = self.api_key.trim();
@@ -761,7 +771,10 @@ impl AiConfig {
             if let Ok(v) = std::env::var("OPENAI_API_KEY") {
                 let trimmed = v.trim();
                 if !trimmed.is_empty() {
-                    return (Some(trimmed.to_string()), ApiKeySource::Env("OPENAI_API_KEY"));
+                    return (
+                        Some(trimmed.to_string()),
+                        ApiKeySource::Env("OPENAI_API_KEY"),
+                    );
                 }
             }
         }
@@ -842,7 +855,9 @@ impl AppConfig {
     }
 
     pub fn avatar_size(&self) -> i32 {
-        ((AVATAR_BASE_SIZE as f32) * self.scale).round().clamp(72.0, 260.0) as i32
+        ((AVATAR_BASE_SIZE as f32) * self.scale)
+            .round()
+            .clamp(72.0, 260.0) as i32
     }
 
     pub fn resolved_language(&self) -> Language {
@@ -1113,7 +1128,10 @@ pub fn local_hour_minute() -> (u32, u32) {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if !libc::localtime_r(&now, &mut tm).is_null() {
-            return (tm.tm_hour.clamp(0, 23) as u32, tm.tm_min.clamp(0, 59) as u32);
+            return (
+                tm.tm_hour.clamp(0, 23) as u32,
+                tm.tm_min.clamp(0, 59) as u32,
+            );
         }
         (12, 0)
     }

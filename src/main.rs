@@ -3,18 +3,18 @@ mod platform;
 mod render;
 
 use crate::core::ai::{
-    AiMemoryStore, DiagnoseInput, append_memory_turn, ask as ai_ask, build_ask_user_prompt,
-    build_diagnose_user_prompt, clear_all_memory, clear_memory, clip_text_chars,
-    diagnose as ai_diagnose, format_chat_reply_memory, generate_opencode_session_id,
-    load_memory_store, test_connection,
+    append_memory_turn, ask as ai_ask, build_ask_user_prompt, build_diagnose_user_prompt,
+    clear_all_memory, clear_memory, clip_text_chars, diagnose as ai_diagnose,
+    format_chat_reply_memory, generate_opencode_session_id, load_memory_store, test_connection,
+    AiMemoryStore, DiagnoseInput,
 };
 use crate::core::config::{
-    AI_PROVIDERS, AiConfig, ApiKeySource, AppConfig, config_path, load_config, save_config,
+    config_path, load_config, save_config, AiConfig, ApiKeySource, AppConfig, AI_PROVIDERS,
 };
-use crate::core::i18n::{Language, msg_ai_thinking};
+use crate::core::i18n::{msg_ai_thinking, Language};
 use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
 use crate::core::mood::Mood;
-use crate::core::update::{APP_VERSION, UpdateStatus, check_latest_release};
+use crate::core::update::{check_latest_release, UpdateStatus, APP_VERSION};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
@@ -343,7 +343,11 @@ fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&buf).trim().to_string();
-    if text.is_empty() { None } else { Some(text) }
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 fn print_ai_unconfigured_error(lang: Language) {
@@ -630,10 +634,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             UpdateStatus::Available { latest, url } => {
-                println!(
-                    "{}",
-                    crate::core::i18n::msg_update_available(lang, &latest)
-                );
+                println!("{}", crate::core::i18n::msg_update_available(lang, &latest));
                 println!("  current: v{APP_VERSION} -> latest: {latest}");
                 println!("  release: {url}");
                 ExitCode::SUCCESS
@@ -718,13 +719,21 @@ fn main() -> ExitCode {
                 if let Ok(Some(raw)) = platform::send_ipc(&IpcRequest::Status) {
                     if let Ok(st) = serde_json::from_str::<StatusResponse>(&raw) {
                         match (lang, st.pomodoro_remaining_secs) {
-                            (Language::ZhCn, Some(s)) => println!("🍅 番茄钟进行中，剩余 {:02}:{:02}", s / 60, s % 60),
+                            (Language::ZhCn, Some(s)) => {
+                                println!("🍅 番茄钟进行中，剩余 {:02}:{:02}", s / 60, s % 60)
+                            }
                             (Language::ZhCn, None) => println!("番茄钟未开启"),
-                            (Language::ZhTw, Some(s)) => println!("🍅 番茄鐘進行中，剩餘 {:02}:{:02}", s / 60, s % 60),
+                            (Language::ZhTw, Some(s)) => {
+                                println!("🍅 番茄鐘進行中，剩餘 {:02}:{:02}", s / 60, s % 60)
+                            }
                             (Language::ZhTw, None) => println!("番茄鐘未開啟"),
-                            (Language::En, Some(s)) => println!("🍅 Pomodoro active: {:02}:{:02} left", s / 60, s % 60),
+                            (Language::En, Some(s)) => {
+                                println!("🍅 Pomodoro active: {:02}:{:02} left", s / 60, s % 60)
+                            }
                             (Language::En, None) => println!("Pomodoro inactive"),
-                            (Language::Ja, Some(s)) => println!("🍅 ポモドーロ稼働中：残り {:02}:{:02}", s / 60, s % 60),
+                            (Language::Ja, Some(s)) => {
+                                println!("🍅 ポモドーロ稼働中：残り {:02}:{:02}", s / 60, s % 60)
+                            }
                             (Language::Ja, None) => println!("ポモドーロ未開始"),
                         }
                         return ExitCode::SUCCESS;
@@ -841,7 +850,8 @@ fn main() -> ExitCode {
                 cfg.language = Language::normalize_config_spec(val);
                 cfg.clamp();
                 save_config(&cfg);
-                let _ = platform::send_ipc_or_ignore(&IpcRequest::SetLanguage(cfg.language.clone()));
+                let _ =
+                    platform::send_ipc_or_ignore(&IpcRequest::SetLanguage(cfg.language.clone()));
                 let resolved = cfg.resolved_language();
                 println!("Language -> {} ({})", cfg.language, resolved.native_name());
                 ExitCode::SUCCESS
@@ -932,7 +942,9 @@ fn main() -> ExitCode {
                                         let _ = platform::send_ipc_or_ignore(
                                             &IpcRequest::ClearAiMemory { scope: None },
                                         );
-                                        println!("🧹 Cleared AI conversation memory (ambient + chat).");
+                                        println!(
+                                            "🧹 Cleared AI conversation memory (ambient + chat)."
+                                        );
                                     }
                                     Some(other) => {
                                         eprintln!("Usage: hakimi-pet config ai memory clear [chat|ambient|all] (got '{other}')");
@@ -952,7 +964,8 @@ fn main() -> ExitCode {
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             Some("turns") => {
-                                let Some(turns) = m_val.and_then(|v| v.parse::<usize>().ok()) else {
+                                let Some(turns) = m_val.and_then(|v| v.parse::<usize>().ok())
+                                else {
                                     eprintln!("Usage: hakimi-pet config ai memory turns <0..20>");
                                     return ExitCode::FAILURE;
                                 };
@@ -972,14 +985,18 @@ fn main() -> ExitCode {
                                     cfg.ai.memory_turns,
                                     cfg.ai.memory_ttl_mins,
                                 );
-                                let chat_chars: usize =
-                                    chat.messages.iter().map(|m| m.content.chars().count()).sum();
+                                let chat_chars: usize = chat
+                                    .messages
+                                    .iter()
+                                    .map(|m| m.content.chars().count())
+                                    .sum();
                                 let amb_chars: usize = ambient
                                     .messages
                                     .iter()
                                     .map(|m| m.content.chars().count())
                                     .sum();
-                                let (chat_budget, _) = crate::core::ai::scope_context_limits("chat");
+                                let (chat_budget, _) =
+                                    crate::core::ai::scope_context_limits("chat");
                                 let (amb_budget, _) =
                                     crate::core::ai::scope_context_limits("ambient");
                                 let now = crate::core::ai::unix_now_secs();
@@ -1018,7 +1035,10 @@ fn main() -> ExitCode {
                                     ambient.session_id,
                                 );
                                 if !chat.summary.trim().is_empty() {
-                                    println!("  chat summary:\n    {}", chat.summary.replace('\n', "\n    "));
+                                    println!(
+                                        "  chat summary:\n    {}",
+                                        chat.summary.replace('\n', "\n    ")
+                                    );
                                 }
                                 if !chat.messages.is_empty() {
                                     println!("  recent chat:");
@@ -1028,10 +1048,8 @@ fn main() -> ExitCode {
                                             crate::core::ai::ChatRole::User => "U",
                                             crate::core::ai::ChatRole::Assistant => "A",
                                         };
-                                        let preview = clip_text_chars(
-                                            &m.content.replace('\n', " "),
-                                            80,
-                                        );
+                                        let preview =
+                                            clip_text_chars(&m.content.replace('\n', " "), 80);
                                         println!("    [{role}] {preview}");
                                     }
                                 }

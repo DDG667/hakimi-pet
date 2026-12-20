@@ -7,21 +7,23 @@ mod primitives;
 #[cfg(test)]
 mod tests;
 
-use ai_settings::{ai_react_mask, key_src_code};
-use bubble::clip_bubble_text;
-use menu::format_status_pill;
-use markdown::{MdSpanKind, parse_inline_markdown};
 use crate::core::config::AppConfig;
 use crate::core::i18n::Language;
 use crate::core::mood::BubbleStyle;
-use crate::core::pet::{AiDialogAction, AiDialogState, AiDialogTurn, MenuAction, MenuPage, Rect, SliderKind};
-use crate::render::theme;
+use crate::core::pet::{
+    AiDialogAction, AiDialogState, AiDialogTurn, MenuAction, MenuPage, Rect, SliderKind,
+};
 use crate::core::update::UpdateStatus;
 use crate::platform::HwStatus;
+use crate::render::theme;
+use ai_settings::{ai_react_mask, key_src_code};
+use bubble::clip_bubble_text;
 use cosmic_text::{
-    Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, Style as CtStyle,
-    SwashCache, Weight, Wrap, fontdb,
+    fontdb, Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping,
+    Style as CtStyle, SwashCache, Weight, Wrap,
 };
+use markdown::{parse_inline_markdown, MdSpanKind};
+use menu::format_status_pill;
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 
@@ -244,7 +246,8 @@ impl TextRenderer {
     pub fn measure_bubble_size(&mut self, text: &str, scale: f64) -> (i32, i32) {
         let s = scale as f32;
         let clipped = clip_bubble_text(text);
-        let (_, text_w, text_h) = self.shape_text(&clipped, 13.5 * s, 19.5 * s, 248.0 * s, Weight::MEDIUM);
+        let (_, text_w, text_h) =
+            self.shape_text(&clipped, 13.5 * s, 19.5 * s, 248.0 * s, Weight::MEDIUM);
         let box_w = text_w + 28.0 * s;
         let box_h = text_h + 20.0 * s;
         let total_w = (box_w + SHADOW_PAD * 2.0 * s).ceil() as u32;
@@ -284,8 +287,12 @@ impl TextRenderer {
 
     pub fn get_menu(&mut self, input: &MenuRenderInput<'_>, scale: f64) -> &CachedMenu {
         let scale_120 = (scale * 120.0).round().max(60.0) as u32;
-        let status_pill =
-            format_status_pill(input.lang, input.hw, input.media_playing, input.pomodoro_rem_secs);
+        let status_pill = format_status_pill(
+            input.lang,
+            input.hw,
+            input.media_playing,
+            input.pomodoro_rem_secs,
+        );
         let key = MenuKey {
             lang: input.lang,
             page: input.page,
@@ -437,5 +444,4 @@ impl TextRenderer {
         let measured_h = (line_count.max(1) as f32) * line_height;
         (buffer, measured_w.ceil().max(12.0), measured_h.ceil())
     }
-
 }

@@ -1,7 +1,9 @@
-use super::{AiMemoryClearScope, BubbleAction, MenuAction, MenuPage, PetState, SliderKind, StateOutcome};
-use crate::core::ai::{AiRequest, AiTrigger, generate_opencode_session_id};
+use super::{
+    AiMemoryClearScope, BubbleAction, MenuAction, MenuPage, PetState, SliderKind, StateOutcome,
+};
+use crate::core::ai::{generate_opencode_session_id, AiRequest, AiTrigger};
 use crate::core::config::{
-    AI_FORMAT_OPTIONS, AI_PROVIDERS, AppConfig, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_RIGHT,
+    AppConfig, AI_FORMAT_OPTIONS, AI_PROVIDERS, DEFAULT_MARGIN_BOTTOM, DEFAULT_MARGIN_RIGHT,
     MANUAL_POSE_GRACE_SEC,
 };
 use crate::core::i18n::{
@@ -10,9 +12,9 @@ use crate::core::i18n::{
     msg_reset_pos, msg_update_available, msg_update_failed, msg_update_up_to_date, msg_wake,
     pick_drag_drop_reaction,
 };
-use crate::core::mood::{ALL_MOODS, Mood};
+use crate::core::mood::{Mood, ALL_MOODS};
 use crate::core::quips::pick_short_click_quip;
-use crate::core::update::{APP_RELEASES_URL, APP_REPO_URL, UpdateStatus};
+use crate::core::update::{UpdateStatus, APP_RELEASES_URL, APP_REPO_URL};
 use std::time::{Duration, Instant};
 
 impl PetState {
@@ -312,7 +314,9 @@ impl PetState {
             self.pomodoro_end = None;
             return self.show_message(msg_pomo_cancel(lang), Mood::Wink, 4);
         }
-        let mins = custom_mins.unwrap_or(self.config.pomodoro_mins).clamp(1, 120);
+        let mins = custom_mins
+            .unwrap_or(self.config.pomodoro_mins)
+            .clamp(1, 120);
         self.pomodoro_end = Some(Instant::now() + Duration::from_secs(mins * 60));
         self.show_message(msg_pomo_start(lang, mins), Mood::Sparkle, 4)
     }
@@ -659,7 +663,8 @@ impl PetState {
                 self.ai_summary.clear();
                 self.ai_updated_at = 0;
                 self.ai_session_id = generate_opencode_session_id();
-                let mut out = self.show_message(msg_ai_memory_cleared(self.lang()), Mood::Sparkle, 4);
+                let mut out =
+                    self.show_message(msg_ai_memory_cleared(self.lang()), Mood::Sparkle, 4);
                 out.clear_ai_memory = Some(AiMemoryClearScope::All);
                 return out;
             }
@@ -685,8 +690,12 @@ impl PetState {
                 self.ai_in_flight_id = Some(id);
                 let think_dur = (self.config.ai.timeout_ms / 1000 + 2).clamp(5, 60);
                 let label = self.config.ai.provider_label(lang);
-                let mut out =
-                    self.show_message_inner(msg_ai_testing(lang, label), Mood::Think, think_dur, false);
+                let mut out = self.show_message_inner(
+                    msg_ai_testing(lang, label),
+                    Mood::Think,
+                    think_dur,
+                    false,
+                );
                 out.ai_request = Some(AiRequest {
                     id,
                     lang,
@@ -795,5 +804,4 @@ impl PetState {
             },
         }
     }
-
 }

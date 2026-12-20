@@ -1,7 +1,7 @@
 use super::{AiReply, ChatMessage, ChatRole};
 use crate::core::config::AiProtocol;
 use crate::core::mood::Mood;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::str::FromStr;
 
 pub fn model_supports_temperature(model: &str) -> bool {
@@ -25,7 +25,6 @@ pub fn model_supports_temperature(model: &str) -> bool {
         || m.starts_with("kimi-k3.1-pro")
         || m.starts_with("gemini-4-"))
 }
-
 
 pub(super) fn opencode_base_for_protocol(base_url: &str, proto: AiProtocol) -> Option<String> {
     let trimmed = base_url.trim().trim_end_matches('/');
@@ -136,14 +135,16 @@ pub fn ollama_chat_url(base_url: &str) -> String {
     if trimmed.ends_with("/api/chat") {
         return trimmed.to_string();
     }
-    let root = trimmed.strip_suffix("/v1").unwrap_or(trimmed).trim_end_matches('/');
+    let root = trimmed
+        .strip_suffix("/v1")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
     if root.is_empty() {
         "http://127.0.0.1:11434/api/chat".to_string()
     } else {
         format!("{root}/api/chat")
     }
 }
-
 
 pub fn build_openai_messages(system: &str, history: &[ChatMessage], user: &str) -> Vec<Value> {
     let mut msgs = Vec::with_capacity(history.len() + 2);
@@ -269,7 +270,6 @@ pub fn build_gemini_contents(history: &[ChatMessage], user: &str) -> Vec<Value> 
         .collect()
 }
 
-
 fn strip_think_blocks(raw: &str) -> String {
     let mut current = raw.to_string();
     loop {
@@ -391,11 +391,6 @@ pub fn parse_ai_reply(raw: &str, default_mood: Mood) -> AiReply {
         } else {
             bubble
         },
-        detail: if plain.is_empty() {
-            None
-        } else {
-            Some(plain)
-        },
+        detail: if plain.is_empty() { None } else { Some(plain) },
     }
 }
-

@@ -277,7 +277,8 @@ pub fn autostart_enable() -> Result<(), String> {
     let unit = format!(
         "[Unit]\nDescription=Hakimi Desktop Pet\nPartOf=graphical-session.target\nAfter=graphical-session.target\n\n[Service]\nType=simple\nExecStart={exec_cmd}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n"
     );
-    fs::write(&service_path, unit).map_err(|e| format!("failed to write {}: {e}", service_path.display()))?;
+    fs::write(&service_path, unit)
+        .map_err(|e| format!("failed to write {}: {e}", service_path.display()))?;
     let reload = Command::new("systemctl")
         .args(["--user", "daemon-reload"])
         .status()

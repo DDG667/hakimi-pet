@@ -1,15 +1,15 @@
 use super::{AiDialogAction, AiDialogState, AiDialogTurn, MenuPage, PetState, StateOutcome};
 use crate::core::ai::{
-    AMBIENT_CONTEXT_CHAR_BUDGET, AMBIENT_SUMMARY_MAX_CHARS, AiMemoryStore, AiRequest, AiResult,
-    AiTrigger, CHAT_CONTEXT_CHAR_BUDGET, ChatMessage, ChatRole, clip_text_chars,
-    compact_memory_store, dedup_consecutive_ambient_pokes, format_ambient_reply_memory,
-    format_chat_reply_memory, generate_opencode_session_id, unix_now_secs,
+    clip_text_chars, compact_memory_store, dedup_consecutive_ambient_pokes,
+    format_ambient_reply_memory, format_chat_reply_memory, generate_opencode_session_id,
+    unix_now_secs, AiMemoryStore, AiRequest, AiResult, AiTrigger, ChatMessage, ChatRole,
+    AMBIENT_CONTEXT_CHAR_BUDGET, AMBIENT_SUMMARY_MAX_CHARS, CHAT_CONTEXT_CHAR_BUDGET,
 };
 use crate::core::config::AiConfig;
 use crate::core::i18n::{
-    Language, msg_ai_clipboard_invalid, msg_ai_key_pasted, msg_ai_model_clipboard_invalid,
+    msg_ai_clipboard_invalid, msg_ai_key_pasted, msg_ai_model_clipboard_invalid,
     msg_ai_model_pasted, msg_ai_not_configured_hint, msg_ai_test_failed, msg_ai_url_pasted,
-    ui_strings,
+    ui_strings, Language,
 };
 use crate::core::mood::Mood;
 use std::time::{Duration, Instant};
@@ -594,5 +594,4 @@ impl PetState {
         out.save_config = true;
         out
     }
-
 }

@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
-use zbus::blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy};
+use zbus::blocking::{fdo::DBusProxy, Connection, MessageIterator, Proxy};
 use zbus::zvariant::OwnedValue;
-use zbus::{MatchRule, names::BusName};
+use zbus::{names::BusName, MatchRule};
 
 #[derive(Clone, Default)]
 struct PlayerState {
@@ -29,7 +29,12 @@ struct MediaHubState {
 impl MediaHubState {
     fn combined(&self) -> (bool, Option<TrackInfo>) {
         if self.mpris_playing {
-            (true, self.mpris_track.clone().or_else(|| self.audio_track.clone()))
+            (
+                true,
+                self.mpris_track
+                    .clone()
+                    .or_else(|| self.audio_track.clone()),
+            )
         } else if self.audio_playing {
             (true, self.audio_track.clone())
         } else {
@@ -38,8 +43,11 @@ impl MediaHubState {
     }
 }
 
-fn update_hub<F>(hub: &Arc<Mutex<MediaHubState>>, on_change: &F, update: impl FnOnce(&mut MediaHubState))
-where
+fn update_hub<F>(
+    hub: &Arc<Mutex<MediaHubState>>,
+    on_change: &F,
+    update: impl FnOnce(&mut MediaHubState),
+) where
     F: Fn(bool, Option<TrackInfo>),
 {
     let emit = {
@@ -115,10 +123,18 @@ fn parse_metadata_value(val: &OwnedValue) -> Option<TrackInfo> {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(", ");
-            if joined.is_empty() { None } else { Some(joined) }
+            if joined.is_empty() {
+                None
+            } else {
+                Some(joined)
+            }
         } else if let Ok(single) = <String>::try_from(v.clone()) {
             let t = single.trim().to_string();
-            if t.is_empty() { None } else { Some(t) }
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
         } else {
             None
         }
@@ -218,10 +234,7 @@ fn is_ignored_role(role: &str) -> bool {
 }
 
 fn is_explicit_media_role(role: &str) -> bool {
-    matches!(
-        role.trim().to_ascii_lowercase().as_str(),
-        "music" | "video"
-    )
+    matches!(role.trim().to_ascii_lowercase().as_str(), "music" | "video")
 }
 
 fn is_known_media_player(app: &str, bin: &str) -> bool {
@@ -540,7 +553,10 @@ pub fn parse_pactl_with_sinks(
     let mut best_track: Option<TrackInfo> = None;
 
     for item in items {
-        let corked = item.get("corked").and_then(|v| v.as_bool()).unwrap_or(false);
+        let corked = item
+            .get("corked")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let mute = item.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
         if corked || mute || !has_nonzero_volume(&item) {
             continue;
@@ -592,7 +608,11 @@ pub fn parse_pactl_with_sinks(
                     .filter(|s| !s.is_empty())
                     .or_else(|| {
                         let a = app_name.trim();
-                        if a.is_empty() { None } else { Some(a.to_string()) }
+                        if a.is_empty() {
+                            None
+                        } else {
+                            Some(a.to_string())
+                        }
                     });
                 best_track = Some(TrackInfo {
                     title: strip_media_ext(candidate),
@@ -618,11 +638,7 @@ fn pw_info_is_muted_or_silent(info: &serde_json::Map<String, Value>) -> bool {
             return true;
         }
         if let Some(vols) = p.get("channelVolumes").and_then(|v| v.as_array()) {
-            if !vols.is_empty()
-                && vols
-                    .iter()
-                    .all(|v| v.as_f64().is_some_and(|x| x <= 0.0001))
-            {
+            if !vols.is_empty() && vols.iter().all(|v| v.as_f64().is_some_and(|x| x <= 0.0001)) {
                 return true;
             }
         }
@@ -858,9 +874,9 @@ where
                     if sender.is_empty() {
                         continue;
                     }
-                    if let Ok((prop_iface, changed, _invalidated)) = msg
-                        .body()
-                        .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+                    if let Ok((prop_iface, changed, _invalidated)) =
+                        msg.body()
+                            .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
                     {
                         if prop_iface == "org.mpris.MediaPlayer2.Player" {
                             let entry = players.entry(sender).or_default();
