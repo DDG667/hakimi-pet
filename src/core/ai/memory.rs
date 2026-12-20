@@ -411,6 +411,7 @@ impl Drop for MemoryLockGuard {
     }
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
     let in_proc = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unix)]

@@ -73,6 +73,7 @@ impl PetState {
         out
     }
 
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn apply_drag_delta(&mut self, dx: i32, dy: i32) -> bool {
         if !self.dragging || (dx == 0 && dy == 0) {
             return false;

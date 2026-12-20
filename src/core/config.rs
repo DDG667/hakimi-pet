@@ -859,7 +859,7 @@ pub fn state_dir() -> PathBuf {
                 .join("Local")
                 .join("hakimi-pet");
         }
-        return PathBuf::from(".");
+        PathBuf::from(".")
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -1043,6 +1043,7 @@ fn runtime_dir() -> PathBuf {
     PathBuf::from("/tmp")
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn pid_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -1065,6 +1066,7 @@ pub fn sock_path() -> PathBuf {
     }
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn log_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {

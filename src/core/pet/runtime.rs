@@ -80,6 +80,7 @@ impl PetState {
         StateOutcome::default()
     }
 
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn on_fullscreen_changed(&mut self, fullscreen: bool) -> StateOutcome {
         if self.fullscreen_active == fullscreen {
             return StateOutcome::default();
