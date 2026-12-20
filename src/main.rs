@@ -3,10 +3,10 @@ mod platform;
 mod render;
 
 use crate::core::ai::{
-    append_memory_turn, ask as ai_ask, build_ask_user_prompt, build_diagnose_user_prompt,
-    clear_all_memory, clear_memory, clip_text_chars, diagnose as ai_diagnose,
-    format_chat_reply_memory, generate_opencode_session_id, load_memory_store, test_connection,
-    AiMemoryStore, DiagnoseInput,
+    append_memory_turn_with_limits, ask as ai_ask, build_ask_user_prompt,
+    build_diagnose_user_prompt, clear_all_memory, clear_memory, clip_text_chars,
+    diagnose as ai_diagnose, format_chat_reply_memory, generate_opencode_session_id,
+    load_memory_store_with_limits, test_connection, AiMemoryStore, DiagnoseInput,
 };
 use crate::core::config::{
     config_path, load_config, save_config, AiConfig, ApiKeySource, AppConfig, AI_PROVIDERS,
@@ -459,12 +459,21 @@ fn cmd_ask(
         return ExitCode::FAILURE;
     }
     let context = read_piped_stdin_capped(6144);
-    let use_memory = !no_memory && cfg.ai.memory_turns > 0;
+    let use_memory = !no_memory && cfg.ai.memory_enabled();
+    let max_turns = cfg.ai.effective_memory_turns();
+    let (max_chars, max_summary, compact_ratio) = cfg.ai.effective_context_limits("chat");
     if new && !no_memory {
         clear_memory("chat");
     }
     let store = if use_memory {
-        load_memory_store("chat", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins)
+        load_memory_store_with_limits(
+            "chat",
+            max_turns,
+            cfg.ai.memory_ttl_mins,
+            max_chars,
+            max_summary,
+            compact_ratio,
+        )
     } else {
         AiMemoryStore {
             session_id: generate_opencode_session_id(),
@@ -496,14 +505,17 @@ fn cmd_ask(
     if use_memory {
         if let Ok(reply) = &res {
             let asst = format_chat_reply_memory(reply, 2000);
-            append_memory_turn(
+            append_memory_turn_with_limits(
                 "chat",
                 &user_prompt,
                 &asst,
-                cfg.ai.memory_turns,
+                max_turns,
                 cfg.ai.memory_ttl_mins,
                 1600,
                 2200,
+                max_chars,
+                max_summary,
+                compact_ratio,
             );
         }
     }
@@ -549,12 +561,21 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let use_memory = !args.no_memory && cfg.ai.memory_turns > 0;
+    let use_memory = !args.no_memory && cfg.ai.memory_enabled();
+    let max_turns = cfg.ai.effective_memory_turns();
+    let (max_chars, max_summary, compact_ratio) = cfg.ai.effective_context_limits("chat");
     if args.new && !args.no_memory {
         clear_memory("chat");
     }
     let store = if use_memory {
-        load_memory_store("chat", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins)
+        load_memory_store_with_limits(
+            "chat",
+            max_turns,
+            cfg.ai.memory_ttl_mins,
+            max_chars,
+            max_summary,
+            compact_ratio,
+        )
     } else {
         AiMemoryStore {
             session_id: generate_opencode_session_id(),
@@ -597,14 +618,17 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
     if use_memory {
         if let Ok(reply) = &res {
             let asst = format_chat_reply_memory(reply, 2000);
-            append_memory_turn(
+            append_memory_turn_with_limits(
                 "chat",
                 &user_prompt,
                 &asst,
-                cfg.ai.memory_turns,
+                max_turns,
                 cfg.ai.memory_ttl_mins,
                 1600,
                 2200,
+                max_chars,
+                max_summary,
+                compact_ratio,
             );
         }
     }
@@ -964,26 +988,83 @@ fn main() -> ExitCode {
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             Some("turns") => {
-                                let Some(turns) = m_val.and_then(|v| v.parse::<usize>().ok())
+                                match m_val {
+                                    Some("unlimited" | "inf" | "∞") => {
+                                        cfg.ai.set_memory_turns_preset(None);
+                                    }
+                                    Some(v) => {
+                                        let Ok(turns) = v.parse::<usize>() else {
+                                            eprintln!("Usage: hakimi-pet config ai memory turns <0..500|unlimited>");
+                                            return ExitCode::FAILURE;
+                                        };
+                                        cfg.ai.set_memory_turns_preset(Some(turns));
+                                    }
+                                    None => {
+                                        eprintln!("Usage: hakimi-pet config ai memory turns <0..500|unlimited>");
+                                        return ExitCode::FAILURE;
+                                    }
+                                }
+                                cfg.clamp();
+                                save_config(&cfg);
+                                let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                            }
+                            Some("context") => {
+                                let Some(chars) = m_val.and_then(|v| v.parse::<usize>().ok())
                                 else {
-                                    eprintln!("Usage: hakimi-pet config ai memory turns <0..20>");
+                                    eprintln!(
+                                        "Usage: hakimi-pet config ai memory context <4000..512000>"
+                                    );
                                     return ExitCode::FAILURE;
                                 };
-                                cfg.ai.memory_turns = turns;
+                                cfg.ai.memory_context_chars = chars;
+                                cfg.clamp();
+                                save_config(&cfg);
+                                let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                            }
+                            Some("summary") => {
+                                let Some(chars) = m_val.and_then(|v| v.parse::<usize>().ok())
+                                else {
+                                    eprintln!(
+                                        "Usage: hakimi-pet config ai memory summary <400..32000>"
+                                    );
+                                    return ExitCode::FAILURE;
+                                };
+                                cfg.ai.memory_summary_chars = chars;
+                                cfg.clamp();
+                                save_config(&cfg);
+                                let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                            }
+                            Some("ratio") => {
+                                let Some(pct) = m_val.and_then(|v| v.parse::<u8>().ok()) else {
+                                    eprintln!("Usage: hakimi-pet config ai memory ratio <50..100>");
+                                    return ExitCode::FAILURE;
+                                };
+                                cfg.ai.memory_compact_ratio = pct;
                                 cfg.clamp();
                                 save_config(&cfg);
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             None | Some("status" | "show") => {
-                                let chat = load_memory_store(
+                                let max_turns = cfg.ai.effective_memory_turns();
+                                let (chat_budget, chat_sum, chat_ratio) =
+                                    cfg.ai.effective_context_limits("chat");
+                                let (amb_budget, amb_sum, amb_ratio) =
+                                    cfg.ai.effective_context_limits("ambient");
+                                let chat = load_memory_store_with_limits(
                                     "chat",
-                                    cfg.ai.memory_turns,
+                                    max_turns,
                                     cfg.ai.memory_ttl_mins,
+                                    chat_budget,
+                                    chat_sum,
+                                    chat_ratio,
                                 );
-                                let ambient = load_memory_store(
+                                let ambient = load_memory_store_with_limits(
                                     "ambient",
-                                    cfg.ai.memory_turns,
+                                    max_turns,
                                     cfg.ai.memory_ttl_mins,
+                                    amb_budget,
+                                    amb_sum,
+                                    amb_ratio,
                                 );
                                 let chat_chars: usize = chat
                                     .messages
@@ -995,10 +1076,6 @@ fn main() -> ExitCode {
                                     .iter()
                                     .map(|m| m.content.chars().count())
                                     .sum();
-                                let (chat_budget, _) =
-                                    crate::core::ai::scope_context_limits("chat");
-                                let (amb_budget, _) =
-                                    crate::core::ai::scope_context_limits("ambient");
                                 let now = crate::core::ai::unix_now_secs();
                                 let fmt_age = |ts: u64| -> String {
                                     if ts == 0 {
@@ -1012,9 +1089,17 @@ fn main() -> ExitCode {
                                         }
                                     }
                                 };
+                                let turns_desc = if cfg.ai.memory_unlimited {
+                                    "∞ (unlimited)".to_string()
+                                } else {
+                                    cfg.ai.memory_turns.to_string()
+                                };
                                 println!(
-                                    "AI memory:\n  max_turns: {}\n  ttl_mins:  {} ({})\n  chat:      {} turns, {}/{} chars, summary {} chars, active {} (session {})\n  ambient:   {} turns, {}/{} chars, summary {} chars, active {} (session {})",
-                                    cfg.ai.memory_turns,
+                                    "AI memory:\n  max_turns:     {}\n  context_chars: {} (compact at {}%)\n  summary_chars: {}\n  ttl_mins:      {} ({})\n  chat:          {} turns, {}/{} chars, summary {}/{} chars, active {} (session {})\n  ambient:       {} turns, {}/{} chars, summary {}/{} chars, active {} (session {})",
+                                    turns_desc,
+                                    chat_budget,
+                                    chat_ratio,
+                                    chat_sum,
                                     cfg.ai.memory_ttl_mins,
                                     if cfg.ai.memory_ttl_mins == 0 {
                                         "never expire"
@@ -1025,12 +1110,14 @@ fn main() -> ExitCode {
                                     chat_chars,
                                     chat_budget,
                                     chat.summary.chars().count(),
+                                    chat_sum,
                                     fmt_age(chat.updated_at),
                                     chat.session_id,
                                     ambient.messages.len() / 2,
                                     amb_chars,
                                     amb_budget,
                                     ambient.summary.chars().count(),
+                                    amb_sum,
                                     fmt_age(ambient.updated_at),
                                     ambient.session_id,
                                 );
@@ -1055,15 +1142,21 @@ fn main() -> ExitCode {
                                 }
                                 return ExitCode::SUCCESS;
                             }
+                            Some("unlimited" | "inf" | "∞") => {
+                                cfg.ai.set_memory_turns_preset(None);
+                                cfg.clamp();
+                                save_config(&cfg);
+                                let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
+                            }
                             Some(other) => {
                                 if let Ok(turns) = other.parse::<usize>() {
-                                    cfg.ai.memory_turns = turns;
+                                    cfg.ai.set_memory_turns_preset(Some(turns));
                                     cfg.clamp();
                                     save_config(&cfg);
                                     let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                                 } else {
                                     eprintln!(
-                                        "Unknown memory subcommand '{other}', expected: status | <0..20> | turns <0..20> | ttl <mins> | clear"
+                                        "Unknown memory subcommand '{other}', expected: status | <0..500|unlimited> | turns <N|unlimited> | context <chars> | summary <chars> | ratio <50..100> | ttl <mins> | clear"
                                     );
                                     return ExitCode::FAILURE;
                                 }
@@ -1128,10 +1221,25 @@ fn main() -> ExitCode {
                     ApiKeySource::LoopbackNoKey => "loopback (none needed)".to_string(),
                     ApiKeySource::Missing => "missing".to_string(),
                 };
-                let chat_store =
-                    load_memory_store("chat", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins);
-                let amb_store =
-                    load_memory_store("ambient", cfg.ai.memory_turns, cfg.ai.memory_ttl_mins);
+                let max_turns = cfg.ai.effective_memory_turns();
+                let (chat_budget, chat_sum, chat_ratio) = cfg.ai.effective_context_limits("chat");
+                let (amb_budget, amb_sum, amb_ratio) = cfg.ai.effective_context_limits("ambient");
+                let chat_store = load_memory_store_with_limits(
+                    "chat",
+                    max_turns,
+                    cfg.ai.memory_ttl_mins,
+                    chat_budget,
+                    chat_sum,
+                    chat_ratio,
+                );
+                let amb_store = load_memory_store_with_limits(
+                    "ambient",
+                    max_turns,
+                    cfg.ai.memory_ttl_mins,
+                    amb_budget,
+                    amb_sum,
+                    amb_ratio,
+                );
                 let chat_used = chat_store.messages.len() / 2;
                 let amb_used = amb_store.messages.len() / 2;
                 let chat_tag = if chat_store.summary.trim().is_empty() {
@@ -1144,8 +1252,13 @@ fn main() -> ExitCode {
                 } else {
                     "+summary"
                 };
+                let turns_desc = if cfg.ai.memory_unlimited {
+                    "∞".to_string()
+                } else {
+                    cfg.ai.memory_turns.to_string()
+                };
                 println!(
-                    "AI companion: {}\n  provider: {} ({})\n  format:   {} -> {}\n  key:      {}\n  model:    {}\n  base_url: {}\n  memory:   {} turns, sliding ttl {}m (chat: {}{}, ambient: {}{})",
+                    "AI companion: {}\n  provider: {} ({})\n  format:   {} -> {}\n  key:      {}\n  model:    {}\n  base_url: {}\n  memory:   {} turns, {}K ctx ({}% compact), {} summary, ttl {}m (chat: {}{}, ambient: {}{})",
                     if cfg.ai.enabled { "on" } else { "off" },
                     cfg.ai.provider,
                     cfg.ai.provider_label(lang),
@@ -1154,7 +1267,10 @@ fn main() -> ExitCode {
                     key_desc,
                     cfg.ai.model,
                     cfg.ai.base_url,
-                    cfg.ai.memory_turns,
+                    turns_desc,
+                    chat_budget / 1000,
+                    chat_ratio,
+                    chat_sum,
                     cfg.ai.memory_ttl_mins,
                     chat_used,
                     chat_tag,

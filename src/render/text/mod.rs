@@ -119,7 +119,12 @@ struct MenuKey {
     ai_cooldown_sec: u64,
     ai_react_mask: u8,
     ai_memory_turns: usize,
+    ai_memory_unlimited: bool,
+    ai_memory_context_chars: usize,
+    ai_memory_summary_chars: usize,
+    ai_memory_compact_ratio: u8,
     ai_memory_used: usize,
+    confirm_clear_memory: bool,
     update_status: UpdateStatus,
     status_pill: String,
     pomodoro_mins_rem: Option<u64>,
@@ -137,6 +142,7 @@ pub struct MenuRenderInput<'a> {
     pub pomodoro_rem_secs: Option<u64>,
     pub hovered_idx: Option<usize>,
     pub ai_memory_used: usize,
+    pub confirm_clear_memory: bool,
     pub update_status: &'a UpdateStatus,
 }
 
@@ -345,7 +351,12 @@ impl TextRenderer {
             ai_cooldown_sec: input.config.ai.cooldown_sec,
             ai_react_mask: ai_react_mask(&input.config.ai),
             ai_memory_turns: input.config.ai.memory_turns,
+            ai_memory_unlimited: input.config.ai.memory_unlimited,
+            ai_memory_context_chars: input.config.ai.memory_context_chars,
+            ai_memory_summary_chars: input.config.ai.memory_summary_chars,
+            ai_memory_compact_ratio: input.config.ai.memory_compact_ratio,
             ai_memory_used: input.ai_memory_used,
+            confirm_clear_memory: input.confirm_clear_memory,
             update_status: input.update_status.clone(),
             status_pill: status_pill.clone(),
             pomodoro_mins_rem: input.pomodoro_rem_secs.map(|s| s / 60),
@@ -363,6 +374,7 @@ impl TextRenderer {
                 MenuPage::AiProviders => self.render_ai_providers(input, scale as f32),
                 MenuPage::AiFormats => self.render_ai_formats(input, scale as f32),
                 MenuPage::AiModels => self.render_ai_models(input, scale as f32),
+                MenuPage::AiMemory => self.render_ai_memory(input, scale as f32),
                 MenuPage::About => self.render_about(input, scale as f32),
             };
             self.menu_cache.clear();

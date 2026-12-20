@@ -237,6 +237,7 @@ impl PetState {
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
+        self.confirm_clear_memory = false;
         StateOutcome {
             needs_redraw: true,
             ..Default::default()
@@ -249,6 +250,7 @@ impl PetState {
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
+        self.confirm_clear_memory = false;
         self.bubble = None;
         self.ai_dialog = None;
         self.ai_dialog_hover = None;
@@ -378,6 +380,9 @@ impl PetState {
     }
 
     pub fn execute_menu_action(&mut self, action: MenuAction) -> StateOutcome {
+        if !matches!(action, MenuAction::ClearAiMemory) {
+            self.confirm_clear_memory = false;
+        }
         match action {
             MenuAction::OpenSettings => {
                 self.menu_page = MenuPage::Settings;
@@ -652,6 +657,55 @@ impl PetState {
                     ..Default::default()
                 };
             }
+            MenuAction::OpenAiMemory => {
+                self.menu_page = MenuPage::AiMemory;
+                self.menu_hover = None;
+                self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::SelectAiMemoryTurns(turns) => {
+                self.config.ai.set_memory_turns_preset(turns);
+                self.config.clamp();
+                self.compact_ambient_state();
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::SelectAiMemoryContext(chars) => {
+                self.config.ai.memory_context_chars = chars;
+                self.config.clamp();
+                self.compact_ambient_state();
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::SelectAiMemorySummary(chars) => {
+                self.config.ai.memory_summary_chars = chars;
+                self.config.clamp();
+                self.compact_ambient_state();
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::SelectAiMemoryCompactRatio(ratio) => {
+                self.config.ai.memory_compact_ratio = ratio;
+                self.config.clamp();
+                self.compact_ambient_state();
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
             MenuAction::CycleAiMemoryTurns => {
                 self.config.ai.cycle_memory_turns(true);
                 self.compact_ambient_state();
@@ -670,7 +724,21 @@ impl PetState {
                     ..Default::default()
                 };
             }
+            MenuAction::CancelClearAiMemory => {
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
             MenuAction::ClearAiMemory => {
+                if !self.confirm_clear_memory {
+                    self.confirm_clear_memory = true;
+                    return StateOutcome {
+                        needs_redraw: true,
+                        ..Default::default()
+                    };
+                }
+                self.confirm_clear_memory = false;
                 self.ai_history.clear();
                 self.ai_summary.clear();
                 self.ai_updated_at = 0;

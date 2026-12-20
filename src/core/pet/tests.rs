@@ -235,10 +235,37 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
     assert_eq!(req3.history.len(), 2);
     assert_eq!(req3.session_id, first_sid);
 
+    // First click on ClearAiMemory arms two-step confirmation without clearing yet.
+    let arm_out = pet.execute_menu_action(MenuAction::ClearAiMemory);
+    assert!(pet.confirm_clear_memory);
+    assert_eq!(arm_out.clear_ai_memory, None);
+    assert_eq!(pet.ai_memory_used_turns(), 1);
+
+    // Cancelling resets the confirmation guard.
+    pet.execute_menu_action(MenuAction::CancelClearAiMemory);
+    assert!(!pet.confirm_clear_memory);
+    assert_eq!(pet.ai_memory_used_turns(), 1);
+
+    // Re-arm and confirm to actually clear memory.
+    pet.execute_menu_action(MenuAction::ClearAiMemory);
+    assert!(pet.confirm_clear_memory);
     let clear_out = pet.execute_menu_action(MenuAction::ClearAiMemory);
+    assert!(!pet.confirm_clear_memory);
     assert_eq!(clear_out.clear_ai_memory, Some(AiMemoryClearScope::All));
     assert_eq!(pet.ai_memory_used_turns(), 0);
     assert!(pet.ai_in_flight_id.is_none());
+
+    // Selecting unlimited turns, context size, summary size, and compact ratio via AiMemory menu.
+    pet.execute_menu_action(MenuAction::OpenAiMemory);
+    assert_eq!(pet.menu_page, MenuPage::AiMemory);
+    pet.execute_menu_action(MenuAction::SelectAiMemoryTurns(None));
+    assert!(pet.config.ai.memory_unlimited);
+    pet.execute_menu_action(MenuAction::SelectAiMemoryContext(192_000));
+    assert_eq!(pet.config.ai.memory_context_chars, 192_000);
+    pet.execute_menu_action(MenuAction::SelectAiMemorySummary(12_000));
+    assert_eq!(pet.config.ai.memory_summary_chars, 12_000);
+    pet.execute_menu_action(MenuAction::SelectAiMemoryCompactRatio(70));
+    assert_eq!(pet.config.ai.memory_compact_ratio, 70);
 
     // Reset cooldown to test stealth suppression.
     pet.last_ai_call = None;

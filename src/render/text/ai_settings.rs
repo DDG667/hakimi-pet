@@ -4,7 +4,9 @@ use super::primitives::{
 };
 use super::{CachedGraphic, CachedMenu, MenuHitTarget, MenuRenderInput, TextRenderer, SHADOW_PAD};
 use crate::core::config::{
-    normalize_api_format, normalize_provider_id, ApiKeySource, AI_FORMAT_OPTIONS, AI_PROVIDERS,
+    normalize_api_format, normalize_provider_id, ApiKeySource, AI_FORMAT_OPTIONS,
+    AI_MEMORY_COMPACT_RATIO_PRESETS, AI_MEMORY_CONTEXT_PRESETS, AI_MEMORY_SUMMARY_PRESETS,
+    AI_MEMORY_TURN_PRESETS, AI_PROVIDERS,
 };
 use crate::core::i18n::{format_memory_turns_badge, ui_strings, Language};
 use crate::core::pet::{MenuAction, SliderKind};
@@ -383,8 +385,8 @@ impl TextRenderer {
         }
         cur_y += row_h + gap;
 
-        // Row 5: Split Memory turns cycle + Clear button
-        let clear_w = 68.0 * scale;
+        // Row 5: Split Memory menu opener + Clear button (with 2-step confirmation)
+        let clear_w = 72.0 * scale;
         let mem_w = inner_w - clear_w - gap;
         let mem_bg = if input.hovered_idx == Some(idx_counter) {
             col(theme::SURFACE_TONAL_HOVER)
@@ -392,18 +394,26 @@ impl TextRenderer {
             col(theme::SURFACE_TONAL)
         };
         draw_filled_rounded(&mut pixmap, x0, cur_y, mem_w, row_h, 12.0 * scale, mem_bg);
-        let mem_badge =
-            format_memory_turns_badge(input.lang, ai.memory_turns, input.ai_memory_used);
+        let mem_badge = format!(
+            "{} ▸",
+            format_memory_turns_badge(
+                input.lang,
+                ai.memory_turns,
+                ai.memory_unlimited,
+                input.ai_memory_used,
+            )
+        );
         let (mbb, mbw, _) = self.shape_text(
             &mem_badge,
             10.0 * scale,
             14.0 * scale,
-            64.0 * scale,
+            72.0 * scale,
             Weight::BOLD,
         );
-        let mpill_w = (mbw + 12.0 * scale).min(70.0 * scale);
+        let mpill_w = (mbw + 12.0 * scale).min(78.0 * scale);
         let mpill_x = x0 + mem_w - mpill_w - 6.0 * scale;
-        let mpill_bg = if ai.memory_turns > 0 {
+        let mem_on = ai.memory_enabled();
+        let mpill_bg = if mem_on {
             col(theme::PRIMARY_CONTAINER)
         } else {
             col(theme::SWITCH_TRACK_OFF)
@@ -424,7 +434,7 @@ impl TextRenderer {
             &mut pixmap,
             mpill_x + ((mpill_w - mbw) * 0.5).max(4.0 * scale),
             cur_y + 10.0 * scale,
-            if ai.memory_turns > 0 {
+            if mem_on {
                 [204, 210, 255]
             } else {
                 theme::TEXT_SECONDARY
@@ -434,7 +444,7 @@ impl TextRenderer {
             ui.ai_row_memory,
             11.0 * scale,
             15.0 * scale,
-            mem_w - mpill_w - 18.0 * scale,
+            mem_w - mpill_w - 16.0 * scale,
             Weight::MEDIUM,
         );
         draw_buffer_glyphs(
@@ -448,30 +458,46 @@ impl TextRenderer {
         );
         targets.push(MenuHitTarget::Click {
             rect: scaled_rect(x0, cur_y, mem_w, row_h, scale),
-            action: MenuAction::CycleAiMemoryTurns,
+            action: MenuAction::OpenAiMemory,
         });
         idx_counter += 1;
 
         let clr_x = x0 + mem_w + gap;
-        let clr_bg = if input.hovered_idx == Some(idx_counter) {
-            col(theme::SURFACE_TONAL_HOVER)
+        let clr_hovered = input.hovered_idx == Some(idx_counter);
+        let (clr_label, clr_fg) = if input.confirm_clear_memory {
+            let bg = if clr_hovered {
+                col([214, 64, 90, 250])
+            } else {
+                col([178, 46, 70, 238])
+            };
+            draw_rounded_box(
+                &mut pixmap,
+                RoundRect {
+                    x: clr_x,
+                    y: cur_y,
+                    w: clear_w,
+                    h: row_h,
+                    r: 12.0 * scale,
+                },
+                bg,
+                col([247, 118, 142, 255]),
+                1.2 * scale,
+            );
+            (ui.btn_confirm_clear_short, [255, 238, 242])
         } else {
-            col(theme::SURFACE_TONAL)
+            let bg = if clr_hovered {
+                col(theme::SURFACE_TONAL_HOVER)
+            } else {
+                col(theme::SURFACE_TONAL)
+            };
+            draw_filled_rounded(&mut pixmap, clr_x, cur_y, clear_w, row_h, 12.0 * scale, bg);
+            (ui.btn_clear_short, theme::TEXT_PRIMARY)
         };
-        draw_filled_rounded(
-            &mut pixmap,
-            clr_x,
-            cur_y,
-            clear_w,
-            row_h,
-            12.0 * scale,
-            clr_bg,
-        );
         let (clb, clw, _) = self.shape_text(
-            ui.btn_clear_short,
+            clr_label,
             10.5 * scale,
             15.0 * scale,
-            clear_w - 8.0 * scale,
+            clear_w - 6.0 * scale,
             Weight::BOLD,
         );
         draw_buffer_glyphs(
@@ -479,9 +505,9 @@ impl TextRenderer {
             &mut self.swash_cache,
             &clb,
             &mut pixmap,
-            clr_x + ((clear_w - clw) * 0.5).max(4.0 * scale),
+            clr_x + ((clear_w - clw) * 0.5).max(3.0 * scale),
             cur_y + 9.5 * scale,
-            theme::TEXT_PRIMARY,
+            clr_fg,
         );
         targets.push(MenuHitTarget::Click {
             rect: scaled_rect(clr_x, cur_y, clear_w, row_h, scale),
@@ -1297,6 +1323,453 @@ impl TextRenderer {
             });
             cur_y += item_h + gap;
             idx_counter += 1;
+        }
+
+        CachedMenu {
+            graphic: CachedGraphic {
+                pixmap,
+                logical_w,
+                logical_h,
+            },
+            targets,
+        }
+    }
+
+    pub(super) fn render_ai_memory(
+        &mut self,
+        input: &MenuRenderInput<'_>,
+        scale: f32,
+    ) -> CachedMenu {
+        let ui = ui_strings(input.lang);
+        let ai = &input.config.ai;
+        let shadow = SHADOW_PAD * scale;
+        let card_w = 272.0 * scale;
+        let pad = 12.0 * scale;
+        let radius = 22.0 * scale;
+
+        let header_h = 30.0 * scale;
+        let sec_h = 16.0 * scale;
+        let chip_h = 26.0 * scale;
+        let gap = 4.5 * scale;
+        let sec_gap = 8.0 * scale;
+        let btn_h = 32.0 * scale;
+
+        let sec_2row_h = sec_h + 3.0 * scale + chip_h * 2.0 + gap;
+        let sec_1row_h = sec_h + 3.0 * scale + chip_h;
+        let card_h = pad
+            + header_h
+            + 10.0 * scale
+            + sec_2row_h
+            + sec_gap
+            + sec_2row_h
+            + sec_gap
+            + sec_2row_h
+            + sec_gap
+            + sec_1row_h
+            + 10.0 * scale
+            + btn_h
+            + pad;
+
+        let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
+
+        let x0 = shadow + pad;
+        let inner_w = card_w - pad * 2.0;
+        let mut cur_y = shadow + pad;
+        let mut targets = Vec::new();
+        let mut idx_counter = 0usize;
+
+        // Header: Back | Memory & Context
+        let back_w = 66.0 * scale;
+        let back_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.5 * scale,
+            16.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &bb,
+            &mut pixmap,
+            x0 + (back_w - bw) * 0.5,
+            cur_y + 7.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, cur_y, back_w, header_h, scale),
+            action: MenuAction::OpenAiSettings,
+        });
+        idx_counter += 1;
+
+        let title_area_x = x0 + back_w + 6.0 * scale;
+        let title_area_w = inner_w - back_w - 6.0 * scale;
+        let (ht, hw_t, _) = self.shape_text(
+            ui.ai_memory_title,
+            12.5 * scale,
+            18.0 * scale,
+            title_area_w,
+            Weight::BOLD,
+        );
+        let title_x = (x0 + (inner_w - hw_t) * 0.5).max(title_area_x);
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &ht,
+            &mut pixmap,
+            title_x,
+            cur_y + 6.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        cur_y += header_h + 10.0 * scale;
+
+        let draw_chip = |renderer: &mut Self,
+                         pixmap: &mut tiny_skia::Pixmap,
+                         bx: f32,
+                         by: f32,
+                         bw: f32,
+                         label: &str,
+                         selected: bool,
+                         hovered: bool| {
+            let bg = match (selected, hovered) {
+                (true, true) => col(theme::PRIMARY),
+                (true, false) => col(theme::PRIMARY_CONTAINER),
+                (false, true) => col(theme::SURFACE_TONAL_HOVER),
+                (false, false) => col(theme::SURFACE_TONAL),
+            };
+            let fg = if selected {
+                if hovered {
+                    [22, 24, 38]
+                } else {
+                    [214, 222, 255]
+                }
+            } else {
+                theme::TEXT_PRIMARY
+            };
+            if selected {
+                draw_rounded_box(
+                    pixmap,
+                    RoundRect {
+                        x: bx,
+                        y: by,
+                        w: bw,
+                        h: chip_h,
+                        r: 10.0 * scale,
+                    },
+                    bg,
+                    col(theme::PRIMARY),
+                    1.2 * scale,
+                );
+            } else {
+                draw_filled_rounded(pixmap, bx, by, bw, chip_h, 10.0 * scale, bg);
+            }
+            let (cb, cw, _) = renderer.shape_text(
+                label,
+                10.5 * scale,
+                14.5 * scale,
+                bw - 4.0 * scale,
+                if selected {
+                    Weight::BOLD
+                } else {
+                    Weight::MEDIUM
+                },
+            );
+            draw_buffer_glyphs(
+                &mut renderer.font_system,
+                &mut renderer.swash_cache,
+                &cb,
+                pixmap,
+                bx + ((bw - cw) * 0.5).max(2.0 * scale),
+                by + 5.8 * scale,
+                fg,
+            );
+        };
+
+        // Section 1: Context Turns (7 numeric presets + ∞ = 8 chips in 2 rows of 4)
+        let (s1, _, _) = self.shape_text(
+            ui.mem_sec_turns,
+            10.0 * scale,
+            14.0 * scale,
+            inner_w,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &s1,
+            &mut pixmap,
+            x0 + 2.0 * scale,
+            cur_y,
+            theme::TEXT_SECONDARY,
+        );
+        cur_y += sec_h + 3.0 * scale;
+        let mut turn_items: Vec<(String, bool, MenuAction)> = AI_MEMORY_TURN_PRESETS
+            .iter()
+            .map(|&n| {
+                let label = if n == 0 {
+                    ui.badge_off.to_string()
+                } else {
+                    n.to_string()
+                };
+                let sel = !ai.memory_unlimited && ai.memory_turns == n;
+                (label, sel, MenuAction::SelectAiMemoryTurns(Some(n)))
+            })
+            .collect();
+        turn_items.push((
+            "∞".to_string(),
+            ai.memory_unlimited,
+            MenuAction::SelectAiMemoryTurns(None),
+        ));
+        for row_idx in 0..2 {
+            let row_slice = &turn_items[row_idx * 4..((row_idx + 1) * 4).min(turn_items.len())];
+            let cols = row_slice.len() as f32;
+            let cw = (inner_w - gap * (cols - 1.0)) / cols;
+            for (ci, (label, sel, action)) in row_slice.iter().enumerate() {
+                let bx = x0 + (ci as f32) * (cw + gap);
+                let hovered = input.hovered_idx == Some(idx_counter);
+                draw_chip(self, &mut pixmap, bx, cur_y, cw, label, *sel, hovered);
+                targets.push(MenuHitTarget::Click {
+                    rect: scaled_rect(bx, cur_y, cw, chip_h, scale),
+                    action: *action,
+                });
+                idx_counter += 1;
+            }
+            cur_y += chip_h + if row_idx == 0 { gap } else { sec_gap };
+        }
+
+        // Section 2: Context Size (7 presets: 4 + 3)
+        let (s2, _, _) = self.shape_text(
+            ui.mem_sec_context,
+            10.0 * scale,
+            14.0 * scale,
+            inner_w,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &s2,
+            &mut pixmap,
+            x0 + 2.0 * scale,
+            cur_y,
+            theme::TEXT_SECONDARY,
+        );
+        cur_y += sec_h + 3.0 * scale;
+        let ctx_rows: [&[usize]; 2] = [
+            &AI_MEMORY_CONTEXT_PRESETS[..4],
+            &AI_MEMORY_CONTEXT_PRESETS[4..],
+        ];
+        for (row_idx, row_vals) in ctx_rows.iter().enumerate() {
+            let cols = row_vals.len() as f32;
+            let cw = (inner_w - gap * (cols - 1.0)) / cols;
+            for (ci, &val) in row_vals.iter().enumerate() {
+                let bx = x0 + (ci as f32) * (cw + gap);
+                let label = format!("{}K", val / 1000);
+                let sel = ai.memory_context_chars == val;
+                let hovered = input.hovered_idx == Some(idx_counter);
+                draw_chip(self, &mut pixmap, bx, cur_y, cw, &label, sel, hovered);
+                targets.push(MenuHitTarget::Click {
+                    rect: scaled_rect(bx, cur_y, cw, chip_h, scale),
+                    action: MenuAction::SelectAiMemoryContext(val),
+                });
+                idx_counter += 1;
+            }
+            cur_y += chip_h + if row_idx == 0 { gap } else { sec_gap };
+        }
+
+        // Section 3: Summary Size (7 presets: 4 + 3)
+        let (s3, _, _) = self.shape_text(
+            ui.mem_sec_summary,
+            10.0 * scale,
+            14.0 * scale,
+            inner_w,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &s3,
+            &mut pixmap,
+            x0 + 2.0 * scale,
+            cur_y,
+            theme::TEXT_SECONDARY,
+        );
+        cur_y += sec_h + 3.0 * scale;
+        let sum_rows: [&[usize]; 2] = [
+            &AI_MEMORY_SUMMARY_PRESETS[..4],
+            &AI_MEMORY_SUMMARY_PRESETS[4..],
+        ];
+        for (row_idx, row_vals) in sum_rows.iter().enumerate() {
+            let cols = row_vals.len() as f32;
+            let cw = (inner_w - gap * (cols - 1.0)) / cols;
+            for (ci, &val) in row_vals.iter().enumerate() {
+                let bx = x0 + (ci as f32) * (cw + gap);
+                let label = if val < 1000 {
+                    val.to_string()
+                } else if val % 1000 == 0 {
+                    format!("{}K", val / 1000)
+                } else {
+                    format!("{:.1}K", val as f32 / 1000.0)
+                };
+                let sel = ai.memory_summary_chars == val;
+                let hovered = input.hovered_idx == Some(idx_counter);
+                draw_chip(self, &mut pixmap, bx, cur_y, cw, &label, sel, hovered);
+                targets.push(MenuHitTarget::Click {
+                    rect: scaled_rect(bx, cur_y, cw, chip_h, scale),
+                    action: MenuAction::SelectAiMemorySummary(val),
+                });
+                idx_counter += 1;
+            }
+            cur_y += chip_h + if row_idx == 0 { gap } else { sec_gap };
+        }
+
+        // Section 4: Compaction Ratio (5 presets in 1 row)
+        let (s4, _, _) = self.shape_text(
+            ui.mem_sec_compact,
+            10.0 * scale,
+            14.0 * scale,
+            inner_w,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &s4,
+            &mut pixmap,
+            x0 + 2.0 * scale,
+            cur_y,
+            theme::TEXT_SECONDARY,
+        );
+        cur_y += sec_h + 3.0 * scale;
+        let ratio_cols = AI_MEMORY_COMPACT_RATIO_PRESETS.len() as f32;
+        let rw = (inner_w - gap * (ratio_cols - 1.0)) / ratio_cols;
+        for (ci, &pct) in AI_MEMORY_COMPACT_RATIO_PRESETS.iter().enumerate() {
+            let bx = x0 + (ci as f32) * (rw + gap);
+            let label = format!("{pct}%");
+            let sel = ai.memory_compact_ratio == pct;
+            let hovered = input.hovered_idx == Some(idx_counter);
+            draw_chip(self, &mut pixmap, bx, cur_y, rw, &label, sel, hovered);
+            targets.push(MenuHitTarget::Click {
+                rect: scaled_rect(bx, cur_y, rw, chip_h, scale),
+                action: MenuAction::SelectAiMemoryCompactRatio(pct),
+            });
+            idx_counter += 1;
+        }
+        cur_y += chip_h + 10.0 * scale;
+
+        // Bottom Row: Clear Memory (with 2-step confirmation + Cancel)
+        if input.confirm_clear_memory {
+            let cancel_w = 72.0 * scale;
+            let confirm_w = inner_w - cancel_w - gap;
+            let c_hov = input.hovered_idx == Some(idx_counter);
+            let c_bg = if c_hov {
+                col([214, 64, 90, 250])
+            } else {
+                col([178, 46, 70, 238])
+            };
+            draw_rounded_box(
+                &mut pixmap,
+                RoundRect {
+                    x: x0,
+                    y: cur_y,
+                    w: confirm_w,
+                    h: btn_h,
+                    r: 12.0 * scale,
+                },
+                c_bg,
+                col([247, 118, 142, 255]),
+                1.2 * scale,
+            );
+            let (cb, cw, _) = self.shape_text(
+                ui.btn_confirm_clear,
+                11.0 * scale,
+                15.0 * scale,
+                confirm_w - 8.0 * scale,
+                Weight::BOLD,
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &cb,
+                &mut pixmap,
+                x0 + ((confirm_w - cw) * 0.5).max(4.0 * scale),
+                cur_y + 8.5 * scale,
+                [255, 238, 242],
+            );
+            targets.push(MenuHitTarget::Click {
+                rect: scaled_rect(x0, cur_y, confirm_w, btn_h, scale),
+                action: MenuAction::ClearAiMemory,
+            });
+            idx_counter += 1;
+
+            let cx = x0 + confirm_w + gap;
+            let k_bg = if input.hovered_idx == Some(idx_counter) {
+                col(theme::SURFACE_TONAL_HOVER)
+            } else {
+                col(theme::SURFACE_TONAL)
+            };
+            draw_filled_rounded(&mut pixmap, cx, cur_y, cancel_w, btn_h, 12.0 * scale, k_bg);
+            let (kb, kw, _) = self.shape_text(
+                ui.btn_cancel,
+                11.0 * scale,
+                15.0 * scale,
+                cancel_w - 8.0 * scale,
+                Weight::MEDIUM,
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &kb,
+                &mut pixmap,
+                cx + ((cancel_w - kw) * 0.5).max(4.0 * scale),
+                cur_y + 8.5 * scale,
+                theme::TEXT_PRIMARY,
+            );
+            targets.push(MenuHitTarget::Click {
+                rect: scaled_rect(cx, cur_y, cancel_w, btn_h, scale),
+                action: MenuAction::CancelClearAiMemory,
+            });
+        } else {
+            let clr_bg = if input.hovered_idx == Some(idx_counter) {
+                col(theme::SURFACE_TONAL_HOVER)
+            } else {
+                col(theme::SURFACE_TONAL)
+            };
+            draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, btn_h, 12.0 * scale, clr_bg);
+            let (cb, cw, _) = self.shape_text(
+                ui.btn_clear_memory,
+                11.0 * scale,
+                15.0 * scale,
+                inner_w - 12.0 * scale,
+                Weight::BOLD,
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &cb,
+                &mut pixmap,
+                x0 + ((inner_w - cw) * 0.5).max(6.0 * scale),
+                cur_y + 8.5 * scale,
+                theme::TEXT_PRIMARY,
+            );
+            targets.push(MenuHitTarget::Click {
+                rect: scaled_rect(x0, cur_y, inner_w, btn_h, scale),
+                action: MenuAction::ClearAiMemory,
+            });
         }
 
         CachedMenu {

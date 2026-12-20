@@ -1,8 +1,8 @@
 use super::memory::{
-    append_memory_turn, clip_text_chars, compact_memory_store, compose_system_with_summary,
-    format_ambient_user_memory, format_chat_reply_memory, generate_opencode_session_id,
-    load_memory_store, save_memory_store, scope_context_limits, should_carry_chat_context,
-    unix_now_secs, AiMemoryStore,
+    append_memory_turn_with_limits, clip_text_chars, compact_memory_store_with_ratio,
+    compose_system_with_summary, format_ambient_user_memory, format_chat_reply_memory,
+    generate_opencode_session_id, load_memory_store_with_limits, save_memory_store,
+    should_carry_chat_context, unix_now_secs, AiMemoryStore,
 };
 use super::protocol::{
     anthropic_messages_url, build_anthropic_messages, build_gemini_contents, build_openai_messages,
@@ -468,13 +468,23 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
     } = req.trigger
     {
         let now = unix_now_secs();
-        let store = if req.config.memory_turns > 0 {
-            load_memory_store("chat", req.config.memory_turns, req.config.memory_ttl_mins)
+        let mem_enabled = req.config.memory_enabled();
+        let max_turns = req.config.effective_memory_turns();
+        let (max_chars, max_summary_chars, compact_ratio) =
+            req.config.effective_context_limits("chat");
+        let store = if mem_enabled {
+            load_memory_store_with_limits(
+                "chat",
+                max_turns,
+                req.config.memory_ttl_mins,
+                max_chars,
+                max_summary_chars,
+                compact_ratio,
+            )
         } else {
             AiMemoryStore::default()
         };
-        let carry =
-            req.config.memory_turns > 0 && should_carry_chat_context(&store, &cwd, &command, now);
+        let carry = mem_enabled && should_carry_chat_context(&store, &cwd, &command, now);
         let history: &[ChatMessage] = if carry { &store.messages } else { &[] };
         let summary = if carry {
             Some(store.summary.as_str())
@@ -502,21 +512,23 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             summary,
             Some(sid.as_str()),
         );
-        if req.config.memory_turns > 0 {
+        if mem_enabled {
             if let Ok(ref r) = reply {
                 let ts = unix_now_secs();
                 if carry {
-                    append_memory_turn(
+                    append_memory_turn_with_limits(
                         "chat",
                         &user_prompt,
                         &format_chat_reply_memory(r, 2000),
-                        req.config.memory_turns,
+                        max_turns,
                         req.config.memory_ttl_mins,
                         1600,
                         2200,
+                        max_chars,
+                        max_summary_chars,
+                        compact_ratio,
                     );
                 } else {
-                    let (max_chars, max_summary_chars) = scope_context_limits("chat");
                     let mut fresh = AiMemoryStore {
                         session_id: sid.clone(),
                         summary: String::new(),
@@ -534,13 +546,14 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
                             },
                         ],
                     };
-                    compact_memory_store(
+                    compact_memory_store_with_ratio(
                         &mut fresh,
-                        req.config.memory_turns,
+                        max_turns,
                         req.config.memory_ttl_mins,
                         ts,
                         max_chars,
                         max_summary_chars,
+                        compact_ratio,
                     );
                     save_memory_store("chat", &fresh);
                 }
@@ -562,11 +575,18 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
     }
 
     if let AiTrigger::DiagnoseFollowUp { prompt } = req.trigger {
-        let store = if req.history.is_empty() && req.config.memory_turns > 0 {
-            Some(load_memory_store(
+        let mem_enabled = req.config.memory_enabled();
+        let max_turns = req.config.effective_memory_turns();
+        let (max_chars, max_summary_chars, compact_ratio) =
+            req.config.effective_context_limits("chat");
+        let store = if req.history.is_empty() && mem_enabled {
+            Some(load_memory_store_with_limits(
                 "chat",
-                req.config.memory_turns,
+                max_turns,
                 req.config.memory_ttl_mins,
+                max_chars,
+                max_summary_chars,
+                compact_ratio,
             ))
         } else {
             None
@@ -601,16 +621,19 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             summary_str,
             Some(sid.as_str()),
         );
-        if req.config.memory_turns > 0 {
+        if mem_enabled {
             if let Ok(ref r) = reply {
-                append_memory_turn(
+                append_memory_turn_with_limits(
                     "chat",
                     &prompt,
                     &format_chat_reply_memory(r, 2000),
-                    req.config.memory_turns,
+                    max_turns,
                     req.config.memory_ttl_mins,
                     1600,
                     2200,
+                    max_chars,
+                    max_summary_chars,
+                    compact_ratio,
                 );
             }
         }

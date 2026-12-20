@@ -1,9 +1,8 @@
 use super::{AiDialogAction, AiDialogState, AiDialogTurn, MenuPage, PetState, StateOutcome};
 use crate::core::ai::{
-    clip_text_chars, compact_memory_store, dedup_consecutive_ambient_pokes,
+    clip_text_chars, compact_memory_store_with_ratio, dedup_consecutive_ambient_pokes,
     format_ambient_reply_memory, format_chat_reply_memory, generate_opencode_session_id,
     unix_now_secs, AiMemoryStore, AiRequest, AiResult, AiTrigger, ChatMessage, ChatRole,
-    AMBIENT_CONTEXT_CHAR_BUDGET, AMBIENT_SUMMARY_MAX_CHARS, CHAT_CONTEXT_CHAR_BUDGET,
 };
 use crate::core::config::AiConfig;
 use crate::core::i18n::{
@@ -21,13 +20,15 @@ impl PetState {
     }
 
     pub fn load_ai_memory_store(&mut self, mut store: AiMemoryStore) {
-        compact_memory_store(
+        let (max_chars, max_summary, ratio) = self.config.ai.effective_context_limits("ambient");
+        compact_memory_store_with_ratio(
             &mut store,
-            self.config.ai.memory_turns,
+            self.config.ai.effective_memory_turns(),
             self.config.ai.memory_ttl_mins,
             unix_now_secs(),
-            AMBIENT_CONTEXT_CHAR_BUDGET,
-            AMBIENT_SUMMARY_MAX_CHARS,
+            max_chars,
+            max_summary,
+            ratio,
         );
         self.ai_history = store.messages;
         self.ai_summary = store.summary;
@@ -42,13 +43,15 @@ impl PetState {
             updated_at: self.ai_updated_at,
             messages: self.ai_history.clone(),
         };
-        compact_memory_store(
+        let (max_chars, max_summary, ratio) = self.config.ai.effective_context_limits("ambient");
+        compact_memory_store_with_ratio(
             &mut store,
-            self.config.ai.memory_turns,
+            self.config.ai.effective_memory_turns(),
             self.config.ai.memory_ttl_mins,
             unix_now_secs(),
-            AMBIENT_CONTEXT_CHAR_BUDGET,
-            AMBIENT_SUMMARY_MAX_CHARS,
+            max_chars,
+            max_summary,
+            ratio,
         );
         store
     }
@@ -64,13 +67,15 @@ impl PetState {
             updated_at: self.ai_updated_at,
             messages: std::mem::take(&mut self.ai_history),
         };
-        compact_memory_store(
+        let (max_chars, max_summary, ratio) = self.config.ai.effective_context_limits("ambient");
+        compact_memory_store_with_ratio(
             &mut store,
-            self.config.ai.memory_turns,
+            self.config.ai.effective_memory_turns(),
             self.config.ai.memory_ttl_mins,
             unix_now_secs(),
-            AMBIENT_CONTEXT_CHAR_BUDGET,
-            AMBIENT_SUMMARY_MAX_CHARS,
+            max_chars,
+            max_summary,
+            ratio,
         );
         self.ai_history = store.messages;
         self.ai_summary = store.summary;
@@ -360,7 +365,18 @@ impl PetState {
                     updated_at: ts,
                     messages: std::mem::take(&mut dlg.dialog_history),
                 };
-                compact_memory_store(&mut d_store, 12, 0, ts, CHAT_CONTEXT_CHAR_BUDGET, 0);
+                let (chat_max_chars, _, chat_ratio) =
+                    self.config.ai.effective_context_limits("chat");
+                let dlg_turns = self.config.ai.effective_memory_turns().max(12);
+                compact_memory_store_with_ratio(
+                    &mut d_store,
+                    dlg_turns,
+                    0,
+                    ts,
+                    chat_max_chars,
+                    0,
+                    chat_ratio,
+                );
                 dlg.dialog_history = d_store.messages;
                 if dlg.dialog_session_id.trim().is_empty() {
                     dlg.dialog_session_id = d_store.session_id;
@@ -477,7 +493,7 @@ impl PetState {
             }
             Ok(reply) => {
                 let mut save_mem = false;
-                if !res.is_test && self.config.ai.memory_turns > 0 {
+                if !res.is_test && self.config.ai.memory_enabled() {
                     let ts = unix_now_secs();
                     if res.user_prompt.starts_with("[poke") {
                         dedup_consecutive_ambient_pokes(&mut self.ai_history);

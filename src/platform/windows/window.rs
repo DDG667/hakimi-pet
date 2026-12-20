@@ -1,5 +1,6 @@
 use crate::core::ai::{
-    clear_all_memory, execute_ambient_request, load_memory_store, save_memory_store, AiResult,
+    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, save_memory_store,
+    AiResult,
 };
 use crate::core::config::{
     config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
@@ -197,10 +198,15 @@ pub fn run_daemon() -> Result<(), String> {
     let work_area = get_work_area();
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
     pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
-    pet.load_ai_memory_store(load_memory_store(
+    let (amb_max_chars, amb_max_summary, amb_ratio) =
+        pet.config.ai.effective_context_limits("ambient");
+    pet.load_ai_memory_store(load_memory_store_with_limits(
         "ambient",
-        pet.config.ai.memory_turns,
+        pet.config.ai.effective_memory_turns(),
         pet.config.ai.memory_ttl_mins,
+        amb_max_chars,
+        amb_max_summary,
+        amb_ratio,
     ));
     if pet.config.hw_monitor {
         pet.hw_status = query_hw_status();
@@ -878,7 +884,7 @@ unsafe extern "system" fn wnd_proc(
                         } else {
                             MenuAction::CycleAiModel
                         })),
-                        MenuAction::CycleAiMemoryTurns => Some(WinWheelHit::Action(if up {
+                        MenuAction::OpenAiMemory => Some(WinWheelHit::Action(if up {
                             MenuAction::CycleAiMemoryTurnsPrev
                         } else {
                             MenuAction::CycleAiMemoryTurns

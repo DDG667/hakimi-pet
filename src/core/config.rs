@@ -100,7 +100,11 @@ pub const AI_FORMAT_OPTIONS: &[&str] = &[
     "ollama",
 ];
 
-pub const AI_MEMORY_TURN_PRESETS: &[usize] = &[0, 4, 8, 12, 16, 20, 32, 50, 100];
+pub const AI_MEMORY_TURN_PRESETS: &[usize] = &[0, 8, 16, 32, 64, 128, 256];
+pub const AI_MEMORY_CONTEXT_PRESETS: &[usize] =
+    &[12_000, 24_000, 48_000, 96_000, 192_000, 384_000, 512_000];
+pub const AI_MEMORY_SUMMARY_PRESETS: &[usize] = &[800, 1_600, 3_200, 6_400, 12_000, 24_000, 32_000];
+pub const AI_MEMORY_COMPACT_RATIO_PRESETS: &[u8] = &[60, 70, 80, 90, 100];
 
 pub const AI_PROVIDERS: &[AiProviderPreset] = &[
     AiProviderPreset {
@@ -397,6 +401,10 @@ pub struct AiConfig {
     pub cooldown_sec: u64,
     pub poke_chance: f32,
     pub memory_turns: usize,
+    pub memory_unlimited: bool,
+    pub memory_context_chars: usize,
+    pub memory_summary_chars: usize,
+    pub memory_compact_ratio: u8,
     pub memory_ttl_mins: u64,
     pub react_to_poke: bool,
     pub react_to_media: bool,
@@ -419,6 +427,10 @@ impl Default for AiConfig {
             cooldown_sec: 45,
             poke_chance: 0.35,
             memory_turns: 8,
+            memory_unlimited: false,
+            memory_context_chars: 48_000,
+            memory_summary_chars: 1_600,
+            memory_compact_ratio: 80,
             memory_ttl_mins: 120,
             react_to_poke: true,
             react_to_media: true,
@@ -438,36 +450,95 @@ impl AiConfig {
         self.timeout_ms = self.timeout_ms.clamp(2_000, 60_000);
         self.cooldown_sec = self.cooldown_sec.clamp(10, 600);
         self.poke_chance = (self.poke_chance.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-        self.memory_turns = self.memory_turns.min(100);
+        self.memory_turns = self.memory_turns.min(500);
+        self.memory_context_chars = self.memory_context_chars.clamp(4_000, 512_000);
+        self.memory_summary_chars = self.memory_summary_chars.clamp(400, 32_000);
+        self.memory_compact_ratio = self.memory_compact_ratio.clamp(50, 100);
         self.memory_ttl_mins = self.memory_ttl_mins.min(10_080);
     }
 
-    pub fn cycle_memory_turns(&mut self, forward: bool) {
-        let cur = self.memory_turns;
-        let next = if let Some(idx) = AI_MEMORY_TURN_PRESETS.iter().position(|&v| v == cur) {
-            let len = AI_MEMORY_TURN_PRESETS.len();
-            let ni = if forward {
-                (idx + 1) % len
-            } else {
-                (idx + len - 1) % len
-            };
-            AI_MEMORY_TURN_PRESETS[ni]
-        } else if forward {
-            AI_MEMORY_TURN_PRESETS
-                .iter()
-                .copied()
-                .find(|&v| v > cur)
-                .unwrap_or(AI_MEMORY_TURN_PRESETS[0])
+    pub fn memory_enabled(&self) -> bool {
+        self.memory_unlimited || self.memory_turns > 0
+    }
+
+    pub fn effective_memory_turns(&self) -> usize {
+        if self.memory_unlimited {
+            usize::MAX
         } else {
-            AI_MEMORY_TURN_PRESETS
+            self.memory_turns
+        }
+    }
+
+    pub fn effective_context_limits(&self, scope: &str) -> (usize, usize, u8) {
+        if scope == "ambient" {
+            (
+                (self.memory_context_chars / 4).max(2_400),
+                (self.memory_summary_chars / 2).max(480),
+                self.memory_compact_ratio,
+            )
+        } else {
+            (
+                self.memory_context_chars,
+                self.memory_summary_chars,
+                self.memory_compact_ratio,
+            )
+        }
+    }
+
+    pub fn set_memory_turns_preset(&mut self, turns: Option<usize>) {
+        match turns {
+            Some(n) => {
+                self.memory_unlimited = false;
+                self.memory_turns = n;
+            }
+            None => {
+                self.memory_unlimited = true;
+                if self.memory_turns == 0 {
+                    self.memory_turns = 8;
+                }
+            }
+        }
+        self.clamp();
+    }
+
+    pub fn cycle_memory_turns(&mut self, forward: bool) {
+        let total = AI_MEMORY_TURN_PRESETS.len() + 1; // last slot is unlimited
+        if self.memory_unlimited {
+            if forward {
+                self.set_memory_turns_preset(Some(AI_MEMORY_TURN_PRESETS[0]));
+            } else {
+                self.set_memory_turns_preset(Some(*AI_MEMORY_TURN_PRESETS.last().unwrap()));
+            }
+            return;
+        }
+        let cur = self.memory_turns;
+        if let Some(idx) = AI_MEMORY_TURN_PRESETS.iter().position(|&v| v == cur) {
+            let ni = if forward {
+                (idx + 1) % total
+            } else {
+                (idx + total - 1) % total
+            };
+            if ni == AI_MEMORY_TURN_PRESETS.len() {
+                self.set_memory_turns_preset(None);
+            } else {
+                self.set_memory_turns_preset(Some(AI_MEMORY_TURN_PRESETS[ni]));
+            }
+        } else if forward {
+            match AI_MEMORY_TURN_PRESETS.iter().copied().find(|&v| v > cur) {
+                Some(v) => self.set_memory_turns_preset(Some(v)),
+                None => self.set_memory_turns_preset(None),
+            }
+        } else {
+            match AI_MEMORY_TURN_PRESETS
                 .iter()
                 .rev()
                 .copied()
                 .find(|&v| v < cur)
-                .unwrap_or(AI_MEMORY_TURN_PRESETS[AI_MEMORY_TURN_PRESETS.len() - 1])
-        };
-        self.memory_turns = next;
-        self.clamp();
+            {
+                Some(v) => self.set_memory_turns_preset(Some(v)),
+                None => self.set_memory_turns_preset(None),
+            }
+        }
     }
 
     pub fn is_opencode_endpoint(&self) -> bool {
@@ -1308,20 +1379,31 @@ mod tests {
         ai.model = "gemini-3.8-flash".to_string();
         assert_eq!(ai.resolved_protocol(), AiProtocol::Gemini);
 
-        ai.memory_turns = 200;
+        ai.memory_turns = 999;
+        ai.memory_context_chars = 999_999;
+        ai.memory_summary_chars = 99_999;
+        ai.memory_compact_ratio = 10;
         ai.memory_ttl_mins = 99_999;
         ai.clamp();
-        assert_eq!(ai.memory_turns, 100);
+        assert_eq!(ai.memory_turns, 500);
+        assert_eq!(ai.memory_context_chars, 512_000);
+        assert_eq!(ai.memory_summary_chars, 32_000);
+        assert_eq!(ai.memory_compact_ratio, 50);
         assert_eq!(ai.memory_ttl_mins, 10_080);
+        ai.set_memory_turns_preset(Some(256));
         ai.cycle_memory_turns(true);
+        assert!(ai.memory_unlimited);
+        assert_eq!(ai.effective_memory_turns(), usize::MAX);
+        ai.cycle_memory_turns(true);
+        assert!(!ai.memory_unlimited);
         assert_eq!(ai.memory_turns, 0);
         ai.cycle_memory_turns(false);
-        assert_eq!(ai.memory_turns, 100);
-        ai.memory_turns = 5;
+        assert!(ai.memory_unlimited);
+        ai.set_memory_turns_preset(Some(5));
         ai.cycle_memory_turns(true);
         assert_eq!(ai.memory_turns, 8);
         ai.cycle_memory_turns(false);
-        assert_eq!(ai.memory_turns, 4);
+        assert_eq!(ai.memory_turns, 0);
 
         ai.apply_provider_preset("zhipu-coding");
         assert_eq!(ai.provider, "zhipu-coding");

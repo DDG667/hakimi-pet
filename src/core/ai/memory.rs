@@ -23,11 +23,16 @@ pub struct ChatMessage {
     pub ts: u64,
 }
 
+#[cfg(test)]
 pub const AMBIENT_CONTEXT_CHAR_BUDGET: usize = 2_400;
+#[cfg(test)]
 pub const CHAT_CONTEXT_CHAR_BUDGET: usize = 48_000;
+#[cfg(test)]
 pub const AMBIENT_SUMMARY_MAX_CHARS: usize = 480;
+#[cfg(test)]
 pub const CHAT_SUMMARY_MAX_CHARS: usize = 1_600;
 
+#[cfg(test)]
 pub fn scope_context_limits(scope: &str) -> (usize, usize) {
     if scope == "ambient" {
         (AMBIENT_CONTEXT_CHAR_BUDGET, AMBIENT_SUMMARY_MAX_CHARS)
@@ -221,6 +226,7 @@ fn pair_valid_messages(messages: &[ChatMessage]) -> Vec<(ChatMessage, ChatMessag
     pairs
 }
 
+#[cfg(test)]
 pub fn compact_memory_store(
     store: &mut AiMemoryStore,
     max_turns: usize,
@@ -228,6 +234,26 @@ pub fn compact_memory_store(
     now_secs: u64,
     max_chars: usize,
     max_summary_chars: usize,
+) {
+    compact_memory_store_with_ratio(
+        store,
+        max_turns,
+        ttl_mins,
+        now_secs,
+        max_chars,
+        max_summary_chars,
+        100,
+    );
+}
+
+pub fn compact_memory_store_with_ratio(
+    store: &mut AiMemoryStore,
+    max_turns: usize,
+    ttl_mins: u64,
+    now_secs: u64,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
 ) {
     if max_turns == 0 {
         store.messages.clear();
@@ -250,17 +276,44 @@ pub fn compact_memory_store(
     }
 
     let pairs = pair_valid_messages(&store.messages);
+    let ratio = compact_ratio.clamp(50, 100) as usize;
+    let total_chars: usize = pairs
+        .iter()
+        .map(|(u, a)| u.content.chars().count() + a.content.chars().count())
+        .sum();
+    let trigger_chars = if max_chars == 0 {
+        0
+    } else {
+        (max_chars.saturating_mul(ratio) / 100).max(1)
+    };
+    let needs_compact = pairs.len() > max_turns || (max_chars > 0 && total_chars > trigger_chars);
+    let target_chars = if max_chars == 0 {
+        0
+    } else if ratio < 100 && needs_compact {
+        let target_ratio = ratio.saturating_sub(20).max(40);
+        (max_chars.saturating_mul(target_ratio) / 100)
+            .min(trigger_chars)
+            .max(1)
+    } else {
+        max_chars
+    };
+
     let mut kept_count = 0usize;
     let mut kept_chars = 0usize;
-    for (u, a) in pairs.iter().rev() {
-        let pair_chars = u.content.chars().count() + a.content.chars().count();
-        if kept_count == 0
-            || (kept_count < max_turns && (max_chars == 0 || kept_chars + pair_chars <= max_chars))
-        {
-            kept_count += 1;
-            kept_chars += pair_chars;
-        } else {
-            break;
+    if !needs_compact {
+        kept_count = pairs.len();
+    } else {
+        for (u, a) in pairs.iter().rev() {
+            let pair_chars = u.content.chars().count() + a.content.chars().count();
+            if kept_count == 0
+                || (kept_count < max_turns
+                    && (target_chars == 0 || kept_chars + pair_chars <= target_chars))
+            {
+                kept_count += 1;
+                kept_chars += pair_chars;
+            } else {
+                break;
+            }
         }
     }
 
@@ -444,21 +497,28 @@ fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
     }
 }
 
-fn load_memory_store_unlocked(scope: &str, max_turns: usize, ttl_mins: u64) -> AiMemoryStore {
+fn load_memory_store_unlocked(
+    scope: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+) -> AiMemoryStore {
     let path = ai_memory_path(scope);
     let now = unix_now_secs();
-    let (max_chars, max_summary_chars) = scope_context_limits(scope);
     let mut store = fs::read_to_string(&path)
         .ok()
         .and_then(|raw| serde_json::from_str::<AiMemoryStore>(&raw).ok())
         .unwrap_or_default();
-    compact_memory_store(
+    compact_memory_store_with_ratio(
         &mut store,
         max_turns,
         ttl_mins,
         now,
         max_chars,
         max_summary_chars,
+        compact_ratio,
     );
     store
 }
@@ -495,9 +555,36 @@ fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore) {
     }
 }
 
+#[cfg(test)]
 pub fn load_memory_store(scope: &str, max_turns: usize, ttl_mins: u64) -> AiMemoryStore {
+    let (max_chars, max_summary_chars) = scope_context_limits(scope);
+    load_memory_store_with_limits(
+        scope,
+        max_turns,
+        ttl_mins,
+        max_chars,
+        max_summary_chars,
+        100,
+    )
+}
+
+pub fn load_memory_store_with_limits(
+    scope: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+) -> AiMemoryStore {
     let _guard = acquire_memory_lock(scope);
-    load_memory_store_unlocked(scope, max_turns, ttl_mins)
+    load_memory_store_unlocked(
+        scope,
+        max_turns,
+        ttl_mins,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+    )
 }
 
 pub fn save_memory_store(scope: &str, store: &AiMemoryStore) {
@@ -505,6 +592,7 @@ pub fn save_memory_store(scope: &str, store: &AiMemoryStore) {
     save_memory_store_unlocked(scope, store);
 }
 
+#[cfg(test)]
 pub fn append_memory_turn(
     scope: &str,
     user_text: &str,
@@ -514,13 +602,47 @@ pub fn append_memory_turn(
     max_user_chars: usize,
     max_asst_chars: usize,
 ) -> AiMemoryStore {
+    let (max_chars, max_summary_chars) = scope_context_limits(scope);
+    append_memory_turn_with_limits(
+        scope,
+        user_text,
+        assistant_text,
+        max_turns,
+        ttl_mins,
+        max_user_chars,
+        max_asst_chars,
+        max_chars,
+        max_summary_chars,
+        100,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn append_memory_turn_with_limits(
+    scope: &str,
+    user_text: &str,
+    assistant_text: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_user_chars: usize,
+    max_asst_chars: usize,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+) -> AiMemoryStore {
     let _guard = acquire_memory_lock(scope);
-    let mut store = load_memory_store_unlocked(scope, max_turns, ttl_mins);
+    let mut store = load_memory_store_unlocked(
+        scope,
+        max_turns,
+        ttl_mins,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+    );
     if max_turns == 0 {
         return store;
     }
     let now = unix_now_secs();
-    let (max_chars, max_summary_chars) = scope_context_limits(scope);
     store.messages.push(ChatMessage {
         role: ChatRole::User,
         content: clip_text_chars(user_text, max_user_chars),
@@ -532,13 +654,14 @@ pub fn append_memory_turn(
         ts: now,
     });
     store.updated_at = now;
-    compact_memory_store(
+    compact_memory_store_with_ratio(
         &mut store,
         max_turns,
         ttl_mins,
         now,
         max_chars,
         max_summary_chars,
+        compact_ratio,
     );
     save_memory_store_unlocked(scope, &store);
     store

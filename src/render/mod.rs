@@ -90,6 +90,7 @@ impl Renderer {
                 pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
                 hovered_idx: pet.menu_hover,
                 ai_memory_used: pet.ai_memory_used_turns(),
+                confirm_clear_memory: pet.confirm_clear_memory,
                 update_status: &pet.update_status,
             };
             let m = self.text.get_menu(&input, monitor_scale);
@@ -258,6 +259,7 @@ impl Renderer {
                         pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
                         hovered_idx: pet.menu_hover,
                         ai_memory_used: pet.ai_memory_used_turns(),
+                        confirm_clear_memory: pet.confirm_clear_memory,
                         update_status: &pet.update_status,
                     };
                     let m = self.text.get_menu(&input, monitor_scale);
@@ -442,6 +444,22 @@ mod tests {
                 m_rgba.len(),
                 (mdl_frame.phys_w * mdl_frame.phys_h * 4) as usize
             );
+
+            // AiMemory: 1 back + 8 turns + 7 context + 7 summary + 5 ratio + 1 clear = 29 (30 when confirming)
+            pet.menu_page = MenuPage::AiMemory;
+            pet.confirm_clear_memory = false;
+            let mem_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(mem_frame.menu_targets.len(), 29);
+            let mem_rgba = renderer.render_frame(&pet, &mem_frame, 1.6, 0);
+            assert_eq!(
+                mem_rgba.len(),
+                (mem_frame.phys_w * mem_frame.phys_h * 4) as usize
+            );
+
+            pet.confirm_clear_memory = true;
+            let mem_confirm_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(mem_confirm_frame.menu_targets.len(), 30);
+            pet.confirm_clear_memory = false;
         }
 
         // Verify AI Diagnosis Dialog across all 4 languages (Markdown + follow-up drawer + multi-turn + loading)

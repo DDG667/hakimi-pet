@@ -333,6 +333,47 @@ fn compact_memory_store_enforces_budget_summary_and_sliding_ttl() {
 }
 
 #[test]
+fn unlimited_turns_compacts_when_reaching_context_ratio() {
+    let now = 20_000u64;
+    let mut store = AiMemoryStore {
+        session_id: "ses_inf".to_string(),
+        summary: String::new(),
+        updated_at: now,
+        messages: (0..10)
+            .flat_map(|i| {
+                [
+                    ChatMessage {
+                        role: ChatRole::User,
+                        content: format!("question {i}: {}", "u".repeat(90)),
+                        ts: now - 100 + i as u64,
+                    },
+                    ChatMessage {
+                        role: ChatRole::Assistant,
+                        content: format!("answer {i}: {}", "a".repeat(90)),
+                        ts: now - 100 + i as u64,
+                    },
+                ]
+            })
+            .collect(),
+    };
+    // 10 turns * ~200 chars = ~2000 chars. With max_chars=2400 and ratio=80% (trigger=1920),
+    // unlimited turns (usize::MAX) should trigger compaction down to ~60% (1440 chars) and populate summary.
+    compact_memory_store_with_ratio(&mut store, usize::MAX, 120, now, 2_400, 600, 80);
+    let total_chars: usize = store
+        .messages
+        .iter()
+        .map(|m| m.content.chars().count())
+        .sum();
+    assert!(
+        total_chars <= 1_440,
+        "expected compacted chars <= 1440 (60% headroom target), got {total_chars}"
+    );
+    assert!(store.messages.len() >= 2 && store.messages.len() < 20);
+    assert!(!store.summary.is_empty());
+    assert!(store.summary.chars().count() <= 600);
+}
+
+#[test]
 fn context_isolation_poke_dedup_and_role_merging_work() {
     let now = 5_000u64;
     let store = AiMemoryStore {
