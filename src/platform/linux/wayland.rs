@@ -1189,7 +1189,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for App {
             zwlr_foreign_toplevel_handle_v1::Event::State { state: raw } => {
                 let mut activated = false;
                 let mut fullscreen = false;
-                for chunk in raw.chunks_exact(4) {
+                for chunk in raw.as_chunks::<4>().0 {
                     let val = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                     if val == 2 {
                         activated = true;

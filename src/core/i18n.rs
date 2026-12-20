@@ -488,8 +488,13 @@ pub fn pick_localized_quip(
         );
     }
     if poke_streak == 4 || poke_streak == 5 {
+        let mood = if fastrand::bool() {
+            Mood::Shock
+        } else {
+            Mood::Cry
+        };
         return (
-            Mood::Shock,
+            mood,
             match lang {
                 Language::ZhCn => "哇哇别连点啦！毛都要被你撸炸了，先歇会儿，喵！".to_string(),
                 Language::ZhTw => "哇哇別連點啦！毛都要被你擼炸了，先歇會兒，喵！".to_string(),
@@ -526,7 +531,7 @@ pub fn pick_localized_quip(
     }
 
     let hw_str = format_hw_summary(lang, hw);
-    let quips: [(Mood, String); 9] = match lang {
+    let quips: [(Mood, String); 15] = match lang {
         Language::ZhCn => [
             (Mood::Wink, format!("戳我干嘛？当前 {hw_str}，还挺稳的嘛，喵~")),
             (Mood::Stare, "别光顾着戳猫，刚才敲的代码编译过了没，喵？".to_string()),
@@ -537,6 +542,12 @@ pub fn pick_localized_quip(
             (Mood::Angry, "再戳本猫就要咬你光标了啊！长按可以拖我去别处，喵！".to_string()),
             (Mood::Sweat, "窗口滑这么快，本猫在角落里都要晕车了，喵...".to_string()),
             (Mood::Sparkle, format!("巡检报告：{hw_str}。右键可以打开设置卡片调参数哦，喵~")),
+            (Mood::Think, "嗯哼…在想你下一行代码会不会又写出新 Bug 呢，喵~".to_string()),
+            (Mood::Shy, "干、干嘛一直戳本猫啦…怪不好意思的，喵…".to_string()),
+            (Mood::Cry, "呜呜…写不出代码也别拿本猫出气嘛，喵…".to_string()),
+            (Mood::Yawn, "哈啊——稍微有点困了呢，你也别太肝啦，喵~".to_string()),
+            (Mood::Love, "给认真写代码的你比个心！今天也辛苦啦，喵~".to_string()),
+            (Mood::Coffee, "端杯热咖啡续续命，记得起身伸个懒腰喝口水哦，喵~".to_string()),
         ],
         Language::ZhTw => [
             (Mood::Wink, format!("戳我幹嘛？目前 {hw_str}，還挺穩的嘛，喵~")),
@@ -548,6 +559,12 @@ pub fn pick_localized_quip(
             (Mood::Angry, "再戳本貓就要咬你游標了啊！長按可以拖我去別處，喵！".to_string()),
             (Mood::Sweat, "視窗滑這麼快，本貓在角落裡都要暈車了，喵...".to_string()),
             (Mood::Sparkle, format!("巡檢報告：{hw_str}。右鍵可以打開設定卡片調參數喔，喵~")),
+            (Mood::Think, "嗯哼…在想你下一行程式碼會不會又寫出新 Bug 呢，喵~".to_string()),
+            (Mood::Shy, "幹、幹嘛一直戳本貓啦…怪不好意思的，喵…".to_string()),
+            (Mood::Cry, "嗚嗚…寫不出程式碼也別拿本貓出氣嘛，喵…".to_string()),
+            (Mood::Yawn, "哈啊——稍微有點睏了呢，你也別太肝啦，喵~".to_string()),
+            (Mood::Love, "給認真寫程式碼的你比個心！今天也辛苦啦，喵~".to_string()),
+            (Mood::Coffee, "端杯熱咖啡續續命，記得起身伸個懶腰喝口水喔，喵~".to_string()),
         ],
         Language::En => [
             (Mood::Wink, format!("Why poke me? {hw_str} — running smooth, nya~")),
@@ -559,6 +576,12 @@ pub fn pick_localized_quip(
             (Mood::Angry, "Poke me again and I'll nibble your cursor! Hold to drag me, nya!".to_string()),
             (Mood::Sweat, "Windows flying so fast I'm getting dizzy in the corner, nya...".to_string()),
             (Mood::Sparkle, format!("Status report: {hw_str}. Right-click to open Settings, nya~")),
+            (Mood::Think, "Hmm... wondering if your next line of code will summon a new bug, nya~".to_string()),
+            (Mood::Shy, "H-hey, why do you keep poking me like that... it's embarrassing, nya...".to_string()),
+            (Mood::Cry, "Sniffle... don't take your bugs out on poor little me, nya...".to_string()),
+            (Mood::Yawn, "*Yaaawn*... getting a bit drowsy — don't overwork yourself, nya~".to_string()),
+            (Mood::Love, "Sending you a big heart for working so hard today, nya~".to_string()),
+            (Mood::Coffee, "Sipping a hot coffee — remember to stretch and hydrate too, nya~".to_string()),
         ],
         Language::Ja => [
             (Mood::Wink, format!("つついてどうしたにゃ？{hw_str}、快調だにゃ〜")),
@@ -570,6 +593,12 @@ pub fn pick_localized_quip(
             (Mood::Angry, "またつついたらカーソル噛むにゃ！長押しで移動できるにゃ！".to_string()),
             (Mood::Sweat, "ウィンドウ速すぎて隅っこで画面酔いしそうにゃ…".to_string()),
             (Mood::Sparkle, format!("点検報告：{hw_str}。右クリックで設定カードが開くにゃ〜")),
+            (Mood::Think, "んー…次のコードでまた新しいバグ生まないか考え中にゃ〜".to_string()),
+            (Mood::Shy, "な、なんでそんなにつつくのにゃ…ちょっと照れるにゃ…".to_string()),
+            (Mood::Cry, "うぅ…バグが出ても猫に八つ当たりしないでにゃ…".to_string()),
+            (Mood::Yawn, "ふぁぁ…ちょっと眠くなってきたにゃ、無理しすぎないでにゃ〜".to_string()),
+            (Mood::Love, "頑張ってるキミにハート送るにゃ！今日もお疲れさまにゃ〜".to_string()),
+            (Mood::Coffee, "ホットコーヒーで一息ついてるにゃ、キミも少し休憩してにゃ〜".to_string()),
         ],
     };
     let idx = fastrand::usize(..quips.len());

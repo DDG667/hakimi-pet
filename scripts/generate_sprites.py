@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 """
-Generate 12 crisp, unified-scale transparent expression/pose sprites for hakimi-pet:
-  - wink.png    (happy wink :3)
-  - stare.png   (deadpan judging stare)
-  - angry.png   (fierce cat-eared anger)
-  - sweat.png   (stare + anime sweatdrop + gloom lines)
-  - sparkle.png (wink + glowing 4-point cosmic stars)
-  - sleepy.png  (peaceful closed eyes + floating Zzz)
-  - peace.png   (smug V peace sign + tiny fang)
-  - shock.png   (hands on cheeks startled panic)
-  - paw.png     (playful cat-paw nyaa wave)
-  - drag.png    (dangling scruff-dragged pose)
-  - laugh.png   (teasing giggle)
-  - music.png   (vibing with headphones)
+Generate 18 moods / 20 crisp, unified-scale transparent expression/pose sprites for hakimi-pet:
+  - wink.png      (happy wink :3)
+  - stare.png     (deadpan judging stare)
+  - angry.png     (fierce cat-eared anger)
+  - sweat.png     (stare + anime sweatdrop + gloom lines)
+  - sweat_2.png   (native drawn head-scratching sweatdrop + wry smile)
+  - sparkle.png   (wink + glowing 4-point cosmic stars)
+  - sparkle_2.png (native drawn starry eyes + clasped hands + golden sparkles)
+  - sleepy.png    (peaceful closed eyes + floating Zzz)
+  - peace.png     (smug V peace sign + tiny fang)
+  - shock.png     (hands on cheeks startled panic)
+  - paw.png       (playful cat-paw nyaa wave)
+  - drag.png      (dangling scruff-dragged pose)
+  - laugh.png     (teasing giggle)
+  - music.png     (vibing with headphones)
+  - think.png     (finger poking cheek thinking pout)
+  - shy.png       (blushing index fingers poking together)
+  - cry.png       (teary eyes + droopy ears + little fists)
+  - yawn.png      (sleepy teary eyes + hand covering yawn)
+  - love.png      (hands forming heart over chest)
+  - coffee.png    (holding steaming starry coffee mug)
 """
 from collections import deque
 import math
@@ -35,6 +43,14 @@ SRC_DRAG = os.path.join(RAW_DIR, "drag.png")
 SRC_ANGRY = os.path.join(RAW_DIR, "angry.png")
 SRC_LAUGH = os.path.join(RAW_DIR, "laugh.png")
 SRC_MUSIC = os.path.join(RAW_DIR, "music.png")
+SRC_SWEAT = os.path.join(RAW_DIR, "sweat.jpg")
+SRC_SPARKLE = os.path.join(RAW_DIR, "sparkle.jpg")
+SRC_THINK = os.path.join(RAW_DIR, "think.jpg")
+SRC_SHY = os.path.join(RAW_DIR, "shy.jpg")
+SRC_CRY = os.path.join(RAW_DIR, "cry.jpg")
+SRC_YAWN = os.path.join(RAW_DIR, "yawn.jpg")
+SRC_LOVE = os.path.join(RAW_DIR, "love.jpg")
+SRC_COFFEE = os.path.join(RAW_DIR, "coffee.jpg")
 
 FONT_BOLD = "/usr/share/fonts/gsfonts/NimbusSansNarrow-Bold.otf"
 if not os.path.exists(FONT_BOLD):
@@ -143,21 +159,114 @@ def strip_white_sticker_border(im):
     return Image.fromarray(arr, mode="RGBA")
 
 
-def load_cropped(path, target_h=445, clean_bg=False, strip_white=False, crop_bottom_ratio=1.0):
+def remove_black_bg(im: Image.Image) -> Image.Image:
+    """Remove solid black (#000000) JPG background, interior black cavities, and dark edge halos."""
+    arr = np.array(im.convert("RGBA"))
+    h, w = arr.shape[:2]
+    rgb = arr[:, :, :3]
+    maxc = rgb.max(axis=2)
+
+    # 1) Exterior flood-fill from image borders through dark pixels (maxc <= 18)
+    is_ext_bg = maxc <= 18
+    bg_mask = np.zeros((h, w), dtype=bool)
+    q = deque()
+    for x in range(w):
+        for y in (0, h - 1):
+            if is_ext_bg[y, x] and not bg_mask[y, x]:
+                bg_mask[y, x] = True
+                q.append((y, x))
+    for y in range(h):
+        for x in (0, w - 1):
+            if is_ext_bg[y, x] and not bg_mask[y, x]:
+                bg_mask[y, x] = True
+                q.append((y, x))
+    while q:
+        cy, cx = q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not bg_mask[ny, nx] and is_ext_bg[ny, nx]:
+                bg_mask[ny, nx] = True
+                q.append((ny, nx))
+
+    # 2) Interior pure-black cavities (between hair strands, arms/torso, twin buns, floating stars)
+    # Require area >= 30 and at least one pixel with maxc <= 4 so navy outfit & lashes stay safe.
+    cav_cand = (maxc <= 12) & (~bg_mask)
+    visited_cav = np.zeros((h, w), dtype=bool)
+    expand_q = deque()
+    ys_c, xs_c = np.where(cav_cand)
+    for sy, sx in zip(ys_c.tolist(), xs_c.tolist()):
+        if visited_cav[sy, sx]:
+            continue
+        comp = []
+        has_pure_black = False
+        cq = deque([(sy, sx)])
+        visited_cav[sy, sx] = True
+        while cq:
+            cy, cx = cq.popleft()
+            comp.append((cy, cx))
+            if maxc[cy, cx] <= 4:
+                has_pure_black = True
+            for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                if 0 <= ny < h and 0 <= nx < w and not visited_cav[ny, nx] and cav_cand[ny, nx]:
+                    visited_cav[ny, nx] = True
+                    cq.append((ny, nx))
+        if len(comp) >= 30 and has_pure_black:
+            for cy, cx in comp:
+                bg_mask[cy, cx] = True
+                expand_q.append((cy, cx))
+
+    # Expand marked interior cavities out to maxc <= 18 to match exterior mask boundary
+    while expand_q:
+        cy, cx = expand_q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not bg_mask[ny, nx] and is_ext_bg[ny, nx]:
+                bg_mask[ny, nx] = True
+                expand_q.append((ny, nx))
+
+    # 3) Anti-aliased edge de-fringing: smooth alpha ramp + un-darken RGB against black
+    dilated = bg_mask.copy()
+    for _ in range(4):
+        up = np.pad(dilated[1:, :], ((0, 1), (0, 0)), constant_values=False)
+        dn = np.pad(dilated[:-1, :], ((1, 0), (0, 0)), constant_values=False)
+        lt = np.pad(dilated[:, 1:], ((0, 0), (0, 1)), constant_values=False)
+        rt = np.pad(dilated[:, :-1], ((0, 0), (1, 0)), constant_values=False)
+        dilated = dilated | up | dn | lt | rt
+
+    edge_band = dilated & (~bg_mask) & (maxc < 64)
+    ey, ex = np.where(edge_band)
+    if len(ey) > 0:
+        a = np.clip((maxc[ey, ex].astype(np.float32) - 10.0) / 54.0, 0.0, 1.0)
+        zero_mask = a <= 0.05
+        bg_mask[ey[zero_mask], ex[zero_mask]] = True
+
+        keep = ~zero_mask
+        ky, kx, ka = ey[keep], ex[keep], a[keep]
+        arr[ky, kx, 3] = np.round(ka * 255.0).astype(np.uint8)
+        denom = np.maximum(ka, 0.25)[:, None]
+        arr[ky, kx, :3] = np.clip(arr[ky, kx, :3].astype(np.float32) / denom, 0.0, 255.0).astype(np.uint8)
+
+    arr[bg_mask, 3] = 0
+    return Image.fromarray(arr, mode="RGBA")
+
+
+def load_cropped(path, target_h=445, clean_bg=False, strip_white=False, strip_black=False, crop_bottom_ratio=1.0):
     im = Image.open(path).convert("RGBA")
     if clean_bg:
         im = clean_stare_bg(im)
     if strip_white:
         im = strip_white_sticker_border(im)
+    if strip_black:
+        im = remove_black_bg(im)
     bbox = im.getbbox()
     if bbox:
         im = im.crop(bbox)
     if crop_bottom_ratio < 1.0:
         im = im.crop((0, 0, im.width, int(im.height * crop_bottom_ratio)))
-    scale = target_h / float(im.height)
-    im = im.resize((max(1, int(im.width * scale)), target_h), Image.Resampling.LANCZOS)
+    scale = min(target_h / float(im.height), (CANVAS_H - 4) / float(im.width))
+    new_w = max(1, int(round(im.width * scale)))
+    new_h = max(1, int(round(im.height * scale)))
+    im = im.resize((new_w, new_h), Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", (CANVAS_H, CANVAS_H), (0, 0, 0, 0))
-    px = (CANVAS_H - im.width) // 2
+    px = max(0, (CANVAS_H - im.width) // 2)
     py = CANVAS_H - im.height - 10
     canvas.alpha_composite(im, (px, py))
     return canvas
@@ -223,7 +332,7 @@ def tint_rgba(im, r_mul, g_mul, b_mul, sat=1.0):
 def save_out(im, name):
     out = im.resize((OUT_H, OUT_H), Image.Resampling.LANCZOS)
     path = os.path.join(SPRITE_DIR, name)
-    out.save(path)
+    out.save(path, optimize=True, compress_level=9)
     print(f"Generated {path}")
     return out
 
@@ -239,6 +348,14 @@ def main():
     base_angry = load_cropped(SRC_ANGRY, 445, crop_bottom_ratio=0.82)
     base_laugh = load_cropped(SRC_LAUGH, 445, crop_bottom_ratio=0.82)
     base_music = load_cropped(SRC_MUSIC, 445, crop_bottom_ratio=0.82)
+    base_sweat_2 = load_cropped(SRC_SWEAT, 445, strip_black=True, crop_bottom_ratio=0.86)
+    base_sparkle_2 = load_cropped(SRC_SPARKLE, 445, strip_black=True, crop_bottom_ratio=0.86)
+    base_think = load_cropped(SRC_THINK, 445, strip_black=True, crop_bottom_ratio=0.86)
+    base_shy = load_cropped(SRC_SHY, 445, strip_black=True, crop_bottom_ratio=0.88)
+    base_cry = load_cropped(SRC_CRY, 445, strip_black=True, crop_bottom_ratio=0.86)
+    base_yawn = load_cropped(SRC_YAWN, 445, strip_black=True, crop_bottom_ratio=0.86)
+    base_love = load_cropped(SRC_LOVE, 445, strip_black=True, crop_bottom_ratio=0.88)
+    base_coffee = load_cropped(SRC_COFFEE, 445, strip_black=True, crop_bottom_ratio=0.86)
 
     im_wink = save_out(base_wink, "wink.png")
     im_stare = save_out(base_stare, "stare.png")
@@ -254,6 +371,7 @@ def main():
     sweat = Image.alpha_composite(sweat, gloom)
     sweat = draw_sweatdrop(sweat, 408, 148, scale=0.92)
     im_sweat = save_out(sweat, "sweat.png")
+    im_sweat_2 = save_out(base_sweat_2, "sweat_2.png")
 
     sparkle = tint_rgba(base_wink, 1.04, 1.04, 1.05, sat=1.12)
     sp = Image.new("RGBA", sparkle.size, (0, 0, 0, 0))
@@ -274,6 +392,7 @@ def main():
     sparkle = Image.alpha_composite(sparkle, glow)
     sparkle = Image.alpha_composite(sparkle, sp)
     im_sparkle = save_out(sparkle, "sparkle.png")
+    im_sparkle_2 = save_out(base_sparkle_2, "sparkle_2.png")
 
     sleepy = tint_rgba(base_sleepy, 0.92, 0.94, 1.06, sat=0.88)
     zl = Image.new("RGBA", sleepy.size, (0, 0, 0, 0))
@@ -296,14 +415,36 @@ def main():
     im_drag = save_out(base_drag, "drag.png")
     im_laugh = save_out(base_laugh, "laugh.png")
     im_music = save_out(base_music, "music.png")
+    im_think = save_out(base_think, "think.png")
+    im_shy = save_out(base_shy, "shy.png")
+    im_cry = save_out(base_cry, "cry.png")
+    im_yawn = save_out(base_yawn, "yawn.png")
+    im_love = save_out(base_love, "love.png")
+    im_coffee = save_out(base_coffee, "coffee.png")
 
-    # 4x3 QC contact sheet
-    sheet = Image.new("RGBA", (OUT_H * 4, OUT_H * 3), (24, 20, 42, 255))
-    all_imgs = [im_wink, im_stare, im_angry, im_sweat, im_sparkle, im_sleepy, im_peace, im_shock, im_paw, im_drag, im_laugh, im_music]
+    # 5x4 QC contact sheet covering all 20 sprites (18 moods)
+    sheet = Image.new("RGBA", (OUT_H * 5, OUT_H * 4), (24, 20, 42, 255))
+    all_imgs = [
+        im_wink, im_stare, im_angry, im_sweat, im_sweat_2,
+        im_sparkle, im_sparkle_2, im_sleepy, im_peace, im_shock,
+        im_paw, im_drag, im_laugh, im_music, im_think,
+        im_shy, im_cry, im_yawn, im_love, im_coffee,
+    ]
     for idx, im in enumerate(all_imgs):
-        sheet.alpha_composite(im, ((idx % 4) * OUT_H, (idx // 4) * OUT_H))
+        sheet.alpha_composite(im, ((idx % 5) * OUT_H, (idx // 5) * OUT_H))
     sheet.save("/tmp/hakimi_sprites_qc.png")
-    print("Saved 4x3 QC sheet to /tmp/hakimi_sprites_qc.png")
+    print("Saved 5x4 QC sheet to /tmp/hakimi_sprites_qc.png")
+
+    # Dual-background QC preview comparing new 4 sprites + wink on dark & light backgrounds
+    compare = [im_wink, im_cry, im_yawn, im_love, im_coffee]
+    dual = Image.new("RGBA", (OUT_H * len(compare), OUT_H * 2), (26, 29, 44, 255))
+    light_band = Image.new("RGBA", (OUT_H * len(compare), OUT_H), (232, 236, 244, 255))
+    dual.paste(light_band, (0, OUT_H))
+    for i, im in enumerate(compare):
+        dual.alpha_composite(im, (i * OUT_H, 0))
+        dual.alpha_composite(im, (i * OUT_H, OUT_H))
+    dual.save("/tmp/hakimi_new4_qc.png")
+    print("Saved dual-bg QC sheet to /tmp/hakimi_new4_qc.png")
 
 
 if __name__ == "__main__":

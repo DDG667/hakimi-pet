@@ -361,7 +361,7 @@ where
                 .and_then(|b| b.member("PropertiesChanged"))
                 .and_then(|b| b.add_arg("org.mpris.MediaPlayer2.Player"))
             {
-                let _ = dbus.add_match_rule(rule1.build().into());
+                let _ = dbus.add_match_rule(rule1.build());
             }
 
             if let Ok(rule2) = MatchRule::builder()
@@ -370,7 +370,7 @@ where
                 .and_then(|b| b.interface("org.freedesktop.DBus"))
                 .and_then(|b| b.member("NameOwnerChanged"))
             {
-                let _ = dbus.add_match_rule(rule2.build().into());
+                let _ = dbus.add_match_rule(rule2.build());
             }
 
             let iter = MessageIterator::from(&conn);

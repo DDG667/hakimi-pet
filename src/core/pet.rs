@@ -106,6 +106,7 @@ pub struct PetState {
     pub started_at: Instant,
     pub config: AppConfig,
     pub current_mood: Mood,
+    pub mood_variant_seed: u64,
     pub stealth: bool,
     pub dragging: bool,
     pub media_playing: bool,
@@ -151,6 +152,7 @@ impl PetState {
             started_at: now,
             config: cfg,
             current_mood: Mood::Wink,
+            mood_variant_seed: fastrand::u64(..),
             stealth: false,
             dragging: false,
             media_playing: false,
@@ -235,9 +237,13 @@ impl PetState {
     pub fn set_mood(&mut self, mood: Mood) {
         if self.stealth {
             self.current_mood = Mood::Sleepy;
+            self.mood_variant_seed = 0;
         } else {
             if self.current_mood != mood {
+                self.mood_variant_seed = fastrand::u64(..);
                 self.trigger_bounce();
+            } else {
+                self.mood_variant_seed = self.mood_variant_seed.wrapping_add(1);
             }
             self.current_mood = mood;
         }
@@ -692,7 +698,7 @@ impl PetState {
         if let Some(gpu) = hw.gpu_temp {
             let ready = self
                 .last_gpu_alert
-                .map_or(true, |t| now.duration_since(t) >= cooldown);
+                .is_none_or(|t| now.duration_since(t) >= cooldown);
             if gpu >= self.config.gpu_alert_temp && ready {
                 self.last_gpu_alert = Some(now);
                 return self.show_message(msg_gpu_hot(self.lang(), gpu), Mood::Angry, 7);
@@ -702,7 +708,7 @@ impl PetState {
         if let Some(ram) = hw.ram_pct {
             let ready = self
                 .last_ram_alert
-                .map_or(true, |t| now.duration_since(t) >= cooldown);
+                .is_none_or(|t| now.duration_since(t) >= cooldown);
             if ram >= self.config.ram_alert_pct && ready {
                 self.last_ram_alert = Some(now);
                 return self.show_message(msg_ram_high(self.lang(), ram), Mood::Sweat, 7);
@@ -718,7 +724,9 @@ impl PetState {
             if now >= end {
                 self.pomodoro_end = None;
                 if !self.stealth {
-                    return self.show_message(msg_pomo_done(self.lang()), Mood::Sparkle, 8);
+                    let done_moods = [Mood::Sparkle, Mood::Coffee, Mood::Love];
+                    let mood = done_moods[fastrand::usize(..done_moods.len())];
+                    return self.show_message(msg_pomo_done(self.lang()), mood, 8);
                 }
             }
         }
@@ -732,14 +740,19 @@ impl PetState {
             let (hour, min) = local_hour_minute();
             let late_night = (hour == 0 && min >= 30) || (1..=4).contains(&hour);
             if late_night {
-                let ready = self.last_late_night_alert.map_or(true, |t| {
+                let ready = self.last_late_night_alert.is_none_or(|t| {
                     now.duration_since(t) >= Duration::from_secs(LATE_NIGHT_COOLDOWN_SEC)
                 });
                 if ready {
                     self.last_late_night_alert = Some(now);
+                    let night_mood = if fastrand::bool() {
+                        Mood::Sleepy
+                    } else {
+                        Mood::Yawn
+                    };
                     return self.show_message(
                         msg_late_night(self.lang(), hour, min),
-                        Mood::Sleepy,
+                        night_mood,
                         7,
                     );
                 }
@@ -1324,5 +1337,19 @@ mod tests {
 
         pet.trigger_bounce();
         assert_eq!(pet.next_animation_delay(), Duration::from_millis(16));
+    }
+
+    #[test]
+    fn mood_variant_seed_cycles_and_stealth_pins_zero() {
+        let mut pet = PetState::new(16, 12, false, AppConfig::default());
+        pet.set_mood(Mood::Sweat);
+        let first = pet.mood_variant_seed;
+        pet.set_mood(Mood::Sweat);
+        let second = pet.mood_variant_seed;
+        assert_ne!(first % 2, second % 2);
+
+        pet.enter_stealth();
+        assert_eq!(pet.current_mood, Mood::Sleepy);
+        assert_eq!(pet.mood_variant_seed, 0);
     }
 }

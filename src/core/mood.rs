@@ -17,6 +17,12 @@ pub enum Mood {
     Drag,
     Laugh,
     Music,
+    Think,
+    Shy,
+    Cry,
+    Yawn,
+    Love,
+    Coffee,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,7 +32,7 @@ pub enum BubbleStyle {
     Angry,
 }
 
-pub const ALL_MOODS: [Mood; 12] = [
+pub const ALL_MOODS: [Mood; 18] = [
     Mood::Wink,
     Mood::Stare,
     Mood::Angry,
@@ -39,14 +45,25 @@ pub const ALL_MOODS: [Mood; 12] = [
     Mood::Drag,
     Mood::Laugh,
     Mood::Music,
+    Mood::Think,
+    Mood::Shy,
+    Mood::Cry,
+    Mood::Yawn,
+    Mood::Love,
+    Mood::Coffee,
 ];
 
-pub const AWAKE_IDLE_MOODS: [Mood; 5] = [
+pub const AWAKE_IDLE_MOODS: [Mood; 10] = [
     Mood::Wink,
     Mood::Paw,
     Mood::Peace,
-    Mood::Wink,
+    Mood::Think,
+    Mood::Sparkle,
     Mood::Stare,
+    Mood::Shy,
+    Mood::Love,
+    Mood::Coffee,
+    Mood::Yawn,
 ];
 
 impl Mood {
@@ -64,6 +81,12 @@ impl Mood {
             Mood::Drag => "drag",
             Mood::Laugh => "laugh",
             Mood::Music => "music",
+            Mood::Think => "think",
+            Mood::Shy => "shy",
+            Mood::Cry => "cry",
+            Mood::Yawn => "yawn",
+            Mood::Love => "love",
+            Mood::Coffee => "coffee",
         }
     }
 
@@ -99,6 +122,12 @@ impl FromStr for Mood {
             "drag" => Ok(Mood::Drag),
             "laugh" => Ok(Mood::Laugh),
             "music" => Ok(Mood::Music),
+            "think" => Ok(Mood::Think),
+            "shy" => Ok(Mood::Shy),
+            "cry" => Ok(Mood::Cry),
+            "yawn" => Ok(Mood::Yawn),
+            "love" => Ok(Mood::Love),
+            "coffee" => Ok(Mood::Coffee),
             other => Err(format!("unknown mood: {other}")),
         }
     }

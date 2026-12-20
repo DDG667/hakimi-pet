@@ -210,10 +210,8 @@ fn read_hwmon_temps() -> (Option<i32>, Option<i32>) {
                     }
                 }
             }
-            "k10temp" | "coretemp" | "zenpower" => {
-                if cpu_temp.is_none() {
-                    cpu_temp = read_temp1_celsius(&dir);
-                }
+            "k10temp" | "coretemp" | "zenpower" if cpu_temp.is_none() => {
+                cpu_temp = read_temp1_celsius(&dir);
             }
             _ => {}
         }

@@ -41,7 +41,7 @@ impl Renderer {
         }
 
         let av = pet.avatar_size();
-        self.sprites.ensure_scale(av, monitor_scale);
+        self.sprites.set_target_size(av, monitor_scale);
 
         let bubble_size = pet
             .bubble
@@ -124,7 +124,10 @@ impl Renderer {
         }
 
         // 2. Avatar sprite with squash-and-stretch + drag/music tilt
-        if let Some(sprite) = self.sprites.get(pet.current_mood) {
+        if let Some(sprite) = self
+            .sprites
+            .get_or_load(pet.current_mood, pet.mood_variant_seed)
+        {
             let av = pet.avatar_size();
             let float_headroom = frame.layout.avatar_rect.h - av;
             let ax = ((frame.layout.avatar_visual_x as f64) * monitor_scale) as f32;
@@ -210,7 +213,12 @@ impl Renderer {
 #[inline]
 pub fn copy_rgba_to_bgra(src_rgba: &[u8], dst_bgra: &mut [u8]) {
     debug_assert_eq!(src_rgba.len(), dst_bgra.len());
-    for (src, dst) in src_rgba.chunks_exact(4).zip(dst_bgra.chunks_exact_mut(4)) {
+    for (src, dst) in src_rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst_bgra.as_chunks_mut::<4>().0.iter_mut())
+    {
         dst[0] = src[2];
         dst[1] = src[1];
         dst[2] = src[0];
@@ -245,7 +253,7 @@ mod tests {
         let rgba = renderer.render_frame(&pet, &frame, 1.6, 3);
         assert_eq!(rgba.len(), (frame.phys_w * frame.phys_h * 4) as usize);
 
-        let opaque_count = rgba.chunks_exact(4).filter(|p| p[3] > 200).count();
+        let opaque_count = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200).count();
         assert!(opaque_count > 5000, "too few opaque pixels: {opaque_count}");
 
         let b_rect = frame.layout.bubble_rect.expect("bubble rect missing");

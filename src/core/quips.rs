@@ -13,7 +13,9 @@ pub fn pick_short_click_quip(
     let lang: Language = cfg.resolved_language();
     if poke_streak < 3 && !cfg.custom_quips.is_empty() && fastrand::f64() < 0.25 {
         let idx = fastrand::usize(..cfg.custom_quips.len());
-        return (Mood::Sparkle, cfg.custom_quips[idx].clone());
+        let moods = [Mood::Sparkle, Mood::Love, Mood::Wink, Mood::Coffee];
+        let mood = moods[fastrand::usize(..moods.len())];
+        return (mood, cfg.custom_quips[idx].clone());
     }
     pick_localized_quip(lang, hw, poke_streak, daily_pokes, track)
 }

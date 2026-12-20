@@ -281,8 +281,31 @@ impl TextRenderer {
         let box_y = if above { shadow } else { shadow + tail_h };
         let tail_cx = (tail_x_logical * scale).clamp(box_x + radius + 8.0 * scale, box_x + box_w - radius - 8.0 * scale);
 
-        draw_soft_shadow(&mut pixmap, box_x, box_y, box_w, box_h, radius, shadow_rgb, scale);
-        draw_rounded_box(&mut pixmap, box_x, box_y, box_w, box_h, radius, bg_col, border_col, 1.3 * scale);
+        draw_soft_shadow(
+            &mut pixmap,
+            RoundRect {
+                x: box_x,
+                y: box_y,
+                w: box_w,
+                h: box_h,
+                r: radius,
+            },
+            shadow_rgb,
+            scale,
+        );
+        draw_rounded_box(
+            &mut pixmap,
+            RoundRect {
+                x: box_x,
+                y: box_y,
+                w: box_w,
+                h: box_h,
+                r: radius,
+            },
+            bg_col,
+            border_col,
+            1.3 * scale,
+        );
 
         // Draw smooth pointer tail
         let half_tw = 7.0 * scale;
@@ -326,8 +349,10 @@ impl TextRenderer {
                 let mut stroke_paint = Paint::default();
                 stroke_paint.set_color(border_col);
                 stroke_paint.anti_alias = true;
-                let mut stroke = Stroke::default();
-                stroke.width = 1.25 * scale;
+                let stroke = Stroke {
+                    width: 1.25 * scale,
+                    ..Default::default()
+                };
                 pixmap.stroke_path(&edge_path, &stroke_paint, &stroke, Transform::identity(), None);
             }
         }
@@ -386,14 +411,27 @@ impl TextRenderer {
         let mut pixmap = Pixmap::new(total_w.max(1), total_h.max(1))
             .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
 
-        draw_soft_shadow(&mut pixmap, shadow, shadow, card_w, card_h, radius, (8, 10, 18), scale);
+        draw_soft_shadow(
+            &mut pixmap,
+            RoundRect {
+                x: shadow,
+                y: shadow,
+                w: card_w,
+                h: card_h,
+                r: radius,
+            },
+            (8, 10, 18),
+            scale,
+        );
         draw_rounded_box(
             &mut pixmap,
-            shadow,
-            shadow,
-            card_w,
-            card_h,
-            radius,
+            RoundRect {
+                x: shadow,
+                y: shadow,
+                w: card_w,
+                h: card_h,
+                r: radius,
+            },
             col(theme::SURFACE_CONTAINER),
             col(theme::OUTLINE_SUBTLE),
             1.25 * scale,
@@ -474,7 +512,18 @@ impl TextRenderer {
             };
             draw_filled_rounded(&mut pixmap, tx, ty, tile_w, tile_h, 16.0 * scale, bg);
             if *active {
-                draw_rounded_stroke(&mut pixmap, tx, ty, tile_w, tile_h, 16.0 * scale, col(theme::PRIMARY), 1.2 * scale);
+                draw_rounded_stroke(
+                    &mut pixmap,
+                    RoundRect {
+                        x: tx,
+                        y: ty,
+                        w: tile_w,
+                        h: tile_h,
+                        r: 16.0 * scale,
+                    },
+                    col(theme::PRIMARY),
+                    1.2 * scale,
+                );
             }
 
             let (tb, _, _) =
@@ -626,14 +675,27 @@ impl TextRenderer {
         let mut pixmap = Pixmap::new(total_w.max(1), total_h.max(1))
             .unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
 
-        draw_soft_shadow(&mut pixmap, shadow, shadow, card_w, card_h, radius, (8, 10, 18), scale);
+        draw_soft_shadow(
+            &mut pixmap,
+            RoundRect {
+                x: shadow,
+                y: shadow,
+                w: card_w,
+                h: card_h,
+                r: radius,
+            },
+            (8, 10, 18),
+            scale,
+        );
         draw_rounded_box(
             &mut pixmap,
-            shadow,
-            shadow,
-            card_w,
-            card_h,
-            radius,
+            RoundRect {
+                x: shadow,
+                y: shadow,
+                w: card_w,
+                h: card_h,
+                r: radius,
+            },
             col(theme::SURFACE_CONTAINER),
             col(theme::OUTLINE_SUBTLE),
             1.25 * scale,
@@ -968,7 +1030,18 @@ fn draw_m3_switch(pixmap: &mut Pixmap, x: f32, y: f32, on: bool, scale: f32) {
     };
     draw_filled_rounded(pixmap, x, y, w, h, h * 0.5, track_col);
     if !on {
-        draw_rounded_stroke(pixmap, x, y, w, h, h * 0.5, col(theme::OUTLINE_SUBTLE), 1.0 * scale);
+        draw_rounded_stroke(
+            pixmap,
+            RoundRect {
+                x,
+                y,
+                w,
+                h,
+                r: h * 0.5,
+            },
+            col(theme::OUTLINE_SUBTLE),
+            1.0 * scale,
+        );
     }
     let thumb_r = if on { 7.5 * scale } else { 6.0 * scale };
     let thumb_cx = if on { x + w - 11.0 * scale } else { x + 11.0 * scale };
@@ -999,29 +1072,31 @@ fn draw_filled_rounded(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f
     }
 }
 
-fn draw_rounded_stroke(
-    pixmap: &mut Pixmap,
+#[derive(Clone, Copy)]
+struct RoundRect {
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     r: f32,
-    border: Color,
-    border_w: f32,
-) {
+}
+
+fn draw_rounded_stroke(pixmap: &mut Pixmap, rect: RoundRect, border: Color, border_w: f32) {
     let inset = border_w * 0.5;
     if let Some(stroke_path) = rounded_rect_path(
-        x + inset,
-        y + inset,
-        (w - border_w).max(1.0),
-        (h - border_w).max(1.0),
-        (r - inset).max(0.0),
+        rect.x + inset,
+        rect.y + inset,
+        (rect.w - border_w).max(1.0),
+        (rect.h - border_w).max(1.0),
+        (rect.r - inset).max(0.0),
     ) {
         let mut stroke_paint = Paint::default();
         stroke_paint.set_color(border);
         stroke_paint.anti_alias = true;
-        let mut stroke = Stroke::default();
-        stroke.width = border_w;
+        let stroke = Stroke {
+            width: border_w,
+            ..Default::default()
+        };
         pixmap.stroke_path(
             &stroke_path,
             &stroke_paint,
@@ -1032,26 +1107,17 @@ fn draw_rounded_stroke(
     }
 }
 
-fn draw_soft_shadow(
-    pixmap: &mut Pixmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    r: f32,
-    rgb: (u8, u8, u8),
-    scale: f32,
-) {
+fn draw_soft_shadow(pixmap: &mut Pixmap, rect: RoundRect, rgb: (u8, u8, u8), scale: f32) {
     let layers = [(3.8, 22u8), (2.2, 34u8), (1.0, 44u8)];
     for (expand, alpha) in layers {
         let ex = expand * scale;
         let dy = 2.4 * scale;
         if let Some(path) = rounded_rect_path(
-            x - ex,
-            y + dy - ex,
-            w + ex * 2.0,
-            h + ex * 2.0,
-            r + ex * 0.5,
+            rect.x - ex,
+            rect.y + dy - ex,
+            rect.w + ex * 2.0,
+            rect.h + ex * 2.0,
+            rect.r + ex * 0.5,
         ) {
             let mut paint = Paint::default();
             paint.set_color(Color::from_rgba8(rgb.0, rgb.1, rgb.2, alpha));
@@ -1063,17 +1129,13 @@ fn draw_soft_shadow(
 
 fn draw_rounded_box(
     pixmap: &mut Pixmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    r: f32,
+    rect: RoundRect,
     fill: Color,
     border: Color,
     border_w: f32,
 ) {
-    draw_filled_rounded(pixmap, x, y, w, h, r, fill);
-    draw_rounded_stroke(pixmap, x, y, w, h, r, border, border_w);
+    draw_filled_rounded(pixmap, rect.x, rect.y, rect.w, rect.h, rect.r, fill);
+    draw_rounded_stroke(pixmap, rect, border, border_w);
 }
 
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -1083,7 +1145,7 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
         pb.push_rect(SkRect::from_xywh(x, y, w, h)?);
         return pb.finish();
     }
-    let k = 0.55228475 * r;
+    let k = 0.552_284_8 * r;
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
     pb.line_to(x + w - r, y);

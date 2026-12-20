@@ -7,6 +7,7 @@ $script:HakimiStateDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "h
 $script:HakimiRoastFlag = Join-Path $script:HakimiStateDir "hakimi-roast.off"
 $script:HakimiConfigFile = Join-Path $script:HakimiStateDir "config.toml"
 $script:HakimiFailStreak = 0
+$script:HakimiLastFailAt = [DateTime]::MinValue
 
 function Get-HakimiLang {
     $spec = $env:HAKIMI_LANG
@@ -70,53 +71,86 @@ function global:prompt {
         if ($ok -and ($null -eq $code -or $code -eq 0)) {
             if ($script:HakimiFailStreak -gt 0) {
                 $script:HakimiFailStreak = 0
+$script:HakimiLastFailAt = [DateTime]::MinValue
                 $praise = switch ($lang) {
                     "en" { @("Finally passed, nya~", "Clean fix, good human, nya~") | Get-Random }
                     "ja" { @("やっと通ったにゃ〜", "ナイス修正にゃ〜") | Get-Random }
                     default { @("总算跑通了，算你手没抖，喵~", "勉强及格，这次不笑你了，喵。") | Get-Random }
                 }
-                $pmood = @("peace", "sparkle", "paw") | Get-Random
+                $pmood = @("peace", "sparkle", "paw", "shy", "love") | Get-Random
                 Invoke-HakimiPoke -Text $praise -Mood $pmood -Duration 4
-            } elseif ($hist -and $hist.StartExecutionTime -and $hist.EndExecutionTime) {
+            $longThresh = 15
+            if ($env:HAKIMI_LONG_CMD_SEC -match '^\d+$') { $longThresh = [int]$env:HAKIMI_LONG_CMD_SEC }
+            if (-not $hist) { }
+            elseif ($hist.StartExecutionTime -and $hist.EndExecutionTime) {
                 $elapsed = [int]($hist.EndExecutionTime - $hist.StartExecutionTime).TotalSeconds
                 $cmdW1 = ($hist.CommandLine.Trim() -split '\s+')[0]
-                if ($elapsed -ge 15 -and $cmdW1 -and $cmdW1 -notmatch '^(vim|nvim|vi|nano|less|more|ssh)$') {
+                if ($elapsed -ge $longThresh -and $cmdW1 -and $cmdW1 -notmatch '^(vim|nvim|vi|nano|less|more|ssh|fzf|claude|codex|opencode|omp|aider)$') {
                     $doneText = switch ($lang) {
                         "en" { "⏱️ '$cmdW1' finished in ${elapsed}s, nya!" }
                         "ja" { "⏱️「$cmdW1」完了にゃ（${elapsed}秒）！" }
+                        "zh-TW" { "⏱️「$cmdW1」跑完啦（耗時 ${elapsed}s），快回來收菜，喵！" }
                         default { "⏱️「$cmdW1」跑完啦（耗时 ${elapsed}s），快回来收菜，喵！" }
                     }
-                    Invoke-HakimiPoke -Text $doneText -Mood "sparkle" -Duration 6
+                    $dmood = @("sparkle", "coffee") | Get-Random
+                    Invoke-HakimiPoke -Text $doneText -Mood $dmood -Duration 6
                 }
             }
         } elseif ($hist) {
+            if ($script:HakimiLastFailAt -ne [DateTime]::MinValue -and (([DateTime]::UtcNow - $script:HakimiLastFailAt).TotalSeconds -gt 120)) {
+                $script:HakimiFailStreak = 0
+            }
             $script:HakimiFailStreak++
+            $script:HakimiLastFailAt = [DateTime]::UtcNow
             $cmdLine = $hist.CommandLine.Trim()
             $parts = $cmdLine -split '\s+'
             $w1 = if ($parts.Count -ge 1) { $parts[0] } else { "" }
             $w2 = if ($parts.Count -ge 2) { $parts[1] } else { "" }
             $mood = "stare"
             $msg = if ($lang -eq "en") {
-                "'$w1' failed (code $code) — check your arguments and output, nya?"
+                if ($w1 -eq "cargo" -and $w2 -eq "test") { $mood = "cry"; "cargo test failed — check the red assertions above, nya!" }
+                elseif ($w1 -eq "curl" -and $code -eq 6) { $mood = "sweat"; "curl DNS resolution failed (code 6), nya!" }
+                elseif ($w1 -eq "curl" -and $code -eq 7) { $mood = "sweat"; "curl connection refused (code 7), nya!" }
+                elseif ($w1 -eq "curl" -and $code -eq 28) { $mood = "sweat"; "curl timed out (code 28), nya!" }
+                else { "'$w1' failed (code $code) — check your arguments and output, nya?" }
             } elseif ($lang -eq "ja") {
-                "「$w1」が失敗したにゃ（code $code）！"
+                if ($w1 -eq "cargo" -and $w2 -eq "test") { $mood = "cry"; "cargo test が落ちたにゃ！赤い FAIL を確認してにゃ！" }
+                else { "「$w1」が失敗したにゃ（code $code）！" }
             } else {
                 switch -Regex ($w1) {
-                    '^(cargo|rustc)$' { $mood = "sweat"; "Rust 编译器又来教做人了？看看红色报错修借用还是类型吧，喵~" }
+                    '^(cargo|rustc)$' {
+                        if ($w1 -eq "cargo" -and $w2 -eq "test") { $mood = @("cry", "think") | Get-Random; "cargo test 没跑过，快揪出那条红掉的断言吧，喵！" }
+                        else { $mood = "sweat"; "Rust 编译器又来教做人了？看看红色报错修借用还是类型吧，喵~" }
+                    }
+                    '^pytest$' { $mood = @("cry", "think") | Get-Random; "pytest 测试挂了，快看看哪条用例没通过，喵！" }
                     '^git$' {
                         if ($w2 -eq "push") { $mood = "sweat"; "git push 被拒了？先 pull 同步一下，别随手 force push 啊，喵！" }
-                        elseif ($w2 -eq "commit") { $mood = "stare"; "git commit 没成，是不是忘了 git add 或没改动可提交，喵？" }
+                        elseif ($w2 -eq "commit") { $mood = "think"; "git commit 没成，是不是忘了 git add 或没改动可提交，喵？" }
+                        elseif ($w2 -match '^(pull|merge|rebase)$') { $mood = "sweat"; "git $w2 冲突或报错了，解完冲突再继续或 --abort，喵！" }
+                        elseif ($w2 -match '^(checkout|switch)$') { $mood = "think"; "git $w2 切不过去，是不是有未提交改动或分支名拼错了，喵？" }
                         else { $mood = "sweat"; "git $w2 报错了，先看清提示再操作，喵。" }
                     }
+                    '^(curl|curl\.exe)$' {
+                        $mood = "sweat"
+                        switch ($code) {
+                            6 { "curl 找不到主机（code 6，DNS 解析失败），检查网址或代理吧，喵！" }
+                            7 { "curl 连接被拒了（code 7），目标服务没开或端口不对吧，喵！" }
+                            22 { "curl 返回 HTTP 4xx/5xx（code 22），检查 URL 或认证信息吧，喵。" }
+                            28 { "curl 连接超时了（code 28），检查网络或代理吧，喵。" }
+                            { $_ -in 35, 60 } { "curl TLS/SSL 证书或握手报错（code $code），喵！" }
+                            default { "curl 请求失败了（code $code），检查网络和参数吧，喵。" }
+                        }
+                    }
                     '^(winget|scoop|choco)$' { $mood = "sweat"; "$w1 翻车了？检查包名或者管理员权限吧，喵！" }
-                    '^(python|python3|node|bun|npm|pnpm)$' { $mood = "stare"; "$w1 直接躺平退出了，快顺着报错栈抓 Bug 吧，喵~" }
-                    default { "「$w1」翻车了（code $code），检查下参数和报错输出吧，喵？" }
+                    '^(python|python3|node|bun|npm|pnpm|go)$' { $mood = "stare"; "$w1 直接躺平退出了，快顺着报错栈抓 Bug 吧，喵~" }
+                    default { $mood = @("stare", "cry", "think") | Get-Random; "「$w1」翻车了（code $code），检查下参数和报错输出吧，喵？" }
                 }
             }
             if ($script:HakimiFailStreak -ge 3) {
                 $mood = "angry"
                 $msg = if ($lang -eq "en") { "$($script:HakimiFailStreak) fails in a row! $msg" }
                        elseif ($lang -eq "ja") { "$($script:HakimiFailStreak)連続失敗にゃ！$msg" }
+                       elseif ($lang -eq "zh-TW") { "連著翻車 $($script:HakimiFailStreak) 次了！$msg" }
                        else { "连着翻车 $($script:HakimiFailStreak) 次了！$msg" }
             }
             Write-Host "🐾 [Hakimi] $msg" -ForegroundColor Cyan

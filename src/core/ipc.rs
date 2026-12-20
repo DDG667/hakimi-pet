@@ -207,6 +207,30 @@ mod tests {
             Ok(IpcRequest::Mood(Mood::Music))
         );
         assert_eq!(
+            IpcRequest::parse_json(r#"{"cmd":"mood","mood":"think"}"#),
+            Ok(IpcRequest::Mood(Mood::Think))
+        );
+        assert_eq!(
+            IpcRequest::parse_json(r#"{"cmd":"mood","mood":"shy"}"#),
+            Ok(IpcRequest::Mood(Mood::Shy))
+        );
+        assert_eq!(
+            IpcRequest::parse_json(r#"{"cmd":"mood","mood":"cry"}"#),
+            Ok(IpcRequest::Mood(Mood::Cry))
+        );
+        assert_eq!(
+            IpcRequest::parse_json(r#"{"cmd":"mood","mood":"yawn"}"#),
+            Ok(IpcRequest::Mood(Mood::Yawn))
+        );
+        assert_eq!(
+            IpcRequest::parse_json(r#"{"cmd":"mood","mood":"love"}"#),
+            Ok(IpcRequest::Mood(Mood::Love))
+        );
+        assert_eq!(
+            IpcRequest::parse_json(r#"{"cmd":"mood","mood":"coffee"}"#),
+            Ok(IpcRequest::Mood(Mood::Coffee))
+        );
+        assert_eq!(
             IpcRequest::parse_json(r#"{"text":"喵！","mood":"sparkle","duration":5}"#),
             Ok(IpcRequest::Say {
                 text: "喵！".to_string(),

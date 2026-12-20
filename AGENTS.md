@@ -5,7 +5,7 @@ Project brief and context for AI agents working on `hakimi-pet` (`~/code/hakimi-
 ## 1. Project Goals & UX Expectations
 
 - **Transparent Desktop Pet (Linux Wayland/Niri & Windows Win32)**: Floating, borderless, truly transparent character overlay that never steals keyboard focus from active windows or fullscreen apps, with click-through outside visible elements.
-- **12 Unified-Style Poses (`sprites/`)**: `wink`, `stare`, `angry`, `sweat`, `sparkle`, `sleepy`, `peace`, `shock`, `paw`, `drag`, `laugh`, `music` (embedded into binary via `include_bytes!`, with runtime override if `sprites/*.png` exists next to the executable/repo).
+- **18 Moods / 20 Unified-Style Poses (`sprites/`)**: `wink`, `stare`, `angry`, `sweat` (`sweat` + `sweat_2`), `sparkle` (`sparkle` + `sparkle_2`), `sleepy`, `peace`, `shock`, `paw`, `drag`, `laugh`, `music`, `think`, `shy`, `cry`, `yawn`, `love`, `coffee` (embedded into binary via `include_bytes!`, with runtime override and auto-discovery of external `<mood>_2.png`..`<mood>_8.png` random variants next to the executable/repo).
 - **Interactions & Material 3 Settings UI**:
   - **Left short-click**: Escalating poke combo + live GPU/CPU temp, RAM summary, or active track/custom quips.
   - **Left long-press drag (`>= 220ms`)**: Relative-pointer (`zwp_relative_pointer_v1`) frame-synced smooth drag with velocity tilt (`drag` pose in normal mode) and atomic persisted position.
