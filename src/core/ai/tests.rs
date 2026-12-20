@@ -1,0 +1,363 @@
+use super::*;
+use serde_json::Value;
+
+#[test]
+fn chat_completions_url_normalizes_paths() {
+    assert_eq!(
+        chat_completions_url("https://api.openai.com/v1"),
+        "https://api.openai.com/v1/chat/completions"
+    );
+    assert_eq!(
+        chat_completions_url("https://api.deepseek.com/v1/"),
+        "https://api.deepseek.com/v1/chat/completions"
+    );
+    assert_eq!(
+        chat_completions_url("http://127.0.0.1:11434/v1/chat/completions/"),
+        "http://127.0.0.1:11434/v1/chat/completions"
+    );
+    assert_eq!(
+        chat_completions_url("https://myres.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-02-01"),
+        "https://myres.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-02-01"
+    );
+    assert_eq!(
+        openai_responses_url("https://api.openai.com/v1/"),
+        "https://api.openai.com/v1/responses"
+    );
+    assert_eq!(
+        anthropic_messages_url("https://api.anthropic.com"),
+        "https://api.anthropic.com/v1/messages"
+    );
+    assert_eq!(
+        anthropic_messages_url("https://api.anthropic.com/v1"),
+        "https://api.anthropic.com/v1/messages"
+    );
+    assert_eq!(
+        gemini_generate_url("https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash"),
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    );
+    assert_eq!(
+        ollama_chat_url("http://127.0.0.1:11434/v1"),
+        "http://127.0.0.1:11434/api/chat"
+    );
+    assert_eq!(
+        ollama_chat_url("http://127.0.0.1:11434"),
+        "http://127.0.0.1:11434/api/chat"
+    );
+}
+
+#[test]
+fn parse_ai_reply_handles_json_fences_think_and_fallback() {
+    let r1 = parse_ai_reply(r#"{"mood":"shy","text":"才不是担心你熬夜呢，喵~"}"#, Mood::Wink);
+    assert_eq!(r1.mood, Mood::Shy);
+    assert_eq!(r1.bubble, "才不是担心你熬夜呢，喵~");
+    assert!(r1.detail.is_none());
+
+    let r2 = parse_ai_reply(
+        "<THINK>reasoning step\ncheck borrow</THINK>\n```json\n{\"mood\":\"coffee\",\"bubble\":\"借用冲突啦\",\"detail\":\"把可变借用缩小到局部作用域即可\"}\n```",
+        Mood::Think,
+    );
+    assert_eq!(r2.mood, Mood::Coffee);
+    assert_eq!(r2.bubble, "借用冲突啦");
+    assert_eq!(r2.detail.as_deref(), Some("把可变借用缩小到局部作用域即可"));
+
+    let r3 = parse_ai_reply(r#"{"mood":"unknown_mood","text":"line1\n  line2"}"#, Mood::Sweat);
+    assert_eq!(r3.mood, Mood::Sweat);
+    assert_eq!(r3.bubble, "line1 line2");
+
+    let long_cjk = "测试超长中文句子".repeat(20);
+    let r4 = parse_ai_reply(&long_cjk, Mood::Stare);
+    assert_eq!(r4.mood, Mood::Stare);
+    assert!(r4.bubble.ends_with('…'));
+    assert!(r4.bubble.chars().count() <= 80);
+    assert_eq!(r4.detail.as_deref(), Some(long_cjk.as_str()));
+}
+
+#[test]
+fn opencode_routing_and_model_prefix_stripping() {
+    // Legacy /zen/go/v1 and new /inference/go/openai/v1 both route per protocol
+    assert_eq!(
+        chat_completions_url("https://opencode.ai/zen/go/v1"),
+        "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    );
+    assert_eq!(
+        openai_responses_url("https://opencode.ai/zen/go/v1"),
+        "https://opencode.ai/inference/go/openai/v1/responses"
+    );
+    assert_eq!(
+        anthropic_messages_url("https://opencode.ai/zen/go/v1"),
+        "https://opencode.ai/inference/go/anthropic/v1/messages"
+    );
+    assert_eq!(
+        anthropic_messages_url("https://opencode.ai/inference/go/openai/v1"),
+        "https://opencode.ai/inference/go/anthropic/v1/messages"
+    );
+    assert_eq!(
+        gemini_generate_url("https://opencode.ai/inference/go/openai/v1", "opencode-go/gemini-4-argon"),
+        "https://opencode.ai/inference/go/google/v1beta/models/gemini-4-argon:generateContent"
+    );
+    // Zen routes
+    assert_eq!(
+        chat_completions_url("https://opencode.ai/zen/v1"),
+        "https://opencode.ai/inference/openai/v1/chat/completions"
+    );
+    assert_eq!(
+        anthropic_messages_url("https://opencode.ai/inference/openai/v1"),
+        "https://opencode.ai/inference/anthropic/v1/messages"
+    );
+    assert_eq!(
+        gemini_generate_url("https://opencode.ai/zen/v1", "gemini-3.8-flash"),
+        "https://opencode.ai/inference/google/v1beta/models/gemini-3.8-flash:generateContent"
+    );
+    assert_eq!(
+        normalize_model_for_endpoint("https://opencode.ai/inference/go/openai/v1", "opencode-go/deepseek-v4.1-flash"),
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(
+        normalize_model_for_endpoint("https://opencode.ai/inference/openai/v1", "opencode/gpt-6-luna"),
+        "gpt-6-luna"
+    );
+    assert_eq!(
+        normalize_model_for_endpoint("https://openrouter.ai/api/v1", "opencode/foo"),
+        "opencode/foo"
+    );
+    assert!(generate_opencode_session_id().starts_with("ses_"));
+}
+
+#[test]
+fn history_normalization_and_multiturn_payloads() {
+    let now = 10_000;
+    let raw = vec![
+        ChatMessage { role: ChatRole::Assistant, content: "orphan".to_string(), ts: now },
+        ChatMessage { role: ChatRole::User, content: "old".to_string(), ts: 100 },
+        ChatMessage { role: ChatRole::Assistant, content: "old_a".to_string(), ts: 101 },
+        ChatMessage { role: ChatRole::User, content: "u1".to_string(), ts: now - 10 },
+        ChatMessage { role: ChatRole::User, content: "u1_fixed".to_string(), ts: now - 9 },
+        ChatMessage { role: ChatRole::Assistant, content: "a1".to_string(), ts: now - 8 },
+        ChatMessage { role: ChatRole::User, content: "u2".to_string(), ts: now - 5 },
+        ChatMessage { role: ChatRole::Assistant, content: "a2".to_string(), ts: now - 4 },
+        ChatMessage { role: ChatRole::User, content: "dangling".to_string(), ts: now - 1 },
+    ];
+
+    assert!(normalize_history(&raw, 0, 120, now).is_empty());
+    assert_eq!(count_valid_turns(&raw, 0, 120, now), 0);
+    let norm = normalize_history(&raw, 2, 120, now);
+    assert_eq!(norm.len(), 4);
+    assert_eq!(count_valid_turns(&raw, 2, 120, now), 2);
+    assert_eq!(norm[0].content, "u1_fixed");
+    assert_eq!(norm[1].content, "a1");
+    assert_eq!(norm[2].content, "u2");
+    assert_eq!(norm[3].content, "a2");
+
+    let trimmed = normalize_history(&raw, 1, 120, now);
+    assert_eq!(trimmed.len(), 2);
+    assert_eq!(count_valid_turns(&raw, 1, 120, now), 1);
+    assert_eq!(trimmed[0].content, "u2");
+
+    assert!(model_supports_temperature("deepseek-v4.1-flash"));
+    assert!(model_supports_temperature("gpt-6-luna"));
+    assert!(model_supports_temperature("qwen3.8-flash"));
+    assert!(!model_supports_temperature("o4-mini"));
+    assert!(!model_supports_temperature("deepseek-reasoner"));
+    assert!(!model_supports_temperature("claude-haiku-5-5"));
+    assert!(!model_supports_temperature("opencode-go/kimi-k3.1-pro"));
+    assert!(!model_supports_temperature("gemini-4-argon"));
+
+    let oa = build_openai_messages("sys", &trimmed, "now");
+    assert_eq!(oa.len(), 4);
+    assert_eq!(oa[0]["role"], "system");
+    assert_eq!(oa[1]["role"], "user");
+    assert_eq!(oa[2]["role"], "assistant");
+    assert_eq!(oa[3]["content"], "now");
+
+    assert_eq!(build_responses_input(&[], "solo"), Value::String("solo".to_string()));
+    let resp = build_responses_input(&trimmed, "now");
+    assert_eq!(resp.as_array().unwrap().len(), 3);
+
+    let ant = build_anthropic_messages(&trimmed, "now");
+    assert_eq!(ant.len(), 3);
+    assert_eq!(ant[0]["role"], "user");
+    assert_eq!(ant[1]["role"], "assistant");
+
+    let gem = build_gemini_contents(&trimmed, "now");
+    assert_eq!(gem.len(), 3);
+    assert_eq!(gem[0]["role"], "user");
+    assert_eq!(gem[1]["role"], "model");
+    assert_eq!(gem[2]["parts"][0]["text"], "now");
+}
+
+#[test]
+fn parse_ai_reply_unescapes_literal_newlines_and_preserves_markdown() {
+    let raw = r###"{"mood":"think","bubble":"缺失依赖","detail":"## 原因\\n- 缺少 `pkg-config`\\n\\n```bash\\nsudo pacman -S pkgconf\\n```"}"###;
+    let reply = parse_ai_reply(raw, Mood::Wink);
+    assert_eq!(reply.mood, Mood::Think);
+    let d = reply.detail.expect("expected detail");
+    assert!(d.contains("## 原因\n- 缺少 `pkg-config`"));
+    assert!(d.contains("```bash\nsudo pacman -S pkgconf\n```"));
+}
+
+#[test]
+fn compact_memory_store_enforces_budget_summary_and_sliding_ttl() {
+    let now = 10_000u64;
+    let mut store = AiMemoryStore {
+        session_id: "ses_old".to_string(),
+        summary: String::new(),
+        updated_at: now - 30,
+        messages: vec![
+            // Turn 1 older than TTL individually, but session is still active!
+            ChatMessage {
+                role: ChatRole::User,
+                content: "first question about cargo build".to_string(),
+                ts: now - 9_000,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: r#"{"mood":"think","bubble":"缺失依赖","detail":"安装 pkgconf"}"#.to_string(),
+                ts: now - 9_000,
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                content: "second very long question ".repeat(6),
+                ts: now - 60,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: r#"{"mood":"peace","bubble":"已经修好啦","detail":"ok"}"#.to_string(),
+                ts: now - 60,
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                content: "latest follow up".to_string(),
+                ts: now - 30,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: r#"{"mood":"sparkle","bubble":"验证通过","detail":"done"}"#.to_string(),
+                ts: now - 30,
+            },
+        ],
+    };
+
+    // Budget forces evicting oldest turns into readable summary (no raw JSON)
+    compact_memory_store(&mut store, 8, 120, now, 120, 300);
+    assert_eq!(store.session_id, "ses_old");
+    assert_eq!(store.messages.len(), 2);
+    assert_eq!(store.messages[0].content, "latest follow up");
+    assert!(store.summary.contains("first question"));
+    assert!(store.summary.contains("缺失依赖"));
+    assert!(!store.summary.contains("{\"mood\""));
+
+    // Active session with ample budget preserves Turn 1 despite old individual ts
+    let mut active = AiMemoryStore {
+        session_id: "ses_keep".to_string(),
+        summary: String::new(),
+        updated_at: now - 60,
+        messages: vec![
+            ChatMessage {
+                role: ChatRole::User,
+                content: "turn 1".to_string(),
+                ts: now - 9_000,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "reply 1".to_string(),
+                ts: now - 9_000,
+            },
+        ],
+    };
+    compact_memory_store(&mut active, 8, 120, now, 2_000, 400);
+    assert_eq!(active.messages.len(), 2);
+
+    // Inactive past TTL wipes messages, summary, and rotates session_id
+    compact_memory_store(&mut store, 8, 120, now + 8_000, 2_000, 400);
+    assert!(store.messages.is_empty());
+    assert!(store.summary.is_empty());
+    assert_ne!(store.session_id, "ses_old");
+}
+
+#[test]
+fn context_isolation_poke_dedup_and_role_merging_work() {
+    let now = 5_000u64;
+    let store = AiMemoryStore {
+        session_id: "ses_1".to_string(),
+        summary: String::new(),
+        updated_at: now - 120,
+        messages: vec![
+            ChatMessage {
+                role: ChatRole::User,
+                content: "Failed command: cargo test\nWorking directory: /tmp/app".to_string(),
+                ts: now - 120,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "check assertions".to_string(),
+                ts: now - 120,
+            },
+        ],
+    };
+    assert!(should_carry_chat_context(&store, "/tmp/app", "git status", now));
+    assert!(should_carry_chat_context(&store, "/other", "sudo cargo build", now));
+    assert!(!should_carry_chat_context(&store, "/other", "docker ps", now));
+    assert!(!should_carry_chat_context(&store, "/tmp/app", "cargo test", now + 20 * 60));
+
+    // Consecutive ambient poke dedup preserves media event
+    let mut amb = vec![
+        ChatMessage { role: ChatRole::User, content: "[media] Song A".to_string(), ts: 1 },
+        ChatMessage { role: ChatRole::Assistant, content: "nice".to_string(), ts: 1 },
+        ChatMessage { role: ChatRole::User, content: "[poke x1]".to_string(), ts: 2 },
+        ChatMessage { role: ChatRole::Assistant, content: "meow1".to_string(), ts: 2 },
+        ChatMessage { role: ChatRole::User, content: "[poke x2]".to_string(), ts: 3 },
+        ChatMessage { role: ChatRole::Assistant, content: "meow2".to_string(), ts: 3 },
+    ];
+    dedup_consecutive_ambient_pokes(&mut amb);
+    assert_eq!(amb.len(), 4);
+    assert_eq!(amb[0].content, "[media] Song A");
+    assert_eq!(amb[2].content, "[poke x2]");
+
+    // Strict alternation merge for Anthropic & Gemini
+    let odd = vec![
+        ChatMessage { role: ChatRole::Assistant, content: "orphan".to_string(), ts: 1 },
+        ChatMessage { role: ChatRole::User, content: "u1".to_string(), ts: 2 },
+        ChatMessage { role: ChatRole::User, content: "u2".to_string(), ts: 3 },
+        ChatMessage { role: ChatRole::Assistant, content: "a1".to_string(), ts: 4 },
+        ChatMessage { role: ChatRole::User, content: "u3".to_string(), ts: 5 },
+    ];
+    let ant = build_anthropic_messages(&odd, "now");
+    assert_eq!(ant.len(), 3);
+    assert_eq!(ant[0]["role"], "user");
+    assert_eq!(ant[0]["content"], "u1\n\nu2");
+    assert_eq!(ant[1]["role"], "assistant");
+    assert_eq!(ant[2]["content"], "u3\n\nnow");
+
+    let gem = build_gemini_contents(&odd, "now");
+    assert_eq!(gem.len(), 3);
+    assert_eq!(gem[0]["role"], "user");
+    assert_eq!(gem[0]["parts"][0]["text"], "u1\n\nu2");
+    assert_eq!(gem[2]["parts"][0]["text"], "u3\n\nnow");
+}
+
+#[test]
+fn concurrent_append_memory_turn_preserves_all_turns() {
+    let scope = format!("test_lock_{}_{:08x}", std::process::id(), fastrand::u32(..));
+    clear_memory(&scope);
+    let mut handles = Vec::new();
+    for i in 0..8usize {
+        let sc = scope.clone();
+        handles.push(std::thread::spawn(move || {
+            append_memory_turn(
+                &sc,
+                &format!("question {i}"),
+                &format!("answer {i}"),
+                20,
+                60,
+                200,
+                200,
+            );
+        }));
+    }
+    for h in handles {
+        h.join().expect("worker thread panicked");
+    }
+    let store = load_memory_store(&scope, 20, 60);
+    clear_memory(&scope);
+    assert_eq!(store.messages.len(), 16, "all 8 concurrent turns must be preserved");
+}

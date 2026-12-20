@@ -1,0 +1,529 @@
+use super::protocol::pick_first_str;
+use super::{AiReply, AiTrigger};
+use crate::core::config::ai_memory_path;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: ChatRole,
+    pub content: String,
+    #[serde(default)]
+    pub ts: u64,
+}
+
+pub const AMBIENT_CONTEXT_CHAR_BUDGET: usize = 2_400;
+pub const CHAT_CONTEXT_CHAR_BUDGET: usize = 12_000;
+pub const AMBIENT_SUMMARY_MAX_CHARS: usize = 480;
+pub const CHAT_SUMMARY_MAX_CHARS: usize = 960;
+
+pub fn scope_context_limits(scope: &str) -> (usize, usize) {
+    if scope == "ambient" {
+        (AMBIENT_CONTEXT_CHAR_BUDGET, AMBIENT_SUMMARY_MAX_CHARS)
+    } else {
+        (CHAT_CONTEXT_CHAR_BUDGET, CHAT_SUMMARY_MAX_CHARS)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiMemoryStore {
+    pub session_id: String,
+    pub summary: String,
+    pub updated_at: u64,
+    pub messages: Vec<ChatMessage>,
+}
+
+pub fn generate_opencode_session_id() -> String {
+    format!("ses_{:016x}{:016x}", fastrand::u64(..), fastrand::u64(..))
+}
+
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn clip_text_chars(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if max_chars == 0 || trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+#[cfg(test)]
+pub fn normalize_history(
+    messages: &[ChatMessage],
+    max_turns: usize,
+    ttl_mins: u64,
+    now_secs: u64,
+) -> Vec<ChatMessage> {
+    if max_turns == 0 {
+        return Vec::new();
+    }
+    let ttl_secs = ttl_mins.saturating_mul(60);
+    let mut paired: Vec<ChatMessage> = Vec::new();
+    let mut pending_user: Option<ChatMessage> = None;
+
+    for msg in messages {
+        if ttl_secs > 0 && msg.ts > 0 && now_secs.saturating_sub(msg.ts) > ttl_secs {
+            continue;
+        }
+        let content = msg.content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        let cleaned = ChatMessage {
+            role: msg.role,
+            content: content.to_string(),
+            ts: msg.ts,
+        };
+        match msg.role {
+            ChatRole::User => {
+                pending_user = Some(cleaned);
+            }
+            ChatRole::Assistant => {
+                if let Some(u) = pending_user.take() {
+                    paired.push(u);
+                    paired.push(cleaned);
+                }
+            }
+        }
+    }
+
+    let keep_msgs = max_turns.saturating_mul(2);
+    if paired.len() > keep_msgs {
+        paired.drain(..paired.len() - keep_msgs);
+    }
+    paired
+}
+
+#[cfg(test)]
+pub fn count_valid_turns(
+    messages: &[ChatMessage],
+    max_turns: usize,
+    ttl_mins: u64,
+    now_secs: u64,
+) -> usize {
+    if max_turns == 0 {
+        return 0;
+    }
+    let ttl_secs = ttl_mins.saturating_mul(60);
+    let mut pairs = 0usize;
+    let mut has_pending_user = false;
+    for msg in messages {
+        if ttl_secs > 0 && msg.ts > 0 && now_secs.saturating_sub(msg.ts) > ttl_secs {
+            continue;
+        }
+        if msg.content.trim().is_empty() {
+            continue;
+        }
+        match msg.role {
+            ChatRole::User => has_pending_user = true,
+            ChatRole::Assistant if has_pending_user => {
+                has_pending_user = false;
+                pairs += 1;
+            }
+            ChatRole::Assistant => {}
+        }
+    }
+    pairs.min(max_turns)
+}
+
+
+pub fn extract_readable_memory_line(content: &str, max_chars: usize) -> String {
+    let trimmed = content.trim();
+    let candidate = if trimmed.starts_with('{') {
+        serde_json::from_str::<Value>(trimmed)
+            .ok()
+            .and_then(|val| pick_first_str(&val, &["bubble", "text", "detail", "reply", "message"]))
+            .unwrap_or_else(|| trimmed.to_string())
+    } else {
+        trimmed.to_string()
+    };
+    let collapsed = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+    clip_text_chars(&collapsed, max_chars)
+}
+
+pub fn fold_turns_into_summary(
+    summary: &mut String,
+    evicted: &[ChatMessage],
+    max_summary_chars: usize,
+) {
+    if max_summary_chars == 0 || evicted.is_empty() {
+        return;
+    }
+    let mut lines: Vec<String> = summary
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    for pair in evicted.as_chunks::<2>().0 {
+        let u = extract_readable_memory_line(&pair[0].content, 72);
+        let a = extract_readable_memory_line(&pair[1].content, 96);
+        if u.is_empty() && a.is_empty() {
+            continue;
+        }
+        lines.push(format!("- U: {u} => A: {a}"));
+    }
+
+    while lines.len() > 1 {
+        let total = lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
+        if total <= max_summary_chars {
+            break;
+        }
+        lines.remove(0);
+    }
+
+    let joined = lines.join("\n");
+    *summary = clip_text_chars(&joined, max_summary_chars);
+}
+
+fn pair_valid_messages(messages: &[ChatMessage]) -> Vec<(ChatMessage, ChatMessage)> {
+    let mut pairs = Vec::new();
+    let mut pending_user: Option<ChatMessage> = None;
+    for msg in messages {
+        let content = msg.content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        let cleaned = ChatMessage {
+            role: msg.role,
+            content: content.to_string(),
+            ts: msg.ts,
+        };
+        match msg.role {
+            ChatRole::User => pending_user = Some(cleaned),
+            ChatRole::Assistant => {
+                if let Some(u) = pending_user.take() {
+                    pairs.push((u, cleaned));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+pub fn compact_memory_store(
+    store: &mut AiMemoryStore,
+    max_turns: usize,
+    ttl_mins: u64,
+    now_secs: u64,
+    max_chars: usize,
+    max_summary_chars: usize,
+) {
+    if max_turns == 0 {
+        store.messages.clear();
+        store.summary.clear();
+        store.updated_at = 0;
+        store.session_id = generate_opencode_session_id();
+        return;
+    }
+
+    let last_active = store
+        .updated_at
+        .max(store.messages.iter().map(|m| m.ts).max().unwrap_or(0));
+    let ttl_secs = ttl_mins.saturating_mul(60);
+    if ttl_secs > 0 && last_active > 0 && now_secs.saturating_sub(last_active) > ttl_secs {
+        store.messages.clear();
+        store.summary.clear();
+        store.updated_at = 0;
+        store.session_id = generate_opencode_session_id();
+        return;
+    }
+
+    let pairs = pair_valid_messages(&store.messages);
+    let mut kept_count = 0usize;
+    let mut kept_chars = 0usize;
+    for (u, a) in pairs.iter().rev() {
+        let pair_chars = u.content.chars().count() + a.content.chars().count();
+        if kept_count == 0
+            || (kept_count < max_turns && (max_chars == 0 || kept_chars + pair_chars <= max_chars))
+        {
+            kept_count += 1;
+            kept_chars += pair_chars;
+        } else {
+            break;
+        }
+    }
+
+    let split_idx = pairs.len().saturating_sub(kept_count);
+    let mut evicted = Vec::with_capacity(split_idx * 2);
+    let mut kept = Vec::with_capacity(kept_count * 2);
+    for (idx, (u, a)) in pairs.into_iter().enumerate() {
+        if idx < split_idx {
+            evicted.push(u);
+            evicted.push(a);
+        } else {
+            kept.push(u);
+            kept.push(a);
+        }
+    }
+
+    if !evicted.is_empty() && max_summary_chars > 0 {
+        fold_turns_into_summary(&mut store.summary, &evicted, max_summary_chars);
+    } else if store.summary.chars().count() > max_summary_chars {
+        store.summary = clip_text_chars(&store.summary, max_summary_chars);
+    }
+
+    store.messages = kept;
+    if last_active > 0 {
+        store.updated_at = last_active;
+    }
+    if store.session_id.trim().is_empty()
+        || (store.messages.is_empty() && store.summary.trim().is_empty())
+    {
+        store.session_id = generate_opencode_session_id();
+    }
+}
+
+pub fn dedup_consecutive_ambient_pokes(messages: &mut Vec<ChatMessage>) {
+    let mut pairs = pair_valid_messages(messages);
+    let mut trailing_pokes = 0usize;
+    for (u, _) in pairs.iter().rev() {
+        if u.content.starts_with("[poke") {
+            trailing_pokes += 1;
+        } else {
+            break;
+        }
+    }
+    if trailing_pokes >= 2 {
+        let remove_idx = pairs.len() - trailing_pokes;
+        pairs.remove(remove_idx);
+        let mut rebuilt = Vec::with_capacity(pairs.len() * 2);
+        for (u, a) in pairs {
+            rebuilt.push(u);
+            rebuilt.push(a);
+        }
+        *messages = rebuilt;
+    }
+}
+
+pub fn should_carry_chat_context(
+    store: &AiMemoryStore,
+    cwd: &str,
+    command: &str,
+    now_secs: u64,
+) -> bool {
+    if store.messages.is_empty() {
+        return false;
+    }
+    let last_active = store
+        .updated_at
+        .max(store.messages.iter().map(|m| m.ts).max().unwrap_or(0));
+    if last_active > 0 && now_secs.saturating_sub(last_active) > 15 * 60 {
+        return false;
+    }
+    let norm_cwd = cwd.trim().trim_end_matches('/');
+    let primary_cmd = command
+        .split_whitespace()
+        .find(|tok| !matches!(*tok, "sudo" | "env" | "command" | "exec" | "time"))
+        .unwrap_or("")
+        .trim();
+
+    let tail_start = store.messages.len().saturating_sub(4);
+    for msg in &store.messages[tail_start..] {
+        if !norm_cwd.is_empty() && norm_cwd != "." && msg.content.contains(norm_cwd) {
+            return true;
+        }
+        if primary_cmd.len() >= 2
+            && msg
+                .content
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                .any(|tok| tok.eq_ignore_ascii_case(primary_cmd))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn format_ambient_user_memory(trigger: &AiTrigger) -> String {
+    match trigger {
+        AiTrigger::Poke {
+            streak,
+            media_playing: true,
+            track: Some(t),
+            ..
+        } => format!("[poke x{streak}, listening: {t}]"),
+        AiTrigger::Poke {
+            streak,
+            media_playing: true,
+            track: None,
+            ..
+        } => format!("[poke x{streak}, listening]"),
+        AiTrigger::Poke { streak, .. } => format!("[poke x{streak}]"),
+        AiTrigger::MediaChanged { track } => format!("[media] {track}"),
+        AiTrigger::GpuHot { temp_c } => format!("[gpu_hot] {temp_c}°C"),
+        AiTrigger::RamHigh { ram_pct } => format!("[ram_high] {ram_pct}%"),
+        AiTrigger::PomodoroDone { mins } => format!("[pomodoro_done] {mins}m"),
+        AiTrigger::LateNight { hour, min } => format!("[late_night] {hour:02}:{min:02}"),
+        AiTrigger::ConnectionTest => "[connection_test]".to_string(),
+        AiTrigger::DiagnoseBubble { command, .. } => format!("[diagnose] {command}"),
+        AiTrigger::DiagnoseFollowUp { prompt } => clip_text_chars(prompt, 120),
+    }
+}
+
+pub(super) fn compose_system_with_summary(base_system: &str, summary: Option<&str>) -> String {
+    match summary.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => format!("{base_system}\n\n[Earlier Context Summary]\n{s}"),
+        None => base_system.to_string(),
+    }
+}
+
+fn memory_io_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn load_memory_store_unlocked(scope: &str, max_turns: usize, ttl_mins: u64) -> AiMemoryStore {
+    let path = ai_memory_path(scope);
+    let now = unix_now_secs();
+    let (max_chars, max_summary_chars) = scope_context_limits(scope);
+    let mut store = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<AiMemoryStore>(&raw).ok())
+        .unwrap_or_default();
+    compact_memory_store(
+        &mut store,
+        max_turns,
+        ttl_mins,
+        now,
+        max_chars,
+        max_summary_chars,
+    );
+    store
+}
+
+fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore) {
+    let path = ai_memory_path(scope);
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp_path = dir.join(format!(
+        ".hakimi-ai-{scope}.{}.{:08x}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    ));
+    let Ok(json) = serde_json::to_string(store) else {
+        return;
+    };
+    if let Ok(mut file) = fs::File::create(&tmp_path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+        if file.write_all(json.as_bytes()).is_ok() && file.sync_all().is_ok() {
+            let _ = fs::rename(&tmp_path, &path);
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+        }
+    }
+}
+
+pub fn load_memory_store(scope: &str, max_turns: usize, ttl_mins: u64) -> AiMemoryStore {
+    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    load_memory_store_unlocked(scope, max_turns, ttl_mins)
+}
+
+pub fn save_memory_store(scope: &str, store: &AiMemoryStore) {
+    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    save_memory_store_unlocked(scope, store);
+}
+
+pub fn append_memory_turn(
+    scope: &str,
+    user_text: &str,
+    assistant_text: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_user_chars: usize,
+    max_asst_chars: usize,
+) -> AiMemoryStore {
+    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = load_memory_store_unlocked(scope, max_turns, ttl_mins);
+    if max_turns == 0 {
+        return store;
+    }
+    let now = unix_now_secs();
+    let (max_chars, max_summary_chars) = scope_context_limits(scope);
+    store.messages.push(ChatMessage {
+        role: ChatRole::User,
+        content: clip_text_chars(user_text, max_user_chars),
+        ts: now,
+    });
+    store.messages.push(ChatMessage {
+        role: ChatRole::Assistant,
+        content: clip_text_chars(assistant_text, max_asst_chars),
+        ts: now,
+    });
+    store.updated_at = now;
+    compact_memory_store(
+        &mut store,
+        max_turns,
+        ttl_mins,
+        now,
+        max_chars,
+        max_summary_chars,
+    );
+    save_memory_store_unlocked(scope, &store);
+    store
+}
+
+pub fn clear_memory(scope: &str) {
+    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = ai_memory_path(scope);
+    let _ = fs::remove_file(path);
+}
+
+pub fn clear_all_memory() {
+    let _guard = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _ = fs::remove_file(ai_memory_path("ambient"));
+    let _ = fs::remove_file(ai_memory_path("chat"));
+}
+pub fn format_ambient_reply_memory(reply: &AiReply) -> String {
+    json!({
+        "mood": reply.mood.as_str(),
+        "text": reply.bubble,
+    })
+    .to_string()
+}
+
+pub fn format_chat_reply_memory(reply: &AiReply, max_detail_chars: usize) -> String {
+    let mut obj = json!({
+        "mood": reply.mood.as_str(),
+        "bubble": reply.bubble,
+    });
+    if let Some(detail) = reply.detail.as_deref() {
+        if let Some(map) = obj.as_object_mut() {
+            map.insert(
+                "detail".to_string(),
+                Value::String(clip_text_chars(detail, max_detail_chars)),
+            );
+        }
+    }
+    obj.to_string()
+}
+
