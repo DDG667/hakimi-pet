@@ -7,8 +7,8 @@
 融合 **Tokyo Night Storm + Material 3 Expressive 现代控制中心**，支持 **18 种心情 / 20 套立绘随机切换**、**180Hz 丝滑拖动**、**全栈媒体联动** 与 **Zsh / PowerShell 智能终端排错吐槽**。
 
 <p>
-  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.7">
-    <img src="https://img.shields.io/badge/Release-v0.5.7-7aa2f7?style=for-the-badge" alt="Release v0.5.7" />
+  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.8">
+    <img src="https://img.shields.io/badge/Release-v0.5.8-7aa2f7?style=for-the-badge" alt="Release v0.5.8" />
   </a>
   <a href="https://github.com/DDG667/hakimi-pet/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/DDG667/hakimi-pet/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />

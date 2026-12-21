@@ -23,7 +23,7 @@ impl PetState {
         }
     }
 
-    pub fn load_ai_memory_store(&mut self, mut store: AiMemoryStore) {
+    pub fn load_ai_memory_store_with_gen(&mut self, mut store: AiMemoryStore, gen: u64) {
         let (max_chars, max_summary, ratio) = self.config.ai.effective_context_limits("ambient");
         compact_memory_store_with_ratio(
             &mut store,
@@ -37,6 +37,7 @@ impl PetState {
         self.ai_history = store.messages;
         self.ai_summary = store.summary;
         self.ai_updated_at = store.updated_at;
+        self.ai_ambient_gen = gen;
         self.ai_session_id = store.session_id;
     }
 
@@ -246,6 +247,7 @@ impl PetState {
     }
 
     pub fn execute_ai_dialog_action(&mut self, action: AiDialogAction) -> StateOutcome {
+        self.last_interaction = Instant::now();
         let lang = self.lang();
         let ui = ui_strings(lang);
         match action {
@@ -338,7 +340,16 @@ impl PetState {
         }
         self.ai_in_flight_id = None;
         if self.stealth || self.is_hidden() || (!res.is_diagnose_bubble && self.dragging) {
-            return StateOutcome::default();
+            let mut had_dialog = false;
+            if let Some(dlg) = self.ai_dialog.as_mut() {
+                dlg.loading = false;
+                dlg.pending_user_label = None;
+                had_dialog = true;
+            }
+            return StateOutcome {
+                needs_redraw: had_dialog && !self.is_hidden(),
+                ..Default::default()
+            };
         }
         match res.reply {
             Ok(reply) if res.is_diagnose_bubble && res.is_dialog_followup => {
@@ -486,7 +497,7 @@ impl PetState {
                     status_hint: None,
                     pending_user_label: None,
                     dialog_session_id,
-                    dialog_summary: String::new(),
+                    dialog_summary: res.dialog_summary,
                     dialog_history,
                     scroll_y: 0,
                     max_scroll_y: 0,

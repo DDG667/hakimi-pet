@@ -1,8 +1,8 @@
 use super::memory::{
-    append_memory_turn_with_limits, chat_memory_generation, clip_text_chars,
-    compact_memory_store_with_ratio, compose_system_with_summary, format_ambient_user_memory,
-    format_chat_reply_memory, generate_opencode_session_id, load_memory_store_with_limits,
-    save_memory_store, should_carry_chat_context, unix_now_secs, AiMemoryStore,
+    append_memory_turn_if_gen, clip_text_chars, compact_memory_store_with_ratio,
+    compose_system_with_summary, format_ambient_user_memory, format_chat_reply_memory,
+    generate_opencode_session_id, load_memory_store_with_limits, memory_generation,
+    save_memory_store_if_gen, should_carry_chat_context, unix_now_secs, AiMemoryStore,
 };
 use super::protocol::{
     anthropic_messages_url, build_anthropic_messages, build_gemini_contents, build_openai_messages,
@@ -15,13 +15,19 @@ use super::{
     diagnose_system_prompt, lang_instruction, persona_block, AiReply, AiRequest, AiResult,
     AiTrigger, ChatMessage, ChatRole, DiagnoseInput, ALL_MOOD_LIST,
 };
-use crate::core::config::{redact_url_secrets, url_matches_domain, AiConfig, AiProtocol};
+use crate::core::config::{
+    redact_secrets_in_text, url_matches_domain, validate_api_key, AiConfig, AiProtocol,
+};
 use crate::core::i18n::Language;
 use crate::core::mood::Mood;
 use serde_json::{json, Value};
+use std::io::Read;
 use std::time::Duration;
 
-fn format_ureq_err(err: ureq::Error) -> String {
+const MAX_AI_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn format_ureq_err(err: ureq::Error, api_key: Option<&str>) -> String {
+    let secrets: Vec<&str> = api_key.into_iter().collect();
     match err {
         ureq::Error::Status(code, r) => {
             let body = r.into_string().unwrap_or_default();
@@ -35,16 +41,32 @@ fn format_ureq_err(err: ureq::Error) -> String {
                         .map(str::to_string)
                 })
                 .unwrap_or_else(|| sanitize_bubble(&body, 120));
-            if detail.is_empty() {
+            let safe_detail = redact_secrets_in_text(&detail, &secrets);
+            if safe_detail.is_empty() {
                 format!("HTTP {code}")
             } else {
-                format!("HTTP {code}: {detail}")
+                format!("HTTP {code}: {safe_detail}")
             }
         }
         ureq::Error::Transport(t) => {
-            format!("request failed: {}", redact_url_secrets(&t.to_string()))
+            format!(
+                "request failed: {}",
+                redact_secrets_in_text(&t.to_string(), &secrets)
+            )
         }
     }
+}
+
+fn read_json_capped(resp: ureq::Response) -> Result<Value, String> {
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(MAX_AI_RESPONSE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("failed to read response body: {e}"))?;
+    if bytes.len() as u64 > MAX_AI_RESPONSE_BYTES {
+        return Err("response body exceeded 2 MiB limit".to_string());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("invalid JSON response: {e}"))
 }
 
 fn is_azure_openai_url(url_lower: &str) -> bool {
@@ -54,7 +76,9 @@ fn is_azure_openai_url(url_lower: &str) -> bool {
 }
 
 fn build_agent(cfg: &AiConfig) -> ureq::Agent {
+    let connect_ms = cfg.timeout_ms.clamp(1_000, 10_000);
     let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_millis(connect_ms))
         .timeout(Duration::from_millis(cfg.timeout_ms))
         .redirects(0);
     if !cfg.is_loopback_endpoint() {
@@ -106,7 +130,10 @@ fn call_llm(
         return Err("AI model is empty".to_string());
     }
     let proto = cfg.resolved_protocol();
-    let api_key = cfg.resolved_api_key();
+    let api_key = match cfg.resolved_api_key() {
+        Some(raw) => Some(validate_api_key(&raw)?),
+        None => None,
+    };
     if api_key.is_none() && !cfg.is_loopback_endpoint() {
         return Err(
             "AI API key is not configured (set HAKIMI_AI_API_KEY or [ai].api_key)".to_string(),
@@ -166,6 +193,7 @@ fn call_llm(
             system,
             history,
             user,
+            session_id,
             temperature,
             max_tokens,
         ),
@@ -216,10 +244,10 @@ fn call_openai_chat(
     }
     req = apply_common_headers(req, &url_lower, session_id);
 
-    let resp = req.send_json(payload).map_err(format_ureq_err)?;
-    let body: Value = resp
-        .into_json()
-        .map_err(|e| format!("invalid JSON response: {e}"))?;
+    let resp = req
+        .send_json(payload)
+        .map_err(|e| format_ureq_err(e, api_key))?;
+    let body = read_json_capped(resp)?;
 
     let msg = body
         .get("choices")
@@ -235,16 +263,17 @@ fn call_openai_chat(
     if let Some(parts) = msg.get("content").and_then(|v| v.as_array()) {
         let joined: String = parts
             .iter()
+            .filter(|p| {
+                matches!(
+                    p.get("type").and_then(|t| t.as_str()),
+                    None | Some("text") | Some("output_text")
+                )
+            })
             .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
             .collect::<Vec<_>>()
             .join("\n");
         if !joined.trim().is_empty() {
             return Ok(joined);
-        }
-    }
-    if let Some(reasoning) = msg.get("reasoning_content").and_then(|v| v.as_str()) {
-        if !reasoning.trim().is_empty() {
-            return Ok(reasoning.to_string());
         }
     }
     Err("empty assistant message content".to_string())
@@ -288,10 +317,10 @@ fn call_openai_responses(
         }
     }
     req = apply_common_headers(req, &url_lower, session_id);
-    let resp = req.send_json(payload).map_err(format_ureq_err)?;
-    let body: Value = resp
-        .into_json()
-        .map_err(|e| format!("invalid JSON response: {e}"))?;
+    let resp = req
+        .send_json(payload)
+        .map_err(|e| format_ureq_err(e, api_key))?;
+    let body = read_json_capped(resp)?;
 
     if let Some(s) = body.get("output_text").and_then(|v| v.as_str()) {
         if !s.trim().is_empty() {
@@ -301,8 +330,18 @@ fn call_openai_responses(
     if let Some(outputs) = body.get("output").and_then(|v| v.as_array()) {
         let mut parts = Vec::new();
         for item in outputs {
+            if let Some(item_type) = item.get("type").and_then(|v| v.as_str()) {
+                if item_type != "message" {
+                    continue;
+                }
+            }
             if let Some(contents) = item.get("content").and_then(|v| v.as_array()) {
                 for c in contents {
+                    if let Some(c_type) = c.get("type").and_then(|v| v.as_str()) {
+                        if !matches!(c_type, "output_text" | "text") {
+                            continue;
+                        }
+                    }
                     if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
                         if !t.trim().is_empty() {
                             parts.push(t);
@@ -353,10 +392,10 @@ fn call_anthropic_messages(
         req = req.set("x-api-key", key);
     }
     req = apply_common_headers(req, &url_lower, session_id);
-    let resp = req.send_json(payload).map_err(format_ureq_err)?;
-    let body: Value = resp
-        .into_json()
-        .map_err(|e| format!("invalid JSON response: {e}"))?;
+    let resp = req
+        .send_json(payload)
+        .map_err(|e| format_ureq_err(e, api_key))?;
+    let body = read_json_capped(resp)?;
 
     if let Some(blocks) = body.get("content").and_then(|v| v.as_array()) {
         let joined: String = blocks
@@ -408,10 +447,10 @@ fn call_gemini_generate(
         req = req.set("x-goog-api-key", key);
     }
     req = apply_common_headers(req, &url_lower, session_id);
-    let resp = req.send_json(payload).map_err(format_ureq_err)?;
-    let body: Value = resp
-        .into_json()
-        .map_err(|e| format!("invalid JSON response: {e}"))?;
+    let resp = req
+        .send_json(payload)
+        .map_err(|e| format_ureq_err(e, api_key))?;
+    let body = read_json_capped(resp)?;
 
     if let Some(parts) = body
         .get("candidates")
@@ -441,10 +480,12 @@ fn call_ollama_chat(
     system: &str,
     history: &[ChatMessage],
     user: &str,
+    session_id: Option<&str>,
     temperature: f32,
     max_tokens: u32,
 ) -> Result<String, String> {
     let url = ollama_chat_url(&cfg.base_url);
+    let url_lower = url.to_ascii_lowercase();
     let payload = json!({
         "model": cfg.model.trim(),
         "stream": false,
@@ -461,10 +502,11 @@ fn call_ollama_chat(
     if let Some(key) = api_key {
         req = req.set("Authorization", &format!("Bearer {key}"));
     }
-    let resp = req.send_json(payload).map_err(format_ureq_err)?;
-    let body: Value = resp
-        .into_json()
-        .map_err(|e| format!("invalid JSON response: {e}"))?;
+    req = apply_common_headers(req, &url_lower, session_id);
+    let resp = req
+        .send_json(payload)
+        .map_err(|e| format_ureq_err(e, api_key))?;
+    let body = read_json_capped(resp)?;
 
     if let Some(s) = body
         .get("message")
@@ -522,7 +564,12 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             stderr_snippet: local_hint.as_deref(),
             user_note: None,
         };
-        let start_gen = chat_memory_generation();
+        let carried_summary = if carry {
+            store.summary.clone()
+        } else {
+            String::new()
+        };
+        let start_gen = memory_generation("chat");
         let user_prompt = build_diagnose_user_prompt(&diag_input);
         let reply = diagnose(
             &req.config,
@@ -532,11 +579,11 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             summary,
             Some(sid.as_str()),
         );
-        if mem_enabled && chat_memory_generation() == start_gen {
+        if mem_enabled {
             if let Ok(ref r) = reply {
                 let ts = unix_now_secs();
                 if carry {
-                    append_memory_turn_with_limits(
+                    let _ = append_memory_turn_if_gen(
                         "chat",
                         &user_prompt,
                         &format_chat_reply_memory(r, 2000),
@@ -547,6 +594,8 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
                         max_chars,
                         max_summary_chars,
                         compact_ratio,
+                        None,
+                        start_gen,
                     );
                 } else {
                     let mut fresh = AiMemoryStore {
@@ -575,7 +624,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
                         max_summary_chars,
                         compact_ratio,
                     );
-                    save_memory_store("chat", &fresh);
+                    let _ = save_memory_store_if_gen("chat", &fresh, start_gen);
                 }
             }
         }
@@ -591,6 +640,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             is_dialog_followup: false,
             user_prompt,
             session_id: sid,
+            dialog_summary: carried_summary,
         };
     }
 
@@ -633,7 +683,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         } else {
             generate_opencode_session_id()
         };
-        let start_gen = chat_memory_generation();
+        let start_gen = memory_generation("chat");
         let reply = diagnose_follow_up(
             &req.config,
             req.lang,
@@ -642,9 +692,9 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             summary_str,
             Some(sid.as_str()),
         );
-        if mem_enabled && chat_memory_generation() == start_gen {
+        if mem_enabled {
             if let Ok(ref r) = reply {
-                append_memory_turn_with_limits(
+                let _ = append_memory_turn_if_gen(
                     "chat",
                     &prompt,
                     &format_chat_reply_memory(r, 2000),
@@ -655,6 +705,8 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
                     max_chars,
                     max_summary_chars,
                     compact_ratio,
+                    None,
+                    start_gen,
                 );
             }
         }
@@ -670,6 +722,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             is_dialog_followup: true,
             user_prompt: prompt,
             session_id: sid,
+            dialog_summary: String::new(),
         };
     }
 
@@ -709,6 +762,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         is_dialog_followup: false,
         user_prompt: compact_user_mem,
         session_id: req.session_id,
+        dialog_summary: String::new(),
     }
 }
 

@@ -69,6 +69,9 @@ enum SpriteSource {
     External(PathBuf),
 }
 
+const MAX_EXTERNAL_SPRITE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_EXTERNAL_SPRITE_DIM: u32 = 4096;
+
 impl SpriteSource {
     fn decode(&self) -> Option<RgbaImage> {
         match self {
@@ -76,8 +79,19 @@ impl SpriteSource {
                 image::load_from_memory(bytes).ok().map(|i| i.to_rgba8())
             }
             SpriteSource::External(path) => {
-                let bytes = std::fs::read(path).ok()?;
-                image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8())
+                let meta = std::fs::metadata(path).ok()?;
+                if !meta.is_file() || meta.len() > MAX_EXTERNAL_SPRITE_BYTES {
+                    return None;
+                }
+                let mut reader = image::ImageReader::open(path)
+                    .ok()?
+                    .with_guessed_format()
+                    .ok()?;
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(MAX_EXTERNAL_SPRITE_DIM);
+                limits.max_image_height = Some(MAX_EXTERNAL_SPRITE_DIM);
+                reader.limits(limits);
+                reader.decode().ok().map(|i| i.to_rgba8())
             }
         }
     }
@@ -118,7 +132,7 @@ impl SpriteStore {
                 for n in (embedded.len() + 1)..=8 {
                     let path = dir.join(format!("{}_{}.png", mood.as_str(), n));
                     if !path.is_file() {
-                        break;
+                        continue;
                     }
                     variants.push(SpriteSource::External(path));
                 }
@@ -169,9 +183,20 @@ impl SpriteStore {
             })?;
             let pix = if img.width() == phys && img.height() == phys {
                 rgba_to_premultiplied_pixmap(&img)?
-            } else {
+            } else if img.width() == img.height() {
                 let resized = image::imageops::resize(&img, phys, phys, FilterType::Lanczos3);
                 rgba_to_premultiplied_pixmap(&resized)?
+            } else {
+                let (iw, ih) = (img.width().max(1), img.height().max(1));
+                let scale = (phys as f64 / iw as f64).min(phys as f64 / ih as f64);
+                let nw = ((iw as f64 * scale).round() as u32).clamp(1, phys);
+                let nh = ((ih as f64 * scale).round() as u32).clamp(1, phys);
+                let resized = image::imageops::resize(&img, nw, nh, FilterType::Lanczos3);
+                let mut canvas = RgbaImage::new(phys, phys);
+                let ox = ((phys - nw) / 2) as i64;
+                let oy = ((phys - nh) / 2) as i64;
+                image::imageops::overlay(&mut canvas, &resized, ox, oy);
+                rgba_to_premultiplied_pixmap(&canvas)?
             };
             if self.scaled.len() >= 8 {
                 self.scaled.clear();

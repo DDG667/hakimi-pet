@@ -26,7 +26,7 @@ function Get-HakimiLang {
     if ($s.StartsWith("zh")) { return "zh-CN" }
     if ($s.StartsWith("ja")) { return "ja" }
     if ($s.StartsWith("en")) { return "en" }
-    return "zh-CN"
+    return "en"
 }
 
 function hakimi-roast {
@@ -128,7 +128,7 @@ function global:prompt {
             }
             $longThresh = 15
             if ($env:HAKIMI_LONG_CMD_SEC -match '^\d+$') { $longThresh = [int]$env:HAKIMI_LONG_CMD_SEC }
-            if (-not $hist) { }
+            if (-not $isNewCmd -or -not $hist) { }
             elseif ($hist.StartExecutionTime -and $hist.EndExecutionTime) {
                 $elapsed = [int]($hist.EndExecutionTime - $hist.StartExecutionTime).TotalSeconds
                 $cmdW1 = ($hist.CommandLine.Trim() -split '\s+')[0]
@@ -144,11 +144,6 @@ function global:prompt {
                 }
             }
         } elseif ($hist) {
-            if ($script:HakimiLastFailAt -ne [DateTime]::MinValue -and (([DateTime]::UtcNow - $script:HakimiLastFailAt).TotalSeconds -gt 120)) {
-                $script:HakimiFailStreak = 0
-            }
-            $script:HakimiFailStreak++
-            $script:HakimiLastFailAt = [DateTime]::UtcNow
             $cmdLine = $hist.CommandLine.Trim()
             $parts = $cmdLine -split '\s+'
             $w1 = if ($parts.Count -ge 1) { $parts[0] } else { "" }
@@ -156,7 +151,14 @@ function global:prompt {
                 if ($global:_HakimiOriginalPrompt) { return & $global:_HakimiOriginalPrompt }
                 return "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) "
             }
-            if ($w1 -ne "hakimi-pet") {
+            if ($script:HakimiLastFailAt -ne [DateTime]::MinValue -and (([DateTime]::UtcNow - $script:HakimiLastFailAt).TotalSeconds -gt 120)) {
+                $script:HakimiFailStreak = 0
+            }
+            $script:HakimiFailStreak++
+            $script:HakimiLastFailAt = [DateTime]::UtcNow
+            $w1Base = [System.IO.Path]::GetFileNameWithoutExtension($w1)
+            $isSelfCmd = $w1Base -ieq "hakimi-pet"
+            if (-not $isSelfCmd) {
                 $script:HakimiLastFailCmd = $cmdLine
                 $script:HakimiLastFailCode = if ($null -ne $code) { [int]$code } else { 1 }
                 $script:HakimiLastFailPwd = (Get-Location).Path
@@ -210,7 +212,11 @@ function global:prompt {
                        else { "连着翻车 $($script:HakimiFailStreak) 次了！$msg" }
             }
             Write-Host "🐾 [Hakimi] $msg" -ForegroundColor Cyan
-            Invoke-HakimiPoke -Text $msg -Mood $mood -Duration 10 -ErrCmd $script:HakimiLastFailCmd -ErrCode $script:HakimiLastFailCode -ErrCwd $script:HakimiLastFailPwd -ErrDetail $msg
+            if ($isSelfCmd) {
+                Invoke-HakimiPoke -Text $msg -Mood $mood -Duration 10
+            } else {
+                Invoke-HakimiPoke -Text $msg -Mood $mood -Duration 10 -ErrCmd $script:HakimiLastFailCmd -ErrCode $script:HakimiLastFailCode -ErrCwd $script:HakimiLastFailPwd -ErrDetail $msg
+            }
         }
     }
     if ($global:_HakimiOriginalPrompt) {
@@ -228,8 +234,12 @@ function hakimi-fix {
         Write-Host "🐾 [Hakimi] No recent failed command recorded yet, nya~" -ForegroundColor Cyan
         return
     }
-    $pwdArg = if ($script:HakimiLastFailPwd) { $script:HakimiLastFailPwd } else { (Get-Location).Path }
-    & $exe.Source diagnose --cmd $script:HakimiLastFailCmd --exit-code $script:HakimiLastFailCode --cwd $pwdArg @Note
+    if ([Console]::IsInputRedirected) {
+        & $exe.Source diagnose --cmd "" --exit-code 1 --cwd (Get-Location).Path @Note
+    } else {
+        $pwdArg = if ($script:HakimiLastFailPwd) { $script:HakimiLastFailPwd } else { (Get-Location).Path }
+        & $exe.Source diagnose --cmd $script:HakimiLastFailCmd --exit-code $script:HakimiLastFailCode --cwd $pwdArg @Note
+    }
 }
 
 function hakimi-ask {

@@ -35,10 +35,15 @@ fn release_heap_to_os() {
 fn release_heap_to_os() {}
 
 impl Renderer {
+    #[cfg(test)]
     pub fn new() -> Self {
+        Self::new_with_lang(crate::core::i18n::Language::detect_system())
+    }
+
+    pub fn new_with_lang(lang: crate::core::i18n::Language) -> Self {
         Self {
             sprites: SpriteStore::load(),
-            text: TextRenderer::new(),
+            text: TextRenderer::new_with_lang(lang),
             canvas: Pixmap::new(256, 256).unwrap(),
         }
     }

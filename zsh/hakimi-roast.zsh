@@ -47,27 +47,31 @@ _hakimi_resolve_lang() {
     if [[ -z "$spec" && -r "$_HAKIMI_CONFIG_FILE" ]]; then
         local -a st
         local mtime=""
+        local cfg_spec=""
         if (( $+builtins[zstat] )) && zstat -A st +mtime "$_HAKIMI_CONFIG_FILE" 2>/dev/null; then
             mtime="${st[1]}"
-            if [[ -n "$mtime" && "$mtime" == "$_HAKIMI_CFG_MTIME" && -n "$_HAKIMI_CACHED_LANG" ]]; then
-                REPLY="$_HAKIMI_CACHED_LANG"
-                return
+            if [[ -n "$mtime" && "$mtime" == "$_HAKIMI_CFG_MTIME" && -n "$_HAKIMI_CACHED_SPEC" ]]; then
+                cfg_spec="$_HAKIMI_CACHED_SPEC"
             fi
         fi
 
-        local line
-        while IFS= read -r line; do
-            if [[ "$line" =~ '^[[:space:]]*language[[:space:]]*=[[:space:]]*"([^"]+)"' ]]; then
-                spec="${match[1]}"
-                break
+        if [[ -z "$cfg_spec" ]]; then
+            local line
+            while IFS= read -r line; do
+                if [[ "$line" =~ '^[[:space:]]*language[[:space:]]*=[[:space:]]*"([^"]+)"' ]]; then
+                    cfg_spec="${match[1]}"
+                    break
+                fi
+            done < "$_HAKIMI_CONFIG_FILE"
+            [[ -z "$cfg_spec" ]] && cfg_spec="auto"
+            if [[ -n "$mtime" ]]; then
+                _HAKIMI_CFG_MTIME="$mtime"
+                _HAKIMI_CACHED_SPEC="$cfg_spec"
             fi
-        done < "$_HAKIMI_CONFIG_FILE"
+        fi
+        spec="$cfg_spec"
         [[ -z "$spec" || "$spec" == "auto" ]] && spec="${LC_ALL:-${LC_MESSAGES:-${LANG:-zh-CN}}}"
         _hakimi_normalize_lang "$spec"
-        if [[ -n "$mtime" ]]; then
-            _HAKIMI_CFG_MTIME="$mtime"
-            _HAKIMI_CACHED_LANG="$REPLY"
-        fi
         return
     fi
 
@@ -724,7 +728,11 @@ _hakimi_precmd() {
     fi
 
     # 记录最近一次真实失败命令，供 hakimi-fix / hfix 按需调用 LLM 排错（常规失败保持零延迟本地诊断）
-    if [[ "$w1" != "hakimi-pet" ]]; then
+    local w1_base="${w1:t}"
+    local is_self_cmd=0
+    if [[ "$w1_base" == "hakimi-pet" || "$w1_base" == "hakimi-pet.exe" ]]; then
+        is_self_cmd=1
+    else
         _HAKIMI_LAST_FAIL_CMD="$cmd"
         _HAKIMI_LAST_FAIL_CODE=$exit_code
         _HAKIMI_LAST_FAIL_PWD="$PWD"
@@ -828,9 +836,19 @@ _hakimi_precmd() {
         else
             diag="cd_missing"
         fi
-    elif [[ "$w1" == "rm" && "$cmd" != *" -r"* && "$cmd" != *" -R"* && "$cmd" != *" -rf"* ]]; then
+    elif [[ "$w1" == "rm" ]]; then
+        local rm_has_recursive=0
+        local _rm_tok
+        for _rm_tok in "${words[@]:1}"; do
+            _rm_tok="${(Q)_rm_tok}"
+            [[ "$_rm_tok" == "--" ]] && break
+            if [[ "$_rm_tok" == "--recursive" || "$_rm_tok" =~ '^-[a-zA-Z]*[rR][a-zA-Z]*$' ]]; then
+                rm_has_recursive=1
+                break
+            fi
+        done
         _hakimi_expand_path_arg "$last_arg"
-        if [[ -n "$REPLY" && -d "$REPLY" ]]; then
+        if (( ! rm_has_recursive )) && [[ -n "$REPLY" && -d "$REPLY" ]]; then
             mood="shock"; diag="rm_dir"
         else
             mood="stare"; diag="rm_err"
@@ -926,11 +944,15 @@ _hakimi_precmd() {
     esac
 
     print -Pr -- "%F{213}${prefix}%f %F{159}${msg//\%/%%}%f"
-    _hakimi_poke_pet "${poke_prefix}${msg}" "$mood" 10 \
-        "${_HAKIMI_LAST_FAIL_CMD:-}" \
-        "${_HAKIMI_LAST_FAIL_CODE:-1}" \
-        "${_HAKIMI_LAST_FAIL_PWD:-$PWD}" \
-        "$msg"
+    if (( is_self_cmd )); then
+        _hakimi_poke_pet "${poke_prefix}${msg}" "$mood" 10 "" 1 "" ""
+    else
+        _hakimi_poke_pet "${poke_prefix}${msg}" "$mood" 10 \
+            "${_HAKIMI_LAST_FAIL_CMD:-}" \
+            "${_HAKIMI_LAST_FAIL_CODE:-1}" \
+            "${_HAKIMI_LAST_FAIL_PWD:-$PWD}" \
+            "$msg"
+    fi
 }
 
 # 按需 AI 排错：针对最近一条失败命令（或管道传入报错日志）请求 LLM
@@ -950,11 +972,19 @@ hakimi-fix() {
         esac
         return 0
     fi
-    command hakimi-pet diagnose \
-        --cmd "${_HAKIMI_LAST_FAIL_CMD}" \
-        --exit-code "${_HAKIMI_LAST_FAIL_CODE:-1}" \
-        --cwd "${_HAKIMI_LAST_FAIL_PWD:-$PWD}" \
-        "$@"
+    if [[ ! -t 0 ]]; then
+        command hakimi-pet diagnose \
+            --cmd "" \
+            --exit-code 1 \
+            --cwd "$PWD" \
+            "$@"
+    else
+        command hakimi-pet diagnose \
+            --cmd "${_HAKIMI_LAST_FAIL_CMD}" \
+            --exit-code "${_HAKIMI_LAST_FAIL_CODE:-1}" \
+            --cwd "${_HAKIMI_LAST_FAIL_PWD:-$PWD}" \
+            "$@"
+    fi
 }
 
 # 按需向哈基米 AI 提问

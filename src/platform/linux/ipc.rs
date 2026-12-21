@@ -44,7 +44,6 @@ impl PidLock {
 impl Drop for PidLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(sock_path());
-        let _ = fs::remove_file(pid_path());
         unsafe {
             libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
         }
@@ -74,14 +73,20 @@ where
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else {
+                    std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
+                let deadline = Instant::now() + Duration::from_millis(600);
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
 
                 let mut buf = [0u8; 16384];
                 let mut total = Vec::new();
-                loop {
+                while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let _ = stream.set_read_timeout(Some(rem));
                     match stream.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
@@ -318,7 +323,8 @@ pub fn autostart_enable() -> Result<(), String> {
     let escaped_bin = bin_path
         .to_string_lossy()
         .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+        .replace('"', "\\\"")
+        .replace('%', "%%");
     let exec_cmd = format!("\"{escaped_bin}\" run");
     let unit = format!(
         "[Unit]\nDescription=Hakimi Desktop Pet\nPartOf=graphical-session.target\nAfter=graphical-session.target\n\n[Service]\nType=simple\nExecStart={exec_cmd}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n"

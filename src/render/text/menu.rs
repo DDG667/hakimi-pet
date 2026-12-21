@@ -785,12 +785,13 @@ impl TextRenderer {
             12.0 * scale,
             right_bg,
         );
+        let sw_scale = scale * 0.90;
         draw_m3_switch(
             &mut pixmap,
-            right_x + (right_w - 38.0 * scale) * 0.5,
-            aiy + (switch_h - 20.0 * scale) * 0.5,
+            right_x + (right_w - 38.0 * sw_scale) * 0.5,
+            aiy + (switch_h - 20.0 * sw_scale) * 0.5,
             input.config.ai.enabled,
-            scale * 0.90,
+            sw_scale,
         );
         targets.push(MenuHitTarget::Click {
             rect: scaled_rect(right_x, aiy, right_w, switch_h, scale),

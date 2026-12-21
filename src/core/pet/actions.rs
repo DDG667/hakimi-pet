@@ -29,10 +29,13 @@ impl PetState {
                 out.needs_redraw = true;
             }
         }
-        let resting = self.resting_mood();
-        if self.current_mood != resting {
-            self.set_mood(resting);
-            out.needs_redraw = true;
+        let manual_active = self.manual_pose_until.is_some_and(|u| Instant::now() < u);
+        if !manual_active || self.stealth {
+            let resting = self.resting_mood();
+            if self.current_mood != resting {
+                self.set_mood(resting);
+                out.needs_redraw = true;
+            }
         }
         out.cancel_bubble_timer = true;
         out
@@ -144,6 +147,11 @@ impl PetState {
         }
         let now = Instant::now();
         self.last_interaction = now;
+        let today = crate::core::config::local_date_key();
+        if self.daily_pokes_day != today {
+            self.daily_pokes_day = today;
+            self.daily_pokes = 0;
+        }
         self.daily_pokes = self.daily_pokes.saturating_add(1);
         if let Some(prev) = self.last_poke {
             if now.duration_since(prev) <= Duration::from_secs(5) {
@@ -217,6 +225,7 @@ impl PetState {
         if self.stealth {
             self.exit_stealth()
         } else {
+            self.last_interaction = Instant::now();
             self.menu_open = !self.menu_open;
             if self.menu_open {
                 self.menu_page = MenuPage::QuickActions;
@@ -254,6 +263,7 @@ impl PetState {
         self.menu_hover = None;
         self.active_slider = None;
         self.confirm_clear_memory = false;
+        self.pomodoro_pending_done_mins = None;
         self.bubble = None;
         self.ai_dialog = None;
         self.ai_dialog_hover = None;
@@ -275,6 +285,17 @@ impl PetState {
         self.active_slider = None;
         self.confirm_clear_memory = false;
         self.last_interaction = Instant::now();
+        if self.is_hidden() {
+            self.set_mood(if self.media_playing {
+                Mood::Music
+            } else {
+                Mood::Wink
+            });
+            return StateOutcome {
+                needs_redraw: true,
+                ..Default::default()
+            };
+        }
         self.show_message(msg_wake(self.lang()), Mood::Paw, 3)
     }
 
@@ -335,7 +356,7 @@ impl PetState {
             SliderKind::NormalOpacity => (self.config.normal_opacity - 0.40) / (1.0 - 0.40),
             SliderKind::StealthOpacity => (self.config.stealth_opacity - 0.15) / (0.70 - 0.15),
             SliderKind::AiPokeChance => self.config.ai.poke_chance,
-            SliderKind::AiCooldown => ((self.config.ai.cooldown_sec as f32) - 10.0) / 290.0,
+            SliderKind::AiCooldown => ((self.config.ai.cooldown_sec as f32) - 10.0) / 590.0,
         }
         .clamp(0.0, 1.0)
     }
@@ -357,7 +378,7 @@ impl PetState {
             }
             SliderKind::AiCooldown => {
                 self.config.ai.cooldown_sec =
-                    (((10.0 + r * 290.0) / 5.0).round() as u64 * 5).clamp(10, 300);
+                    (((10.0 + r * 590.0) / 5.0).round() as u64 * 5).clamp(10, 600);
             }
         }
         self.config.clamp();
@@ -385,6 +406,7 @@ impl PetState {
     }
 
     pub fn execute_menu_action(&mut self, action: MenuAction) -> StateOutcome {
+        self.last_interaction = Instant::now();
         if !matches!(action, MenuAction::ClearAiMemory) {
             self.confirm_clear_memory = false;
         }
@@ -547,12 +569,31 @@ impl PetState {
                 };
             }
             MenuAction::ToggleAutoHideFullscreen => {
+                let was_hidden = self.is_hidden();
                 self.config.auto_hide_fullscreen = !self.config.auto_hide_fullscreen;
-                return StateOutcome {
+                let mut out = StateOutcome {
                     needs_redraw: true,
                     save_config: true,
                     ..Default::default()
                 };
+                if !was_hidden && self.is_hidden() {
+                    self.cancel_pending_ai();
+                    self.menu_open = false;
+                    self.menu_hover = None;
+                    self.active_slider = None;
+                    self.confirm_clear_memory = false;
+                    self.bubble = None;
+                    self.ai_dialog = None;
+                    self.ai_dialog_hover = None;
+                } else if was_hidden && !self.is_hidden() && !self.stealth {
+                    if let Some(mins) = self.pomodoro_pending_done_mins.take() {
+                        let pomo_out = self.fire_pomodoro_done(mins);
+                        out.needs_redraw |= pomo_out.needs_redraw;
+                        out.bubble_timeout = pomo_out.bubble_timeout;
+                        out.ai_request = pomo_out.ai_request;
+                    }
+                }
+                return out;
             }
             MenuAction::ToggleMediaToast => {
                 self.config.media_toast = !self.config.media_toast;

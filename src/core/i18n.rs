@@ -33,7 +33,7 @@ impl Language {
         if norm.starts_with("en") {
             return Language::En;
         }
-        Language::ZhCn
+        Language::En
     }
 
     pub fn normalize_config_spec(spec: &str) -> String {
@@ -66,6 +66,36 @@ impl Language {
                     if norm.starts_with("en") {
                         return Language::En;
                     }
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut buf = [0u16; 85];
+            let len = unsafe {
+                windows_sys::Win32::Globalization::GetUserDefaultLocaleName(
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                )
+            };
+            if len > 1 {
+                let name = String::from_utf16_lossy(&buf[..(len as usize - 1)])
+                    .to_ascii_lowercase()
+                    .replace('_', "-");
+                if name.starts_with("zh-tw")
+                    || name.starts_with("zh-hk")
+                    || name.starts_with("zh-hant")
+                {
+                    return Language::ZhTw;
+                }
+                if name.starts_with("zh") {
+                    return Language::ZhCn;
+                }
+                if name.starts_with("ja") {
+                    return Language::Ja;
+                }
+                if name.starts_with("en") {
+                    return Language::En;
                 }
             }
         }
@@ -464,7 +494,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_ai: "🤖 AI コンパニオン",
             ai_settings_title: "AI コンパニオン",
             btn_test: "テスト",
-            ai_row_enable: "🤖 AI 陪伴ON",
+            ai_row_enable: "🤖 AI 有効",
             ai_row_provider: "🌐 プロバイダ",
             btn_paste_key_url: "📋 Key/URL貼付",
             btn_open_config: "📝 設定を開く",

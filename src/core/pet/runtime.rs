@@ -14,8 +14,12 @@ use std::time::{Duration, Instant};
 
 impl PetState {
     pub fn on_media_state(&mut self, playing: bool, track: Option<TrackInfo>) -> StateOutcome {
-        let track_changed = track.is_some()
-            && track.as_ref().map(|t| &t.title) != self.track.as_ref().map(|t| &t.title);
+        let track_key = track.as_ref().map(|t| (t.title.clone(), t.artist.clone()));
+        let prev_key = self
+            .track
+            .as_ref()
+            .map(|t| (t.title.clone(), t.artist.clone()));
+        let track_changed = track_key.is_some() && track_key != prev_key;
         let state_changed = self.media_playing != playing;
         self.media_playing = playing;
         self.track = if playing { track } else { None };
@@ -28,14 +32,17 @@ impl PetState {
             && track_changed
             && self.config.media_toast
             && !self.menu_open
+            && self.ai_dialog.is_none()
             && !self.is_hidden()
         {
             if let Some(tr) = self.track.clone() {
-                let recently_toasted = self.last_toasted_track.as_ref().is_some_and(|(t, at)| {
-                    t == &tr.title && at.elapsed() < Duration::from_secs(45)
-                });
+                let key = (tr.title.clone(), tr.artist.clone());
+                let recently_toasted = self
+                    .last_toasted_track
+                    .as_ref()
+                    .is_some_and(|(k, at)| k == &key && at.elapsed() < Duration::from_secs(45));
                 if !recently_toasted {
-                    self.last_toasted_track = Some((tr.title.clone(), Instant::now()));
+                    self.last_toasted_track = Some((key, Instant::now()));
                     let fallback = msg_now_playing(self.lang(), &tr);
                     if self.config.ai.react_to_media {
                         if let Some(req) = self.try_build_ambient_ai(
@@ -59,12 +66,16 @@ impl PetState {
                             };
                         }
                     }
-                    return self.show_message(fallback, Mood::Music, 4);
+                    return self.show_message_inner(fallback, Mood::Music, 4, false);
                 }
             }
         }
 
         if state_changed && self.bubble.is_none() && !self.is_hidden() {
+            let manual_active = self.manual_pose_until.is_some_and(|u| Instant::now() < u);
+            if !playing && manual_active {
+                return StateOutcome::default();
+            }
             self.set_mood(if playing { Mood::Music } else { Mood::Wink });
             return StateOutcome {
                 needs_redraw: true,
@@ -78,13 +89,16 @@ impl PetState {
         if self.fullscreen_active == fullscreen {
             return StateOutcome::default();
         }
+        let was_hidden = self.is_hidden();
         self.fullscreen_active = fullscreen;
         if self.config.auto_hide_fullscreen {
+            let mut save_pos = None;
             if fullscreen {
                 self.cancel_pending_ai();
                 if self.dragging {
                     self.dragging = false;
                     self.drag_tilt_rad = 0.0;
+                    save_pos = Some((self.margin_right, self.margin_bottom));
                     self.set_mood(if self.stealth {
                         Mood::Sleepy
                     } else if self.media_playing {
@@ -101,12 +115,47 @@ impl PetState {
                 self.ai_dialog = None;
                 self.ai_dialog_hover = None;
             }
-            return StateOutcome {
+            let mut out = StateOutcome {
                 needs_redraw: true,
+                save_pos,
                 ..Default::default()
             };
+            if was_hidden && !self.is_hidden() && !self.stealth {
+                if let Some(mins) = self.pomodoro_pending_done_mins.take() {
+                    let pomo_out = self.fire_pomodoro_done(mins);
+                    out.needs_redraw |= pomo_out.needs_redraw;
+                    if pomo_out.bubble_timeout.is_some() {
+                        out.bubble_timeout = pomo_out.bubble_timeout;
+                    }
+                    if pomo_out.ai_request.is_some() {
+                        out.ai_request = pomo_out.ai_request;
+                    }
+                }
+            }
+            return out;
         }
         StateOutcome::default()
+    }
+
+    pub(super) fn fire_pomodoro_done(&mut self, mins: u64) -> StateOutcome {
+        let done_moods = [Mood::Sparkle, Mood::Coffee, Mood::Love];
+        let mood = done_moods[fastrand::usize(..done_moods.len())];
+        let fallback = msg_pomo_done(self.lang()).to_string();
+        if self.config.ai.react_to_pomodoro {
+            if let Some(req) = self.try_build_ambient_ai(
+                AiTrigger::PomodoroDone { mins },
+                fallback.clone(),
+                mood,
+                8,
+                false,
+            ) {
+                return StateOutcome {
+                    ai_request: Some(req),
+                    ..Default::default()
+                };
+            }
+        }
+        self.show_message_inner(fallback, mood, 8, false)
     }
 
     pub fn on_hw_updated(&mut self, hw: HwStatus) -> StateOutcome {
@@ -115,7 +164,12 @@ impl PetState {
             return StateOutcome::default();
         }
         self.hw_status = hw;
-        if self.stealth || self.dragging || self.is_hidden() {
+        if self.stealth
+            || self.dragging
+            || self.is_hidden()
+            || self.ai_dialog.is_some()
+            || self.ai_in_flight_id.is_some()
+        {
             return StateOutcome::default();
         }
         let now = Instant::now();
@@ -142,7 +196,7 @@ impl PetState {
                         };
                     }
                 }
-                return self.show_message(fallback, Mood::Angry, 7);
+                return self.show_message_inner(fallback, Mood::Angry, 7, false);
             }
         }
 
@@ -167,7 +221,7 @@ impl PetState {
                         };
                     }
                 }
-                return self.show_message(fallback, Mood::Sweat, 7);
+                return self.show_message_inner(fallback, Mood::Sweat, 7, false);
             }
         }
 
@@ -180,26 +234,19 @@ impl PetState {
             if now >= end {
                 let mins = self.pomodoro_total_mins.max(1);
                 self.pomodoro_end = None;
-                if !self.stealth {
-                    let done_moods = [Mood::Sparkle, Mood::Coffee, Mood::Love];
-                    let mood = done_moods[fastrand::usize(..done_moods.len())];
-                    let fallback = msg_pomo_done(self.lang()).to_string();
-                    if self.config.ai.react_to_pomodoro {
-                        if let Some(req) = self.try_build_ambient_ai(
-                            AiTrigger::PomodoroDone { mins },
-                            fallback.clone(),
-                            mood,
-                            8,
-                            false,
-                        ) {
-                            return StateOutcome {
-                                ai_request: Some(req),
-                                ..Default::default()
-                            };
-                        }
-                    }
-                    return self.show_message(fallback, mood, 8);
+                if self.stealth {
+                    self.pomodoro_pending_done_mins = None;
+                } else if self.is_hidden() {
+                    self.pomodoro_pending_done_mins = Some(mins);
+                } else {
+                    return self.fire_pomodoro_done(mins);
                 }
+            }
+        }
+
+        if !self.stealth && !self.is_hidden() && !self.dragging {
+            if let Some(mins) = self.pomodoro_pending_done_mins.take() {
+                return self.fire_pomodoro_done(mins);
             }
         }
 
@@ -208,6 +255,18 @@ impl PetState {
             && !self.dragging
             && !self.is_hidden()
             && self.bubble.is_none()
+            && self.ai_dialog.is_none()
+            && self.ai_in_flight_id.is_some()
+        {
+            return StateOutcome::default();
+        }
+        if self.config.late_night_care
+            && !self.stealth
+            && !self.dragging
+            && !self.is_hidden()
+            && self.bubble.is_none()
+            && self.ai_dialog.is_none()
+            && self.ai_in_flight_id.is_none()
         {
             let (hour, min) = local_hour_minute();
             let late_night = (hour == 0 && min >= 30) || (1..=4).contains(&hour);
@@ -237,7 +296,7 @@ impl PetState {
                             };
                         }
                     }
-                    return self.show_message(fallback, night_mood, 7);
+                    return self.show_message_inner(fallback, night_mood, 7, false);
                 }
             }
         }
@@ -246,7 +305,13 @@ impl PetState {
     }
 
     pub fn on_idle_tick(&mut self) -> StateOutcome {
-        if self.stealth || self.dragging || self.bubble.is_some() || self.is_hidden() {
+        if self.stealth
+            || self.dragging
+            || self.bubble.is_some()
+            || self.menu_open
+            || self.ai_dialog.is_some()
+            || self.is_hidden()
+        {
             return StateOutcome::default();
         }
         let now = Instant::now();

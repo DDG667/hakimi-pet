@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 pub const AVATAR_BASE_SIZE: i32 = 136;
 pub const DEFAULT_MARGIN_RIGHT: i32 = 16;
@@ -805,14 +809,31 @@ impl AiConfig {
     pub fn is_loopback_endpoint(&self) -> bool {
         extract_url_host(&self.base_url).is_some_and(|h| {
             let h = h.trim_end_matches('.');
-            if matches!(h, "localhost" | "0.0.0.0" | "[::1]" | "[::ffff:127.0.0.1]") {
+            if h == "localhost" {
                 return true;
             }
             if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
                 return ip.is_loopback() || ip.is_unspecified();
             }
+            if let Some(inner) = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                if let Ok(ip) = inner.parse::<std::net::Ipv6Addr>() {
+                    return ip.is_loopback()
+                        || ip.is_unspecified()
+                        || ip
+                            .to_ipv4_mapped()
+                            .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified());
+                }
+            }
             false
         })
+    }
+
+    pub fn is_remote_plaintext_http(&self) -> bool {
+        self.base_url
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("http://")
+            && !self.is_loopback_endpoint()
     }
 
     pub fn resolved_api_key_with_source(&self) -> (Option<String>, ApiKeySource) {
@@ -1006,18 +1027,176 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
+static CONFIG_PARSE_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_config_write_protected() -> bool {
+    CONFIG_PARSE_FAILED.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub fn clear_config_write_protection() {
+    CONFIG_PARSE_FAILED.store(false, Ordering::Release);
+}
+
+fn config_io_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+struct ConfigLockGuard {
+    _in_proc: std::sync::MutexGuard<'static, ()>,
+    #[cfg(unix)]
+    file: Option<fs::File>,
+    #[cfg(target_os = "windows")]
+    mutex: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(target_os = "windows")]
+    owned: bool,
+}
+
+#[cfg(unix)]
+impl Drop for ConfigLockGuard {
+    fn drop(&mut self) {
+        if let Some(f) = &self.file {
+            use std::os::fd::AsRawFd;
+            unsafe {
+                libc::flock(f.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ConfigLockGuard {
+    fn drop(&mut self) {
+        if !self.mutex.is_null() {
+            unsafe {
+                if self.owned {
+                    windows_sys::Win32::System::Threading::ReleaseMutex(self.mutex);
+                }
+                windows_sys::Win32::Foundation::CloseHandle(self.mutex);
+            }
+        }
+    }
+}
+
+fn acquire_config_lock() -> ConfigLockGuard {
+    let in_proc = config_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(unix)]
+    let file = {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = config_dir();
+        let _ = fs::create_dir_all(&dir);
+        let lock_path = dir.join(".config.lock");
+        let f_opt = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&lock_path)
+            .ok();
+        f_opt.and_then(|f| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if rc == 0 {
+                    return Some(f);
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    #[cfg(target_os = "windows")]
+    let (mutex, owned) = {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+        let name: Vec<u16> = OsStr::new(r"Local\HakimiPetConfig")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let h = unsafe {
+            windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr())
+        };
+        let owned = if !h.is_null() {
+            let rc =
+                unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(h, 3_000) };
+            rc == WAIT_OBJECT_0 || rc == WAIT_ABANDONED
+        } else {
+            false
+        };
+        (h, owned)
+    };
+    ConfigLockGuard {
+        _in_proc: in_proc,
+        #[cfg(unix)]
+        file,
+        #[cfg(target_os = "windows")]
+        mutex,
+        #[cfg(target_os = "windows")]
+        owned,
+    }
+}
+
+fn write_atomic_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("invalid path: {}", path.display()))?;
+    fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config");
+    let tmp_path = dir.join(format!(
+        ".{stem}.{}.{:08x}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    ));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("failed to open temp file {}: {e}", tmp_path.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write {}: {e}", tmp_path.display()));
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to rename to {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
 pub fn load_config() -> AppConfig {
     let path = config_path();
     let Ok(raw) = fs::read_to_string(&path) else {
+        CONFIG_PARSE_FAILED.store(false, Ordering::Release);
         return AppConfig::default();
     };
     let mut cfg: AppConfig = match toml::from_str(&raw) {
-        Ok(parsed) => parsed,
+        Ok(parsed) => {
+            CONFIG_PARSE_FAILED.store(false, Ordering::Release);
+            parsed
+        }
         Err(err) => {
+            CONFIG_PARSE_FAILED.store(true, Ordering::Release);
             let backup = path.with_extension("toml.bak");
-            let _ = fs::copy(&path, &backup);
+            let _ = write_atomic_private(&backup, raw.as_bytes());
             eprintln!(
-                "[hakimi-pet] warning: failed to parse {}: {err} (backed up to {}, using defaults)",
+                "[hakimi-pet] warning: failed to parse {}: {err} (backed up to {} [0600 on Unix], using defaults in read-only mode; fix config.toml or run `hakimi-pet config reset`)",
                 path.display(),
                 backup.display()
             );
@@ -1026,6 +1205,58 @@ pub fn load_config() -> AppConfig {
     };
     cfg.clamp();
     cfg
+}
+
+pub fn validate_api_key(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("API key cannot be empty".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| !c.is_ascii() || c.is_ascii_control() || c.is_ascii_whitespace())
+    {
+        return Err(
+            "API key contains invalid characters (whitespace, control chars, or non-ASCII)"
+                .to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn redact_secrets_in_text(text: &str, secrets: &[&str]) -> String {
+    let mut out = text.to_string();
+    for &sec in secrets {
+        let s = sec.trim();
+        if s.len() >= 4 {
+            out = out.replace(s, "***");
+        }
+    }
+    if out.contains("://") {
+        let mut rebuilt = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(pos) = rest.find("http://").or_else(|| rest.find("https://")) {
+            let start = match (rest.find("http://"), rest.find("https://")) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                _ => pos,
+            };
+            rebuilt.push_str(&rest[..start]);
+            let after_scheme = &rest[start..];
+            let end = after_scheme
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',')
+                })
+                .unwrap_or(after_scheme.len());
+            let url = &after_scheme[..end];
+            rebuilt.push_str(&redact_url_secrets(url));
+            rest = &after_scheme[end..];
+        }
+        rebuilt.push_str(rest);
+        out = rebuilt;
+    }
+    out
 }
 
 pub fn extract_url_host(raw: &str) -> Option<String> {
@@ -1058,42 +1289,102 @@ pub fn extract_url_host(raw: &str) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
+fn is_sensitive_param_key(k: &str) -> bool {
+    let kl = k.to_ascii_lowercase();
+    matches!(
+        kl.as_str(),
+        "key"
+            | "api_key"
+            | "apikey"
+            | "token"
+            | "access_token"
+            | "auth"
+            | "secret"
+            | "sig"
+            | "signature"
+            | "password"
+            | "passwd"
+            | "pwd"
+            | "client_secret"
+            | "x-api-key"
+            | "x-goog-api-key"
+    )
+}
+
 pub fn redact_url_secrets(raw: &str) -> String {
-    let Some((before, query)) = raw.split_once('?') else {
-        return raw.to_string();
-    };
-    let (query_part, frag) = match query.split_once('#') {
-        Some((q, f)) => (q, Some(f)),
-        None => (query, None),
-    };
     let mut changed = false;
-    let redacted_pairs: Vec<String> = query_part
-        .split('&')
-        .map(|pair| {
-            if let Some((k, v)) = pair.split_once('=') {
-                let kl = k.to_ascii_lowercase();
-                if !v.is_empty()
-                    && (kl == "key"
-                        || kl == "api_key"
-                        || kl == "apikey"
-                        || kl == "token"
-                        || kl == "access_token")
-                {
-                    changed = true;
-                    return format!("{k}=***");
-                }
+
+    // 1. Redact userinfo in scheme://userinfo@host...
+    let after_userinfo = if let Some(scheme_end) = raw.find("://") {
+        let auth_start = scheme_end + 3;
+        let rest = &raw[auth_start..];
+        let auth_len = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..auth_len];
+        if let Some(at_pos) = authority.rfind('@') {
+            changed = true;
+            format!("{}***@{}", &raw[..auth_start], &rest[at_pos + 1..])
+        } else {
+            raw.to_string()
+        }
+    } else {
+        raw.to_string()
+    };
+
+    let (no_frag, frag) = match after_userinfo.split_once('#') {
+        Some((b, f)) => {
+            let fl = f.to_ascii_lowercase();
+            if f.contains('=')
+                || fl.contains("token")
+                || fl.contains("key")
+                || fl.contains("secret")
+                || fl.contains("auth")
+                || fl.contains("sig")
+                || fl.contains("pass")
+            {
+                changed = true;
+                (b, Some("***"))
+            } else {
+                (b, Some(f))
             }
-            pair.to_string()
-        })
-        .collect();
+        }
+        None => (after_userinfo.as_str(), None),
+    };
+
+    let (before_query, query_opt) = match no_frag.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (no_frag, None),
+    };
+
+    let redacted_query = query_opt.map(|query_part| {
+        query_part
+            .split('&')
+            .map(|pair| {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if !v.is_empty() && is_sensitive_param_key(k) {
+                        changed = true;
+                        return format!("{k}=***");
+                    }
+                }
+                pair.to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+
     if !changed {
         return raw.to_string();
     }
-    let joined = redacted_pairs.join("&");
-    match frag {
-        Some(f) => format!("{before}?{joined}#{f}"),
-        None => format!("{before}?{joined}"),
+
+    let mut out = before_query.to_string();
+    if let Some(q) = redacted_query {
+        out.push('?');
+        out.push_str(&q);
     }
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
 }
 
 pub fn url_matches_domain(raw: &str, domain: &str) -> bool {
@@ -1107,36 +1398,32 @@ pub fn url_matches_domain(raw: &str, domain: &str) -> bool {
             && host.as_bytes()[host.len() - target.len() - 1] == b'.')
 }
 
-pub fn save_config(cfg: &AppConfig) {
+fn save_config_inner(cfg: &AppConfig, force: bool) -> Result<(), String> {
+    if !force && is_config_write_protected() {
+        return Err(
+            "config.toml failed to parse; refusing to overwrite with defaults (fix config.toml or run `hakimi-pet config reset`)"
+                .to_string(),
+        );
+    }
     let mut clamped = cfg.clone();
     clamped.clamp();
-    let dir = config_dir();
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
+    let _lock = acquire_config_lock();
     let path = config_path();
-    let tmp_path = dir.join(format!(
-        ".config.{}.{:08x}.tmp",
-        std::process::id(),
-        fastrand::u32(..)
-    ));
-    let Ok(toml_str) = toml::to_string_pretty(&clamped) else {
-        return;
-    };
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let toml_str =
+        toml::to_string_pretty(&clamped).map_err(|e| format!("failed to serialize config: {e}"))?;
+    write_atomic_private(&path, toml_str.as_bytes())?;
+    if force {
+        CONFIG_PARSE_FAILED.store(false, Ordering::Release);
     }
-    if let Ok(mut file) = opts.open(&tmp_path) {
-        if file.write_all(toml_str.as_bytes()).is_ok() && file.sync_all().is_ok() {
-            let _ = fs::rename(&tmp_path, &path);
-        } else {
-            let _ = fs::remove_file(&tmp_path);
-        }
-    }
+    Ok(())
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    save_config_inner(cfg, false)
+}
+
+pub fn save_config_force(cfg: &AppConfig) -> Result<(), String> {
+    save_config_inner(cfg, true)
 }
 
 pub fn pos_path() -> PathBuf {
@@ -1323,6 +1610,28 @@ pub fn local_hour_minute() -> (u32, u32) {
         let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
         (st.wHour as u32, st.wMinute as u32)
+    }
+}
+
+pub fn local_date_key() -> u32 {
+    #[cfg(not(target_os = "windows"))]
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&now, &mut tm).is_null() {
+            let y = (tm.tm_year + 1900).max(0) as u32;
+            let m = (tm.tm_mon + 1).clamp(1, 12) as u32;
+            let d = tm.tm_mday.clamp(1, 31) as u32;
+            return y * 10_000 + m * 100 + d;
+        }
+        0
+    }
+
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
+        (st.wYear as u32) * 10_000 + (st.wMonth as u32) * 100 + (st.wDay as u32)
     }
 }
 
@@ -1554,5 +1863,60 @@ mod tests {
 
         assert_eq!(AiConfig::masked_key_preview("sk-1234567890ab"), "sk-1***ab");
         assert_eq!(AiConfig::masked_key_preview("short"), "***");
+    }
+
+    #[test]
+    fn api_key_validation_redaction_and_loopback_ipv6_work() {
+        assert!(validate_api_key("sk-valid-key_123").is_ok());
+        assert!(validate_api_key("bad\r\nInjected: 1").is_err());
+        assert!(validate_api_key("has space").is_err());
+        assert!(validate_api_key("   ").is_err());
+
+        let r1 = redact_url_secrets(
+            "https://user:s3cret@api.example.com/v1?api_key=abc&auth=xyz&sig=999#access_token=tok",
+        );
+        assert!(!r1.contains("s3cret"));
+        assert!(!r1.contains("abc"));
+        assert!(!r1.contains("xyz"));
+        assert!(!r1.contains("999"));
+        assert!(!r1.contains("tok"));
+        assert!(r1.contains("***@api.example.com"));
+
+        let r2 = redact_secrets_in_text(
+            "failed calling https://u:p@example.com?token=secret123 with key sk-abcdef1234",
+            &["sk-abcdef1234"],
+        );
+        assert!(!r2.contains("sk-abcdef1234"));
+        assert!(!r2.contains("secret123"));
+        assert!(!r2.contains("u:p@"));
+
+        let mut ai = AiConfig {
+            base_url: "http://[0::1]:11434".to_string(),
+            ..Default::default()
+        };
+        assert!(ai.is_loopback_endpoint());
+        assert!(!ai.is_remote_plaintext_http());
+        ai.base_url = "http://[::ffff:127.0.0.1]:8080".to_string();
+        assert!(ai.is_loopback_endpoint());
+        assert!(!ai.is_remote_plaintext_http());
+        ai.base_url = "http://api.example.com/v1".to_string();
+        assert!(!ai.is_loopback_endpoint());
+        assert!(ai.is_remote_plaintext_http());
+    }
+
+    #[test]
+    fn config_write_protection_blocks_save_until_cleared() {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                clear_config_write_protection();
+            }
+        }
+        let _guard = ResetGuard;
+        CONFIG_PARSE_FAILED.store(true, Ordering::Release);
+        assert!(is_config_write_protected());
+        assert!(save_config(&AppConfig::default()).is_err());
+        clear_config_write_protection();
+        assert!(!is_config_write_protected());
     }
 }

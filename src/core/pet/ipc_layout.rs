@@ -16,19 +16,26 @@ impl PetState {
                 },
                 None,
             ),
-            IpcRequest::ResetPos => (self.reset_position(), None),
+            IpcRequest::ResetPos => {
+                if self.stealth {
+                    (StateOutcome::default(), None)
+                } else {
+                    (self.reset_position(), None)
+                }
+            }
             IpcRequest::ReloadConfig => {
                 self.config = crate::core::config::load_config();
                 self.roast_disabled = crate::core::config::is_roast_disabled();
                 if !self.config.hw_monitor {
                     self.hw_status = crate::platform::HwStatus::default();
                 }
+                self.cancel_pending_ai();
                 self.compact_ambient_state();
                 self.clamp_margins();
                 (
                     StateOutcome {
                         needs_redraw: true,
-                        save_ai_memory: true,
+                        reload_ai_memory: true,
                         ..Default::default()
                     },
                     None,
@@ -95,14 +102,25 @@ impl PetState {
                 )
             }
             IpcRequest::Pomodoro { action, mins } => {
+                if self.stealth && action != "status" {
+                    let reply = serde_json::json!({
+                        "ok": false,
+                        "stealth": true,
+                        "pomodoro_remaining_secs": self.pomodoro_remaining_secs(),
+                    })
+                    .to_string();
+                    return (StateOutcome::default(), Some(reply));
+                }
                 let out = match action.as_str() {
                     "status" => StateOutcome::default(),
                     "stop" => {
                         self.pomodoro_end = None;
+                        self.pomodoro_pending_done_mins = None;
                         self.show_message(msg_pomo_stop(self.lang()), Mood::Wink, 4)
                     }
                     "start" => {
                         self.pomodoro_end = None;
+                        self.pomodoro_pending_done_mins = None;
                         self.toggle_pomodoro(mins)
                     }
                     _ => self.toggle_pomodoro(mins),
@@ -138,11 +156,13 @@ impl PetState {
                 duration,
                 err_ctx,
             } => {
+                let dialog_open = self.ai_dialog.is_some();
                 let out = if let Some(ctx) = err_ctx {
                     let show_hint = self.config.ai.is_configured()
                         && !self.ai_diagnose_hint_seen
                         && !self.stealth
-                        && !self.is_hidden();
+                        && !self.is_hidden()
+                        && !dialog_open;
                     let display = if show_hint {
                         let hint = msg_bubble_ask_ai_hint(self.lang());
                         let max_body = 178usize.saturating_sub(hint.chars().count() + 1);
@@ -155,7 +175,7 @@ impl PetState {
                         display,
                         mood,
                         duration.max(10),
-                        true,
+                        !dialog_open,
                         Some(BubbleAction::Diagnose(ctx)),
                     );
                     if show_hint {
@@ -164,7 +184,7 @@ impl PetState {
                     }
                     out
                 } else {
-                    self.show_message(text, mood, duration)
+                    self.show_message_inner(text, mood, duration, !dialog_open)
                 };
                 (out, None)
             }
@@ -185,7 +205,10 @@ impl PetState {
             }
             IpcRequest::Ping => (
                 StateOutcome::default(),
-                Some(r#"{"ok":true,"pong":true}"#.to_string()),
+                Some(format!(
+                    r#"{{"ok":true,"pong":true,"pid":{}}}"#,
+                    std::process::id()
+                )),
             ),
             IpcRequest::Status => {
                 let status = StatusResponse {
@@ -252,6 +275,24 @@ impl PetState {
             b_rect = Some(Rect::new(bx, by, bw, bh));
         }
 
+        let top_space = self.screen_h - self.margin_bottom - slot_h;
+        let place_side_y = |h: i32| -> i32 {
+            let overhang = (h - slot_h).max(0);
+            if !near_top && top_space >= overhang {
+                ay + slot_h - h
+            } else if self.margin_bottom >= overhang {
+                ay
+            } else {
+                let min_y = ay - top_space;
+                let max_y = ay + slot_h + self.margin_bottom - h;
+                if min_y <= max_y {
+                    (ay + slot_h - h).clamp(min_y, max_y)
+                } else {
+                    min_y
+                }
+            }
+        };
+
         let mut m_rect: Option<Rect> = None;
         if let Some((mw, mh)) = menu_size {
             let left_space = self.screen_w - self.margin_right - av;
@@ -264,13 +305,12 @@ impl PetState {
             } else {
                 ax + TILT_PAD_X + av - mw
             };
-            let my = if near_top { ay } else { ay + slot_h - mh };
+            let my = place_side_y(mh);
             m_rect = Some(Rect::new(mx, my, mw, mh));
         }
 
         let mut d_rect: Option<Rect> = None;
         if let Some((dw, dh)) = dialog_size {
-            let top_space = self.screen_h - self.margin_bottom - slot_h;
             let left_space = self.screen_w - self.margin_right - av;
             let (dx, dy) = if !near_top && top_space >= dh + GAP {
                 let x = if near_left {
@@ -280,12 +320,9 @@ impl PetState {
                 };
                 (x, ay - GAP - dh)
             } else if !near_left && left_space >= dw + GAP {
-                (ax + TILT_PAD_X - GAP - dw, ay + slot_h - dh)
+                (ax + TILT_PAD_X - GAP - dw, place_side_y(dh))
             } else if self.margin_right >= dw + GAP {
-                (
-                    ax + TILT_PAD_X + av + GAP,
-                    if near_top { ay } else { ay + slot_h - dh },
-                )
+                (ax + TILT_PAD_X + av + GAP, place_side_y(dh))
             } else {
                 let x = if near_left {
                     ax + TILT_PAD_X
@@ -347,8 +384,10 @@ impl PetState {
         // Pin the visual avatar edge `(avatar_visual_x + av, ay + slot_h)` at `(margin_right, margin_bottom)`.
         let extra_right = surf_w - (avatar_visual_x + av);
         let extra_bottom = surf_h - (ay + slot_h);
-        let eff_margin_right = (self.margin_right - extra_right).max(0);
-        let eff_margin_bottom = (self.margin_bottom - extra_bottom).max(0);
+        let eff_margin_right =
+            (self.margin_right - extra_right).clamp(0, (self.screen_w - surf_w).max(0));
+        let eff_margin_bottom =
+            (self.margin_bottom - extra_bottom).clamp(0, (self.screen_h - surf_h).max(0));
 
         let mut input_rects = vec![Rect::new(avatar_visual_x, ay, av, slot_h)];
         if let Some(r) = bubble_rect {

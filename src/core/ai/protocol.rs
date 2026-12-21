@@ -40,10 +40,23 @@ pub fn model_uses_max_completion_tokens(model: &str) -> bool {
 }
 
 fn split_url_query(url: &str) -> (&str, Option<&str>) {
-    match url.split_once('?') {
+    let no_frag = url.split('#').next().unwrap_or(url);
+    match no_frag.split_once('?') {
         Some((path, query)) => (path.trim_end_matches('/'), Some(query)),
-        None => (url.trim_end_matches('/'), None),
+        None => (no_frag.trim_end_matches('/'), None),
     }
+}
+
+fn percent_encode_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn format_url_with_query(path: &str, query: Option<&str>) -> String {
@@ -105,11 +118,11 @@ pub fn normalize_model_for_endpoint(base_url: &str, model: &str) -> String {
 }
 
 pub fn chat_completions_url(base_url: &str) -> String {
-    if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::OpenAi) {
-        return format!("{oc_base}/chat/completions");
-    }
     let trimmed = base_url.trim();
     let (path, query) = split_url_query(trimmed);
+    if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::OpenAi) {
+        return join_url_path(&oc_base, "chat/completions", query);
+    }
     if path.contains("chat/completions") {
         format_url_with_query(path, query)
     } else if path.is_empty() {
@@ -120,11 +133,11 @@ pub fn chat_completions_url(base_url: &str) -> String {
 }
 
 pub fn openai_responses_url(base_url: &str) -> String {
-    if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::OpenAiResponses) {
-        return format!("{oc_base}/responses");
-    }
     let trimmed = base_url.trim();
     let (path, query) = split_url_query(trimmed);
+    if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::OpenAiResponses) {
+        return join_url_path(&oc_base, "responses", query);
+    }
     if path.ends_with("/responses") {
         format_url_with_query(path, query)
     } else if path.is_empty() {
@@ -135,11 +148,11 @@ pub fn openai_responses_url(base_url: &str) -> String {
 }
 
 pub fn anthropic_messages_url(base_url: &str) -> String {
-    if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::Anthropic) {
-        return format!("{oc_base}/messages");
-    }
     let trimmed = base_url.trim();
     let (path, query) = split_url_query(trimmed);
+    if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::Anthropic) {
+        return join_url_path(&oc_base, "messages", query);
+    }
     if path.ends_with("/messages") {
         format_url_with_query(path, query)
     } else if path.is_empty() {
@@ -159,15 +172,26 @@ pub fn gemini_generate_url(base_url: &str, model: &str) -> String {
     }
     let m = normalize_model_for_endpoint(base_url, model);
     let m = m.trim_start_matches("models/");
+    let encoded_m = percent_encode_path_segment(m);
     if let Some(oc_base) = opencode_base_for_protocol(base_url, AiProtocol::Gemini) {
-        return format!("{oc_base}/models/{m}:generateContent");
+        return join_url_path(
+            &oc_base,
+            &format!("models/{encoded_m}:generateContent"),
+            query,
+        );
     }
     if path.is_empty() {
-        format!("https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent")
+        format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{encoded_m}:generateContent"
+        )
     } else if path.ends_with("/v1beta") || path.ends_with("/v1") {
-        join_url_path(path, &format!("models/{m}:generateContent"), query)
+        join_url_path(path, &format!("models/{encoded_m}:generateContent"), query)
     } else {
-        join_url_path(path, &format!("v1beta/models/{m}:generateContent"), query)
+        join_url_path(
+            path,
+            &format!("v1beta/models/{encoded_m}:generateContent"),
+            query,
+        )
     }
 }
 
@@ -175,7 +199,7 @@ pub fn ollama_chat_url(base_url: &str) -> String {
     let trimmed = base_url.trim();
     let (path, query) = split_url_query(trimmed);
     if path.ends_with("/api/chat") {
-        return trimmed.to_string();
+        return format_url_with_query(path, query);
     }
     let root = path
         .strip_suffix("/v1")
@@ -378,10 +402,53 @@ pub(super) fn pick_first_str(val: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
-fn normalize_detail_text(raw: String) -> String {
-    let mut s = raw.replace("\r\n", "\n").replace('\r', "\n");
+fn token_looks_like_windows_path(tok: &str) -> bool {
+    let b = tok.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    let unc = b.len() >= 3 && b[0] == b'\\' && b[1] == b'\\';
+    drive || unc
+}
+
+pub(super) fn normalize_detail_text(raw: String) -> String {
+    let s = raw.replace("\r\n", "\n").replace('\r', "\n");
     if !s.contains('\n') && s.contains("\\n") {
-        s = s.replace("\\n", "\n").replace("\\t", "  ");
+        let mut out = String::with_capacity(s.len());
+        let bytes = s.as_bytes();
+        let mut i = 0usize;
+        let mut tok_start = 0usize;
+        let mut in_win_path = false;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_whitespace() {
+                let ch = s[i..].chars().next().unwrap_or(' ');
+                out.push(ch);
+                i += ch.len_utf8();
+                tok_start = i;
+                in_win_path = false;
+                continue;
+            }
+            if i == tok_start {
+                let tok_end = s[i..].find(char::is_whitespace).map_or(s.len(), |d| i + d);
+                in_win_path = token_looks_like_windows_path(&s[i..tok_end]);
+            }
+            if !in_win_path && i + 1 < bytes.len() && bytes[i] == b'\\' {
+                let prev_is_bs = i > 0 && bytes[i - 1] == b'\\';
+                let next = bytes[i + 1];
+                if !prev_is_bs && next == b'n' {
+                    out.push('\n');
+                    i += 2;
+                    continue;
+                }
+                if !prev_is_bs && next == b't' {
+                    out.push_str("  ");
+                    i += 2;
+                    continue;
+                }
+            }
+            let ch = s[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        return out.trim().to_string();
     }
     s.trim().to_string()
 }
@@ -410,18 +477,20 @@ pub fn parse_ai_reply(raw: &str, default_mood: Mood) -> AiReply {
         let detail = pick_first_str(&val, &["detail", "answer", "explanation"])
             .map(normalize_detail_text)
             .filter(|s| !s.is_empty());
-        let bubble_src = raw_bubble
-            .as_deref()
-            .or(detail.as_deref())
-            .unwrap_or(cleaned);
-        let bubble = sanitize_bubble(bubble_src, 84);
-        if !bubble.is_empty() {
-            return AiReply {
-                mood,
-                bubble,
-                detail,
-            };
-        }
+        let bubble = if let Some(bubble_src) = raw_bubble.as_deref().or(detail.as_deref()) {
+            sanitize_bubble(bubble_src, 84)
+        } else {
+            "...".to_string()
+        };
+        return AiReply {
+            mood,
+            bubble: if bubble.is_empty() {
+                "...".to_string()
+            } else {
+                bubble
+            },
+            detail,
+        };
     }
 
     let plain = normalize_detail_text(no_think);

@@ -64,25 +64,80 @@ pub fn send_ipc_or_ignore(req: &IpcRequest) -> Result<Option<String>, String> {
 }
 
 #[cfg(target_os = "linux")]
+fn wait_child_with_timeout(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn read_clipboard_text() -> Result<String, String> {
+    use std::io::Read;
     use std::process::{Command, Stdio};
-    let candidates: &[(&str, &[&str])] = &[
-        ("wl-paste", &["--no-newline", "--type", "text"]),
-        ("wl-paste", &["--no-newline"]),
-        ("xclip", &["-o", "-selection", "clipboard"]),
-        ("xsel", &["--clipboard", "--output"]),
-    ];
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let candidates: &[(&str, &[&str])] = if on_wayland {
+        &[
+            ("wl-paste", &["--no-newline", "--type", "text"]),
+            ("wl-paste", &["--no-newline"]),
+            ("xclip", &["-o", "-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--output"]),
+        ]
+    } else {
+        &[
+            ("xclip", &["-o", "-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--output"]),
+        ]
+    };
+    let mut wl_paste_present = false;
     for (bin, args) in candidates {
-        let Ok(out) = Command::new(bin)
+        if on_wayland && wl_paste_present && *bin != "wl-paste" {
+            break;
+        }
+        let mut child = match Command::new(bin)
             .args(*args)
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
-        else {
-            continue;
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => continue,
         };
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if *bin == "wl-paste" {
+            wl_paste_present = true;
+        }
+        let stdout_handle = child.stdout.take().map(|mut stdout| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stdout.by_ref().take(256 * 1024).read_to_end(&mut buf);
+                buf
+            })
+        });
+        let status = wait_child_with_timeout(&mut child, std::time::Duration::from_millis(1500));
+        let buf = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        if status.is_some_and(|s| s.success()) {
+            let text = String::from_utf8_lossy(&buf).trim().to_string();
             if !text.is_empty() {
                 return Ok(text);
             }
@@ -92,10 +147,10 @@ pub fn read_clipboard_text() -> Result<String, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn open_clipboard_with_retry() -> Result<(), String> {
+fn open_clipboard_with_retry(owner: windows_sys::Win32::Foundation::HWND) -> Result<(), String> {
     use windows_sys::Win32::System::DataExchange::OpenClipboard;
     for _ in 0..5 {
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+        if unsafe { OpenClipboard(owner) } != 0 {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -110,7 +165,7 @@ pub fn read_clipboard_text() -> Result<String, String> {
     const CF_UNICODETEXT: u32 = 13;
     const MAX_UTF16_UNITS: usize = 1_048_576;
 
-    open_clipboard_with_retry()?;
+    open_clipboard_with_retry(std::ptr::null_mut())?;
     let result = unsafe {
         let handle = GetClipboardData(CF_UNICODETEXT);
         if handle.is_null() {
@@ -149,11 +204,19 @@ pub fn read_clipboard_text() -> Result<String, String> {
 pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let candidates: &[(&str, &[&str])] = &[
-        ("wl-copy", &[]),
-        ("xclip", &["-selection", "clipboard"]),
-        ("xsel", &["--clipboard", "--input"]),
-    ];
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let candidates: &[(&str, &[&str])] = if on_wayland {
+        &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    } else {
+        &[
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    };
     for (bin, args) in candidates {
         let Ok(mut child) = Command::new(bin)
             .args(*args)
@@ -167,17 +230,20 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(text.as_bytes());
         }
-        if let Ok(status) = child.wait() {
-            if status.success() {
-                return Ok(());
-            }
+        if wait_child_with_timeout(&mut child, std::time::Duration::from_millis(1500))
+            .is_some_and(|s| s.success())
+        {
+            return Ok(());
         }
     }
     Err("wl-copy/xclip unavailable".to_string())
 }
 
 #[cfg(target_os = "windows")]
-pub fn write_clipboard_text(text: &str) -> Result<(), String> {
+pub fn write_clipboard_text_with_hwnd(
+    owner: windows_sys::Win32::Foundation::HWND,
+    text: &str,
+) -> Result<(), String> {
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, SetClipboardData,
@@ -187,10 +253,13 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     };
     const CF_UNICODETEXT: u32 = 13;
 
+    if owner.is_null() {
+        return Err("missing clipboard owner window".to_string());
+    }
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let byte_len = wide.len() * std::mem::size_of::<u16>();
 
-    open_clipboard_with_retry()?;
+    open_clipboard_with_retry(owner)?;
     let result = unsafe {
         if EmptyClipboard() == 0 {
             Err("clipboard clear failed".to_string())
@@ -222,17 +291,57 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     result
 }
 
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+pub fn write_clipboard_text(text: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE,
+    };
+    let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
+    let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let tmp_hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        )
+    };
+    if tmp_hwnd.is_null() {
+        return Err("failed to create message window for clipboard".to_string());
+    }
+    let res = write_clipboard_text_with_hwnd(tmp_hwnd, text);
+    unsafe {
+        DestroyWindow(tmp_hwnd);
+    }
+    res
+}
+
 #[cfg(target_os = "linux")]
 pub fn open_config_file(path: &std::path::Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
-    Command::new("xdg-open")
+    let mut child = Command::new("xdg-open")
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("xdg-open failed: {e}"))
+        .map_err(|e| format!("xdg-open failed: {e}"))?;
+    let _ = std::thread::Builder::new()
+        .name("hakimi-reap".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -273,14 +382,19 @@ pub fn open_url(url: &str) -> Result<(), String> {
         return Err("refused to open non-http(s) URL".to_string());
     }
     use std::process::{Command, Stdio};
-    Command::new("xdg-open")
+    let mut child = Command::new("xdg-open")
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("xdg-open failed: {e}"))
+        .map_err(|e| format!("xdg-open failed: {e}"))?;
+    let _ = std::thread::Builder::new()
+        .name("hakimi-reap".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

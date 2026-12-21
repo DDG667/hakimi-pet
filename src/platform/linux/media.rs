@@ -189,7 +189,7 @@ fn summarize_players(players: &HashMap<String, PlayerState>) -> (bool, Option<Tr
             .track
             .as_ref()
             .is_some_and(|t| t.artist.as_deref().is_some_and(|a| !a.is_empty()));
-        let dedicated = !is_browser_player(&st.bus_name);
+        let dedicated = !st.bus_name.is_empty() && !is_browser_player(&st.bus_name);
         let score = (has_both, has_title, dedicated);
         let replace = match &best {
             None => true,
@@ -713,35 +713,65 @@ fn parse_pw_dump_json(raw: &str) -> (bool, Option<TrackInfo>) {
     (active, best_track)
 }
 
-fn query_audio_streams() -> (bool, Option<TrackInfo>) {
-    if let Ok(out) = Command::new("pactl")
+fn run_cmd_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = Command::new(program)
         .env("LC_ALL", "C")
-        .args(["-f", "json", "list", "sink-inputs"])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-    {
-        if out.status.success() {
-            let raw = String::from_utf8_lossy(&out.stdout);
-            let sinks_raw = Command::new("pactl")
-                .env("LC_ALL", "C")
-                .args(["-f", "json", "list", "sinks"])
-                .stderr(Stdio::null())
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-            return parse_pactl_with_sinks(&raw, sinks_raw.as_deref());
+        .spawn()
+        .ok()?;
+    let stdout_handle = child.stdout.take().map(|mut stdout| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.by_ref().take(4 * 1024 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
         }
+    };
+    let buf = stdout_handle.and_then(|h| h.join().ok())?;
+    if status.is_some_and(|s| s.success()) {
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    } else {
+        None
     }
-    if let Ok(out) = Command::new("pw-dump")
-        .env("LC_ALL", "C")
-        .stderr(Stdio::null())
-        .output()
-    {
-        if out.status.success() {
-            let raw = String::from_utf8_lossy(&out.stdout);
-            return parse_pw_dump_json(&raw);
-        }
+}
+
+fn query_audio_streams() -> (bool, Option<TrackInfo>) {
+    if let Some(raw) = run_cmd_with_timeout(
+        "pactl",
+        &["-f", "json", "list", "sink-inputs"],
+        Duration::from_secs(3),
+    ) {
+        let sinks_raw = run_cmd_with_timeout(
+            "pactl",
+            &["-f", "json", "list", "sinks"],
+            Duration::from_secs(3),
+        );
+        return parse_pactl_with_sinks(&raw, sinks_raw.as_deref());
+    }
+    if let Some(raw) = run_cmd_with_timeout("pw-dump", &[], Duration::from_secs(3)) {
+        return parse_pw_dump_json(&raw);
     }
     (false, None)
 }
@@ -805,112 +835,167 @@ where
         })
         .ok();
 
-    // 1. D-Bus MPRIS listener (rich track metadata + instant state)
+    // 1. D-Bus MPRIS listener (rich track metadata + instant state, with reconnect backoff)
     let mpris_hub = hub.clone();
     let mpris_cb = cb.clone();
     std::thread::Builder::new()
         .name("hakimi-mpris".to_string())
         .spawn(move || {
-            let Ok(conn) = Connection::session() else {
-                return;
-            };
-            let Ok(dbus) = DBusProxy::new(&conn) else {
-                return;
-            };
-
-            let mut players: HashMap<String, PlayerState> = HashMap::new();
-            if let Ok(names) = dbus.list_names() {
-                for name in names {
-                    let s = name.as_str();
-                    if s.starts_with("org.mpris.MediaPlayer2.") {
-                        if let Ok(bus_name) = BusName::try_from(s) {
-                            if let Ok(owner) = dbus.get_name_owner(bus_name) {
-                                let st = query_player_state(&conn, owner.as_str(), s);
-                                players.insert(owner.to_string(), st);
-                            }
-                        }
-                    }
-                }
-            }
-
-            let initial = summarize_players(&players);
-            update_hub(&mpris_hub, &*mpris_cb, |h| {
-                h.mpris_playing = initial.0;
-                h.mpris_track = initial.1;
-            });
-
-            if let Ok(rule1) = MatchRule::builder()
-                .msg_type(zbus::message::Type::Signal)
-                .interface("org.freedesktop.DBus.Properties")
-                .and_then(|b| b.member("PropertiesChanged"))
-                .and_then(|b| b.add_arg("org.mpris.MediaPlayer2.Player"))
-            {
-                let _ = dbus.add_match_rule(rule1.build());
-            }
-
-            if let Ok(rule2) = MatchRule::builder()
-                .msg_type(zbus::message::Type::Signal)
-                .sender("org.freedesktop.DBus")
-                .and_then(|b| b.interface("org.freedesktop.DBus"))
-                .and_then(|b| b.member("NameOwnerChanged"))
-            {
-                let _ = dbus.add_match_rule(rule2.build());
-            }
-
-            let iter = MessageIterator::from(&conn);
-            for msg_res in iter {
-                let Ok(msg) = msg_res else {
+            let mut backoff_secs = 2u64;
+            loop {
+                let Ok(conn) = Connection::session() else {
+                    std::thread::sleep(Duration::from_secs(backoff_secs));
+                    backoff_secs = (backoff_secs * 2).min(30);
                     continue;
                 };
-                let hdr = msg.header();
-                let iface = hdr.interface().map(|i| i.as_str()).unwrap_or("");
-                let member = hdr.member().map(|m| m.as_str()).unwrap_or("");
+                let Ok(dbus) = DBusProxy::new(&conn) else {
+                    std::thread::sleep(Duration::from_secs(backoff_secs));
+                    backoff_secs = (backoff_secs * 2).min(30);
+                    continue;
+                };
 
-                if iface == "org.freedesktop.DBus.Properties" && member == "PropertiesChanged" {
-                    let sender = hdr
-                        .sender()
-                        .map(|s| s.as_str().to_string())
-                        .unwrap_or_default();
-                    if sender.is_empty() {
-                        continue;
-                    }
-                    if let Ok((prop_iface, changed, _invalidated)) =
-                        msg.body()
-                            .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
-                    {
-                        if prop_iface == "org.mpris.MediaPlayer2.Player" {
-                            let entry = players.entry(sender).or_default();
-                            if let Some(val) = changed.get("PlaybackStatus") {
-                                if let Ok(status) = <&str>::try_from(val) {
-                                    entry.playing = status == "Playing";
+                // Register match rules BEFORE enumerating names so no events are missed.
+                if let Ok(rule1) = MatchRule::builder()
+                    .msg_type(zbus::message::Type::Signal)
+                    .interface("org.freedesktop.DBus.Properties")
+                    .and_then(|b| b.member("PropertiesChanged"))
+                    .and_then(|b| b.add_arg("org.mpris.MediaPlayer2.Player"))
+                {
+                    let _ = dbus.add_match_rule(rule1.build());
+                }
+                if let Ok(rule2) = MatchRule::builder()
+                    .msg_type(zbus::message::Type::Signal)
+                    .sender("org.freedesktop.DBus")
+                    .and_then(|b| b.interface("org.freedesktop.DBus"))
+                    .and_then(|b| b.member("NameOwnerChanged"))
+                {
+                    let _ = dbus.add_match_rule(rule2.build());
+                }
+
+                let mut players: HashMap<String, PlayerState> = HashMap::new();
+                if let Ok(names) = dbus.list_names() {
+                    for name in names {
+                        let s = name.as_str();
+                        if s.starts_with("org.mpris.MediaPlayer2.") {
+                            if let Ok(bus_name) = BusName::try_from(s) {
+                                if let Ok(owner) = dbus.get_name_owner(bus_name) {
+                                    let st = query_player_state(&conn, owner.as_str(), s);
+                                    players.insert(owner.to_string(), st);
                                 }
-                            }
-                            if let Some(val) = changed.get("Metadata") {
-                                entry.track = parse_metadata_value(val);
-                            }
-                        }
-                    }
-                } else if iface == "org.freedesktop.DBus" && member == "NameOwnerChanged" {
-                    if let Ok((name, old_owner, new_owner)) =
-                        msg.body().deserialize::<(String, String, String)>()
-                    {
-                        if name.starts_with("org.mpris.MediaPlayer2.") {
-                            if !old_owner.is_empty() {
-                                players.remove(&old_owner);
-                            }
-                            if !new_owner.is_empty() {
-                                let st = query_player_state(&conn, &new_owner, &name);
-                                players.insert(new_owner, st);
                             }
                         }
                     }
                 }
 
-                let summary = summarize_players(&players);
+                let initial = summarize_players(&players);
                 update_hub(&mpris_hub, &*mpris_cb, |h| {
-                    h.mpris_playing = summary.0;
-                    h.mpris_track = summary.1;
+                    h.mpris_playing = initial.0;
+                    h.mpris_track = initial.1;
                 });
+                backoff_secs = 2;
+
+                let mut consecutive_errs = 0u32;
+                let iter = MessageIterator::from(&conn);
+                for msg_res in iter {
+                    let msg = match msg_res {
+                        Ok(m) => {
+                            consecutive_errs = 0;
+                            m
+                        }
+                        Err(_) => {
+                            consecutive_errs += 1;
+                            if consecutive_errs >= 16 {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
+                    let hdr = msg.header();
+                    let iface = hdr.interface().map(|i| i.as_str()).unwrap_or("");
+                    let member = hdr.member().map(|m| m.as_str()).unwrap_or("");
+
+                    if iface == "org.freedesktop.DBus.Properties" && member == "PropertiesChanged" {
+                        let sender = hdr
+                            .sender()
+                            .map(|s| s.as_str().to_string())
+                            .unwrap_or_default();
+                        if sender.is_empty() {
+                            continue;
+                        }
+                        if let Ok((prop_iface, changed, invalidated)) =
+                            msg.body()
+                                .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+                        {
+                            if prop_iface == "org.mpris.MediaPlayer2.Player" {
+                                if !players.contains_key(&sender) {
+                                    if let Ok(names) = dbus.list_names() {
+                                        for name in names {
+                                            let s = name.as_str();
+                                            if s.starts_with("org.mpris.MediaPlayer2.") {
+                                                if let Ok(bn) = BusName::try_from(s) {
+                                                    if let Ok(owner) = dbus.get_name_owner(bn) {
+                                                        if owner.as_str() == sender {
+                                                            let st = query_player_state(
+                                                                &conn, &sender, s,
+                                                            );
+                                                            players.insert(sender.clone(), st);
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                let Some(entry) = players.get_mut(&sender) else {
+                                    continue;
+                                };
+                                if let Some(val) = changed.get("PlaybackStatus") {
+                                    if let Ok(status) = <&str>::try_from(val) {
+                                        entry.playing = status == "Playing";
+                                    }
+                                }
+                                if let Some(val) = changed.get("Metadata") {
+                                    entry.track = parse_metadata_value(val);
+                                }
+                                if invalidated
+                                    .iter()
+                                    .any(|k| k == "PlaybackStatus" || k == "Metadata")
+                                {
+                                    let bus_name = entry.bus_name.clone();
+                                    *entry = query_player_state(&conn, &sender, &bus_name);
+                                }
+                            }
+                        }
+                    } else if iface == "org.freedesktop.DBus" && member == "NameOwnerChanged" {
+                        if let Ok((name, old_owner, new_owner)) =
+                            msg.body().deserialize::<(String, String, String)>()
+                        {
+                            if name.starts_with("org.mpris.MediaPlayer2.") {
+                                if !old_owner.is_empty() {
+                                    players.remove(&old_owner);
+                                }
+                                if !new_owner.is_empty() {
+                                    let st = query_player_state(&conn, &new_owner, &name);
+                                    players.insert(new_owner, st);
+                                }
+                            }
+                        }
+                    }
+
+                    let summary = summarize_players(&players);
+                    update_hub(&mpris_hub, &*mpris_cb, |h| {
+                        h.mpris_playing = summary.0;
+                        h.mpris_track = summary.1;
+                    });
+                }
+
+                update_hub(&mpris_hub, &*mpris_cb, |h| {
+                    h.mpris_playing = false;
+                    h.mpris_track = None;
+                });
+                std::thread::sleep(Duration::from_secs(backoff_secs));
+                backoff_secs = (backoff_secs * 2).min(30);
             }
         })
         .ok();

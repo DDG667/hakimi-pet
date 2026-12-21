@@ -572,3 +572,85 @@ fn append_memory_turn_with_session_preserves_initial_session_id() {
     clear_memory(&scope);
     assert_eq!(reloaded.session_id, "ses_fixed_123");
 }
+
+#[test]
+fn memory_gen_prevents_resurrection_and_path_boundary_is_strict() {
+    let scope = format!("test_gen_{}_{:08x}", std::process::id(), fastrand::u32(..));
+    clear_memory(&scope);
+    let g0 = memory_generation(&scope);
+    assert!(save_memory_store_if_gen(
+        &scope,
+        &AiMemoryStore {
+            session_id: "s1".to_string(),
+            summary: String::new(),
+            updated_at: unix_now_secs(),
+            messages: vec![
+                ChatMessage {
+                    role: ChatRole::User,
+                    content: "cwd /tmp".to_string(),
+                    ts: unix_now_secs(),
+                },
+                ChatMessage {
+                    role: ChatRole::Assistant,
+                    content: "ok".to_string(),
+                    ts: unix_now_secs(),
+                },
+            ],
+        },
+        g0,
+    ));
+    clear_memory(&scope);
+    // Stale generation write must fail without resurrecting file
+    assert!(!save_memory_store_if_gen(
+        &scope,
+        &AiMemoryStore {
+            session_id: "stale".to_string(),
+            summary: String::new(),
+            updated_at: unix_now_secs(),
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                content: "resurrect".to_string(),
+                ts: unix_now_secs(),
+            }],
+        },
+        g0,
+    ));
+    assert!(load_memory_store(&scope, 10, 60).messages.is_empty());
+
+    // Path boundary check: /tmp must NOT match /tmp/other
+    let store = AiMemoryStore {
+        session_id: "s2".to_string(),
+        summary: String::new(),
+        updated_at: unix_now_secs(),
+        messages: vec![ChatMessage {
+            role: ChatRole::User,
+            content: "Error in /tmp/other/project".to_string(),
+            ts: unix_now_secs(),
+        }],
+    };
+    assert!(!should_carry_chat_context(
+        &store,
+        "/tmp",
+        "ls",
+        unix_now_secs()
+    ));
+    assert!(should_carry_chat_context(
+        &store,
+        "/tmp/other/project",
+        "ls",
+        unix_now_secs()
+    ));
+}
+
+#[test]
+fn normalize_detail_preserves_windows_paths_and_keyless_json_is_not_shown() {
+    let win = normalize_detail_text(r"Check C:\new\test\file.txt".to_string());
+    assert_eq!(win, r"Check C:\new\test\file.txt");
+    let escaped = normalize_detail_text("## Cause\\n- step one\\n\\tindented".to_string());
+    assert_eq!(escaped, "## Cause\n- step one\n  indented");
+
+    let reply = parse_ai_reply(r#"{"mood":"wink"}"#, Mood::Think);
+    assert_eq!(reply.mood, Mood::Wink);
+    assert_eq!(reply.bubble, "...");
+    assert!(reply.detail.is_none());
+}

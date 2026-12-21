@@ -148,45 +148,81 @@ pub struct MenuRenderInput<'a> {
     pub update_status: &'a UpdateStatus,
 }
 
-fn load_essential_font_system() -> FontSystem {
+fn load_essential_font_system(lang: Language) -> FontSystem {
     let mut db = fontdb::Database::new();
-    let mut loaded = 0usize;
+    let mut has_latin = false;
+    let mut has_cjk = false;
 
     #[cfg(not(target_os = "windows"))]
-    let candidates = [
-        "/usr/share/fonts/noto/NotoSans-Medium.ttf",
-        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
-        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
-    ];
+    let (latin_candidates, cjk_candidates, emoji_candidates): (&[&str], &[&str], &[&str]) = (
+        &[
+            "/usr/share/fonts/noto/NotoSans-Medium.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+        ],
+        &[
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+        ],
+        &[
+            "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        ],
+    );
 
     #[cfg(target_os = "windows")]
-    let candidates = [
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\msyhbd.ttc",
-        r"C:\Windows\Fonts\YuGothM.ttc",
-        r"C:\Windows\Fonts\meiryo.ttc",
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\segoeuib.ttf",
-        r"C:\Windows\Fonts\seguiemj.ttf",
-    ];
+    let (latin_candidates, cjk_candidates, emoji_candidates): (&[&str], &[&str], &[&str]) = (
+        &[
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\segoeuib.ttf",
+        ],
+        &[
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\msyhbd.ttc",
+            r"C:\Windows\Fonts\YuGothM.ttc",
+            r"C:\Windows\Fonts\meiryo.ttc",
+        ],
+        &[r"C:\Windows\Fonts\seguiemj.ttf"],
+    );
 
-    for path in candidates {
+    for path in latin_candidates {
         if std::path::Path::new(path).exists() && db.load_font_file(path).is_ok() {
-            loaded += 1;
+            has_latin = true;
+        }
+    }
+    for path in cjk_candidates {
+        if std::path::Path::new(path).exists() && db.load_font_file(path).is_ok() {
+            has_cjk = true;
+        }
+    }
+    for path in emoji_candidates {
+        if std::path::Path::new(path).exists() {
+            let _ = db.load_font_file(path);
         }
     }
 
-    if loaded >= 2 {
-        #[cfg(not(target_os = "windows"))]
-        db.set_sans_serif_family("Noto Sans");
-        #[cfg(target_os = "windows")]
-        db.set_sans_serif_family("Microsoft YaHei");
-        FontSystem::new_with_locale_and_db("zh-CN".to_string(), db)
-    } else {
-        FontSystem::new()
+    if !has_latin || !has_cjk {
+        db.load_system_fonts();
     }
+
+    #[cfg(not(target_os = "windows"))]
+    if has_latin {
+        db.set_sans_serif_family("Noto Sans");
+    }
+    #[cfg(target_os = "windows")]
+    if has_cjk {
+        db.set_sans_serif_family(match lang {
+            Language::Ja => "Yu Gothic",
+            _ => "Microsoft YaHei",
+        });
+    }
+
+    FontSystem::new_with_locale_and_db(lang.code().to_string(), db)
 }
 
 pub struct TextRenderer {
@@ -200,9 +236,9 @@ pub struct TextRenderer {
 }
 
 impl TextRenderer {
-    pub fn new() -> Self {
+    pub fn new_with_lang(lang: Language) -> Self {
         Self {
-            font_system: load_essential_font_system(),
+            font_system: load_essential_font_system(lang),
             swash_cache: SwashCache::new(),
             bubble_cache: HashMap::new(),
             menu_cache: HashMap::new(),

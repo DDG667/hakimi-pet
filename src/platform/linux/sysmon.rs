@@ -78,6 +78,7 @@ impl Drop for NvmlApi {
 pub struct LinuxSysMon {
     nvml: Option<NvmlApi>,
     nvidia_power_paths: Vec<PathBuf>,
+    last_pci_scan: std::time::Instant,
 }
 
 impl LinuxSysMon {
@@ -85,10 +86,15 @@ impl LinuxSysMon {
         Self {
             nvml: None,
             nvidia_power_paths: find_nvidia_power_status_paths(),
+            last_pci_scan: std::time::Instant::now(),
         }
     }
 
     pub fn query(&mut self) -> HwStatus {
+        if self.last_pci_scan.elapsed() >= std::time::Duration::from_secs(60) {
+            self.nvidia_power_paths = find_nvidia_power_status_paths();
+            self.last_pci_scan = std::time::Instant::now();
+        }
         let ram_pct = read_ram_pct();
         let mut dgpu_asleep = false;
 
@@ -164,11 +170,12 @@ fn find_nvidia_power_status_paths() -> Vec<PathBuf> {
         if !v.trim().eq_ignore_ascii_case("0x10de") {
             continue;
         }
-        // Check VGA/3D display controller class (0x03xxxx)
-        if let Ok(cls) = fs::read_to_string(p.join("class")) {
-            if !cls.trim().starts_with("0x03") {
-                continue;
-            }
+        // Check VGA/3D display controller class (0x03xxxx); fail-closed on read error.
+        let Ok(cls) = fs::read_to_string(p.join("class")) else {
+            continue;
+        };
+        if !cls.trim().starts_with("0x03") {
+            continue;
         }
         paths.push(p.join("power/runtime_status"));
     }
@@ -190,7 +197,7 @@ fn read_hwmon_temps(skip_nvidia: bool) -> (Option<i32>, Option<i32>) {
         match name {
             "nvidia" | "nouveau" if skip_nvidia => continue,
             "nvidia" | "nouveau" | "amdgpu" | "radeon" => {
-                if let Some(t) = read_temp1_celsius(&dir) {
+                if let Some(t) = read_hwmon_temp_celsius(&dir, name) {
                     // Prefer discrete/dedicated over generic if nvidia appears, else amdgpu
                     if gpu_temp.is_none() || name == "nvidia" {
                         gpu_temp = Some(t);
@@ -198,7 +205,7 @@ fn read_hwmon_temps(skip_nvidia: bool) -> (Option<i32>, Option<i32>) {
                 }
             }
             "k10temp" | "coretemp" | "zenpower" if cpu_temp.is_none() => {
-                cpu_temp = read_temp1_celsius(&dir);
+                cpu_temp = read_hwmon_temp_celsius(&dir, name);
             }
             _ => {}
         }
@@ -206,8 +213,42 @@ fn read_hwmon_temps(skip_nvidia: bool) -> (Option<i32>, Option<i32>) {
     (gpu_temp, cpu_temp)
 }
 
-fn read_temp1_celsius(hwmon_dir: &Path) -> Option<i32> {
-    let raw = fs::read_to_string(hwmon_dir.join("temp1_input")).ok()?;
-    let milli: i64 = raw.trim().parse().ok()?;
-    Some((milli as f64 / 1000.0).round() as i32)
+fn read_hwmon_temp_celsius(hwmon_dir: &Path, chip_name: &str) -> Option<i32> {
+    let preferred: &[&str] = match chip_name {
+        "amdgpu" | "radeon" => &["edge", "junction"],
+        "k10temp" | "zenpower" => &["tctl", "tdie"],
+        "coretemp" => &["package id 0", "core 0"],
+        _ => &[],
+    };
+    let mut best: Option<(usize, i32)> = None;
+    for idx in 1..=8 {
+        let input_path = hwmon_dir.join(format!("temp{idx}_input"));
+        if !input_path.exists() {
+            continue;
+        }
+        let label = fs::read_to_string(hwmon_dir.join(format!("temp{idx}_label")))
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let rank = preferred
+            .iter()
+            .position(|&p| label == p)
+            .unwrap_or(preferred.len() + idx);
+        if best.is_some_and(|(cur_rank, _)| cur_rank <= rank) {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&input_path) {
+            if let Ok(milli) = raw.trim().parse::<i64>() {
+                let c = (milli as f64 / 1000.0).round() as i32;
+                if (-20..=150).contains(&c) {
+                    best = Some((rank, c));
+                }
+            }
+        }
+    }
+    best.map(|(_, c)| c).or_else(|| {
+        let raw = fs::read_to_string(hwmon_dir.join("temp1_input")).ok()?;
+        let milli: i64 = raw.trim().parse().ok()?;
+        Some((milli as f64 / 1000.0).round() as i32)
+    })
 }

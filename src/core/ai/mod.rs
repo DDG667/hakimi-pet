@@ -87,6 +87,7 @@ pub struct AiResult {
     pub is_dialog_followup: bool,
     pub user_prompt: String,
     pub session_id: String,
+    pub dialog_summary: String,
 }
 
 pub struct DiagnoseInput<'a> {

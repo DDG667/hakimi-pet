@@ -369,6 +369,26 @@ pub fn dedup_consecutive_ambient_pokes(messages: &mut Vec<ChatMessage>) {
     }
 }
 
+fn content_mentions_path(content: &str, norm_cwd: &str) -> bool {
+    let mut search_from = 0usize;
+    while let Some(rel) = content[search_from..].find(norm_cwd) {
+        let start = search_from + rel;
+        let end = start + norm_cwd.len();
+        let before_ok = content[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '(' | '[' | '`'));
+        let after_ok = content[end..].chars().next().is_none_or(|c| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '`' | '}')
+        });
+        if before_ok && after_ok {
+            return true;
+        }
+        search_from = end;
+    }
+    false
+}
+
 pub fn should_carry_chat_context(
     store: &AiMemoryStore,
     cwd: &str,
@@ -393,7 +413,8 @@ pub fn should_carry_chat_context(
 
     let tail_start = store.messages.len().saturating_sub(4);
     for msg in &store.messages[tail_start..] {
-        if !norm_cwd.is_empty() && norm_cwd != "." && msg.content.contains(norm_cwd) {
+        if !norm_cwd.is_empty() && norm_cwd != "." && content_mentions_path(&msg.content, norm_cwd)
+        {
             return true;
         }
         if primary_cmd.len() >= 2
@@ -452,6 +473,8 @@ struct MemoryLockGuard {
     file: Option<fs::File>,
     #[cfg(target_os = "windows")]
     mutex: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(target_os = "windows")]
+    owned: bool,
 }
 
 #[cfg(unix)]
@@ -471,7 +494,9 @@ impl Drop for MemoryLockGuard {
     fn drop(&mut self) {
         if !self.mutex.is_null() {
             unsafe {
-                windows_sys::Win32::System::Threading::ReleaseMutex(self.mutex);
+                if self.owned {
+                    windows_sys::Win32::System::Threading::ReleaseMutex(self.mutex);
+                }
                 windows_sys::Win32::Foundation::CloseHandle(self.mutex);
             }
         }
@@ -498,16 +523,24 @@ fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(&lock_path)
                 .ok()?;
-            unsafe {
-                libc::flock(f.as_raw_fd(), libc::LOCK_EX);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if rc == 0 {
+                    return Some(f);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Some(f)
         })
     };
     #[cfg(target_os = "windows")]
-    let mutex = {
+    let (mutex, owned) = {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
         let name: Vec<u16> = OsStr::new(&format!(r"Local\HakimiPetAiMem_{scope}"))
             .encode_wide()
             .chain(std::iter::once(0))
@@ -515,12 +548,14 @@ fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
         let h = unsafe {
             windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr())
         };
-        if !h.is_null() {
-            unsafe {
-                windows_sys::Win32::System::Threading::WaitForSingleObject(h, 5_000);
-            }
-        }
-        h
+        let owned = if !h.is_null() {
+            let rc =
+                unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(h, 5_000) };
+            rc == WAIT_OBJECT_0 || rc == WAIT_ABANDONED
+        } else {
+            false
+        };
+        (h, owned)
     };
     MemoryLockGuard {
         _in_proc: in_proc,
@@ -528,7 +563,62 @@ fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
         file,
         #[cfg(target_os = "windows")]
         mutex,
+        #[cfg(target_os = "windows")]
+        owned,
     }
+}
+
+fn memory_gen_path(scope: &str) -> std::path::PathBuf {
+    let mem_path = ai_memory_path(scope);
+    let dir = mem_path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    dir.join(format!(".hakimi-ai-{scope}.gen"))
+}
+
+fn read_memory_gen_unlocked(scope: &str) -> u64 {
+    let path = memory_gen_path(scope);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn bump_memory_gen_unlocked(scope: &str) -> u64 {
+    let next = read_memory_gen_unlocked(scope).wrapping_add(1);
+    let path = memory_gen_path(scope);
+    let Some(dir) = path.parent() else {
+        return next;
+    };
+    let _ = fs::create_dir_all(dir);
+    let tmp_path = dir.join(format!(
+        ".hakimi-ai-{scope}.gen.{}.{:08x}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    ));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    if let Ok(mut file) = opts.open(&tmp_path) {
+        if file.write_all(next.to_string().as_bytes()).is_ok() && file.sync_all().is_ok() {
+            if fs::rename(&tmp_path, &path).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+            }
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+        }
+    }
+    next
+}
+
+pub fn memory_generation(scope: &str) -> u64 {
+    let _guard = acquire_memory_lock(scope);
+    read_memory_gen_unlocked(scope)
 }
 
 fn load_memory_store_unlocked(
@@ -540,6 +630,7 @@ fn load_memory_store_unlocked(
     compact_ratio: u8,
 ) -> AiMemoryStore {
     let path = ai_memory_path(scope);
+    let existed = path.exists();
     let now = unix_now_secs();
     let mut store = fs::read_to_string(&path)
         .ok()
@@ -554,11 +645,18 @@ fn load_memory_store_unlocked(
         max_summary_chars,
         compact_ratio,
     );
+    if existed && (max_turns == 0 || (store.messages.is_empty() && store.summary.is_empty())) {
+        let _ = fs::remove_file(&path);
+    }
     store
 }
 
 fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore) {
     let path = ai_memory_path(scope);
+    if store.messages.is_empty() && store.summary.is_empty() {
+        let _ = fs::remove_file(&path);
+        return;
+    }
     let Some(dir) = path.parent() else {
         return;
     };
@@ -582,7 +680,9 @@ fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore) {
     }
     if let Ok(mut file) = opts.open(&tmp_path) {
         if file.write_all(json.as_bytes()).is_ok() && file.sync_all().is_ok() {
-            let _ = fs::rename(&tmp_path, &path);
+            if fs::rename(&tmp_path, &path).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+            }
         } else {
             let _ = fs::remove_file(&tmp_path);
         }
@@ -621,9 +721,13 @@ pub fn load_memory_store_with_limits(
     )
 }
 
-pub fn save_memory_store(scope: &str, store: &AiMemoryStore) {
+pub fn save_memory_store_if_gen(scope: &str, store: &AiMemoryStore, expected_gen: u64) -> bool {
     let _guard = acquire_memory_lock(scope);
+    if read_memory_gen_unlocked(scope) != expected_gen {
+        return false;
+    }
     save_memory_store_unlocked(scope, store);
+    true
 }
 
 #[cfg(test)]
@@ -651,6 +755,7 @@ pub fn append_memory_turn(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn append_memory_turn_with_limits(
     scope: &str,
@@ -679,6 +784,7 @@ pub fn append_memory_turn_with_limits(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn append_memory_turn_with_session(
     scope: &str,
@@ -735,17 +841,69 @@ pub fn append_memory_turn_with_session(
     store
 }
 
-static CHAT_MEMORY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-pub fn chat_memory_generation() -> u64 {
-    CHAT_MEMORY_GEN.load(std::sync::atomic::Ordering::Acquire)
+#[allow(clippy::too_many_arguments)]
+pub fn append_memory_turn_if_gen(
+    scope: &str,
+    user_text: &str,
+    assistant_text: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_user_chars: usize,
+    max_asst_chars: usize,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+    preferred_session_id: Option<&str>,
+    expected_gen: u64,
+) -> Option<AiMemoryStore> {
+    let _guard = acquire_memory_lock(scope);
+    if read_memory_gen_unlocked(scope) != expected_gen {
+        return None;
+    }
+    let mut store = load_memory_store_unlocked(
+        scope,
+        max_turns,
+        ttl_mins,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+    );
+    if max_turns == 0 {
+        return Some(store);
+    }
+    if store.messages.is_empty() && store.summary.is_empty() {
+        if let Some(sid) = preferred_session_id.filter(|s| !s.trim().is_empty()) {
+            store.session_id = sid.to_string();
+        }
+    }
+    let now = unix_now_secs();
+    store.messages.push(ChatMessage {
+        role: ChatRole::User,
+        content: clip_text_chars(user_text, max_user_chars),
+        ts: now,
+    });
+    store.messages.push(ChatMessage {
+        role: ChatRole::Assistant,
+        content: clip_text_chars(assistant_text, max_asst_chars),
+        ts: now,
+    });
+    store.updated_at = now;
+    compact_memory_store_with_ratio(
+        &mut store,
+        max_turns,
+        ttl_mins,
+        now,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+    );
+    save_memory_store_unlocked(scope, &store);
+    Some(store)
 }
 
 pub fn clear_memory(scope: &str) {
-    if scope == "chat" {
-        CHAT_MEMORY_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    }
     let _guard = acquire_memory_lock(scope);
+    bump_memory_gen_unlocked(scope);
     let path = ai_memory_path(scope);
     let _ = fs::remove_file(path);
 }

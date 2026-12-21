@@ -1,6 +1,6 @@
 use crate::core::ai::{
-    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, save_memory_store,
-    AiResult,
+    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, memory_generation,
+    save_memory_store_if_gen, AiResult,
 };
 use crate::core::config::{
     config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
@@ -14,14 +14,16 @@ use crate::core::update::{check_latest_release, UpdateStatus};
 use crate::platform::windows::ipc::{spawn_ipc_server, IpcEvent, SingleInstanceGuard};
 use crate::platform::windows::media::spawn_media_listener;
 use crate::platform::windows::sysmon::query_hw_status;
-use crate::platform::TrackInfo;
+use crate::platform::{HwStatus, TrackInfo};
 use crate::render::text::{AiDialogHitTarget, MenuHitTarget};
 use crate::render::{copy_rgba_to_bgra, Renderer};
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
@@ -44,14 +46,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChildWindowFromPointEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongW,
     GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetCursor, SetTimer, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, CWP_SKIPDISABLED,
-    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, IDC_ARROW,
-    IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
-    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetCursor, SetTimer, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT,
+    IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_CAPTION,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_ANIM: usize = 1;
@@ -63,16 +65,25 @@ const TIMER_POMODORO: usize = 6;
 const TIMER_FULLSCREEN: usize = 7;
 const WM_APP_IPC: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
+const WM_APP_QUIT: u32 = WM_APP + 3;
+const WM_APP_RELEASE_CAPTURE: u32 = WM_APP + 4;
+const WM_APP_HIDE_WINDOW: u32 = WM_APP + 5;
+const WM_APP_SHOW_WINDOW: u32 = WM_APP + 6;
 
 enum WinMsg {
     Ipc(IpcEvent),
     Media(bool, Option<TrackInfo>),
+    HwUpdated(HwStatus),
     AiCompleted(AiResult),
     UpdateChecked(UpdateStatus),
 }
 
 struct WinApp {
     hwnd: HWND,
+    ready: bool,
+    taskbar_created_msg: u32,
+    last_tray_toggle: Option<Instant>,
+    hw_query_in_flight: Arc<AtomicBool>,
     pet: PetState,
     renderer: Renderer,
     scale: f64,
@@ -247,24 +258,30 @@ pub fn run_daemon() -> Result<(), String> {
     pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
     let (amb_max_chars, amb_max_summary, amb_ratio) =
         pet.config.ai.effective_context_limits("ambient");
-    pet.load_ai_memory_store(load_memory_store_with_limits(
-        "ambient",
-        pet.config.ai.effective_memory_turns(),
-        pet.config.ai.memory_ttl_mins,
-        amb_max_chars,
-        amb_max_summary,
-        amb_ratio,
-    ));
-    if pet.config.hw_monitor {
-        pet.hw_status = query_hw_status();
-    }
+    let amb_gen = memory_generation("ambient");
+    pet.load_ai_memory_store_with_gen(
+        load_memory_store_with_limits(
+            "ambient",
+            pet.config.ai.effective_memory_turns(),
+            pet.config.ai.memory_ttl_mins,
+            amb_max_chars,
+            amb_max_summary,
+            amb_ratio,
+        ),
+        amb_gen,
+    );
     let lang = pet.lang();
     pet.show_message(msg_welcome(lang), Mood::Paw, 6);
+    let taskbar_created_msg = unsafe { RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr()) };
 
-    let mut app = Box::new(WinApp {
+    let app_cell = Box::new(RefCell::new(WinApp {
         hwnd: std::ptr::null_mut(),
+        ready: false,
+        taskbar_created_msg,
+        last_tray_toggle: None,
+        hw_query_in_flight: Arc::new(AtomicBool::new(false)),
         pet,
-        renderer: Renderer::new(),
+        renderer: Renderer::new_with_lang(lang),
         scale: 1.0,
         work_area,
         rx,
@@ -284,7 +301,7 @@ pub fn run_daemon() -> Result<(), String> {
         moved_too_far: false,
         hover_cursor: false,
         pomodoro_fast: false,
-    });
+    }));
 
     let hwnd = unsafe {
         CreateWindowExW(
@@ -299,33 +316,41 @@ pub fn run_daemon() -> Result<(), String> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinstance,
-            &mut *app as *mut WinApp as *mut _,
+            &*app_cell as *const RefCell<WinApp> as *mut _,
         )
     };
     if hwnd.is_null() {
         return Err("CreateWindowExW failed".to_string());
     }
-    app.hwnd = hwnd;
     hwnd_slot.store(hwnd as isize, Ordering::SeqCst);
-    add_tray_icon(hwnd, msg_tray_tip(app.pet.lang()));
-
-    unsafe {
-        let dpi = GetDpiForWindow(hwnd);
+    let (tray_tip, init_anim_ms, init_hw) = {
+        let mut app = app_cell.borrow_mut();
+        app.hwnd = hwnd;
+        app.ready = true;
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
         app.scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
         app.sync_work_area();
         app.render_layered();
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(
-            hwnd,
-            TIMER_ANIM,
+        (
+            msg_tray_tip(app.pet.lang()),
             app.pet.next_animation_delay().as_millis() as u32,
-            None,
-        );
+            app.pet.config.hw_monitor,
+        )
+    };
+    add_tray_icon(hwnd, tray_tip);
+    if init_hw {
+        app_cell.borrow().spawn_hw_query();
+    }
+
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(hwnd, TIMER_ANIM, init_anim_ms, None);
         SetTimer(hwnd, TIMER_IDLE, 14_000, None);
         SetTimer(hwnd, TIMER_HW, 20_000, None);
         SetTimer(hwnd, TIMER_POMODORO, 5_000, None);
         SetTimer(hwnd, TIMER_BUBBLE, 6_000, None);
         SetTimer(hwnd, TIMER_FULLSCREEN, 1_000, None);
+        PostMessageW(hwnd, WM_APP_IPC, 0, 0);
     }
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -337,7 +362,7 @@ pub fn run_daemon() -> Result<(), String> {
     }
     remove_tray_icon(hwnd);
     hwnd_slot.store(0, Ordering::SeqCst);
-    drop(app);
+    drop(app_cell);
     Ok(())
 }
 
@@ -349,30 +374,84 @@ impl WinApp {
         self.pet.update_screen_bounds(w, h);
     }
 
+    fn save_config_checked(&self) {
+        if let Err(e) = save_config(&self.pet.config) {
+            eprintln!("[hakimi-pet] {e}");
+        }
+    }
+
+    fn spawn_hw_query(&self) {
+        if self
+            .hw_query_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let tx = self.tx.clone();
+        let hwnd_slot = self.hwnd_slot.clone();
+        let flag = self.hw_query_in_flight.clone();
+        let spawned = std::thread::Builder::new()
+            .name("hakimi-win-hw".to_string())
+            .spawn(move || {
+                let hw = query_hw_status();
+                flag.store(false, Ordering::Release);
+                let _ = tx.send(WinMsg::HwUpdated(hw));
+                let h = hwnd_slot.load(Ordering::Relaxed);
+                if h != 0 {
+                    unsafe {
+                        PostMessageW(h as HWND, WM_APP_IPC, 0, 0);
+                    }
+                }
+            });
+        if spawned.is_err() {
+            self.hw_query_in_flight.store(false, Ordering::Release);
+        }
+    }
+
     fn apply_outcome(&mut self, out: StateOutcome) {
         if out.quit {
-            unsafe { DestroyWindow(self.hwnd) };
+            unsafe { PostMessageW(self.hwnd, WM_APP_QUIT, 0, 0) };
             return;
         }
         if let Some((r, b)) = out.save_pos {
             save_pos(r, b);
         }
         if out.save_config {
-            save_config(&self.pet.config);
+            self.save_config_checked();
         }
-        if out.save_ai_memory {
-            save_memory_store("ambient", &self.pet.ai_memory_store());
+        if out.reload_ai_memory {
+            let (amb_max_chars, amb_max_summary, amb_ratio) =
+                self.pet.config.ai.effective_context_limits("ambient");
+            let gen = memory_generation("ambient");
+            let store = load_memory_store_with_limits(
+                "ambient",
+                self.pet.config.ai.effective_memory_turns(),
+                self.pet.config.ai.memory_ttl_mins,
+                amb_max_chars,
+                amb_max_summary,
+                amb_ratio,
+            );
+            self.pet.load_ai_memory_store_with_gen(store, gen);
+        } else if out.save_ai_memory {
+            let _ = save_memory_store_if_gen(
+                "ambient",
+                &self.pet.ai_memory_store(),
+                self.pet.ai_ambient_gen,
+            );
         }
         if let Some(scope) = out.clear_ai_memory {
             match scope {
                 crate::core::pet::AiMemoryClearScope::Ambient => {
                     crate::core::ai::clear_memory("ambient");
+                    self.pet.ai_ambient_gen = memory_generation("ambient");
                 }
                 crate::core::pet::AiMemoryClearScope::Chat => {
                     crate::core::ai::clear_memory("chat");
                 }
                 crate::core::pet::AiMemoryClearScope::All => {
                     clear_all_memory();
+                    self.pet.ai_ambient_gen = memory_generation("ambient");
                 }
             }
         }
@@ -380,7 +459,16 @@ impl WinApp {
             mark_ai_diagnose_hint_seen();
         }
         if let Some(clip) = out.copy_to_clipboard {
-            let _ = crate::platform::write_clipboard_text(&clip);
+            if let Err(e) = crate::platform::write_clipboard_text_with_hwnd(self.hwnd, &clip) {
+                if let Some(dlg) = self.pet.ai_dialog.as_mut() {
+                    dlg.copied = false;
+                    dlg.cmd_copied = false;
+                    dlg.status_hint = Some(format!("❌ {e}"));
+                } else {
+                    let msg_out = self.pet.show_message(format!("❌ {e}"), Mood::Sweat, 4);
+                    self.apply_outcome(msg_out);
+                }
+            }
         }
         if let Some(url) = out.open_url {
             let _ = crate::platform::open_url(&url);
@@ -428,7 +516,7 @@ impl WinApp {
             self.apply_outcome(res_out);
         }
         if out.open_config_file {
-            save_config(&self.pet.config);
+            self.save_config_checked();
             let path = config_path();
             let msg_out = match crate::platform::open_config_file(&path) {
                 Ok(()) => self
@@ -522,10 +610,11 @@ impl WinApp {
     fn render_layered(&mut self) {
         if self.pet.is_hidden() {
             self.left_pressed = false;
+            self.moved_too_far = false;
             unsafe {
                 KillTimer(self.hwnd, TIMER_LONG_PRESS);
-                ReleaseCapture();
-                ShowWindow(self.hwnd, SW_HIDE);
+                PostMessageW(self.hwnd, WM_APP_RELEASE_CAPTURE, 0, 0);
+                PostMessageW(self.hwnd, WM_APP_HIDE_WINDOW, 0, 0);
             }
             return;
         }
@@ -602,7 +691,7 @@ impl WinApp {
             DeleteDC(mem_dc);
             ReleaseDC(std::ptr::null_mut(), screen_dc);
             if IsWindowVisible(self.hwnd) == 0 {
-                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                PostMessageW(self.hwnd, WM_APP_SHOW_WINDOW, 0, 0);
             }
         }
 
@@ -616,6 +705,9 @@ impl WinApp {
     }
 
     fn drain_channel(&mut self) {
+        if !self.ready {
+            return;
+        }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 WinMsg::Ipc(IpcEvent::Request { req, reply_tx }) => {
@@ -627,6 +719,10 @@ impl WinApp {
                 }
                 WinMsg::Media(playing, track) => {
                     let out = self.pet.on_media_state(playing, track);
+                    self.apply_outcome(out);
+                }
+                WinMsg::HwUpdated(hw) => {
+                    let out = self.pet.on_hw_updated(hw);
                     self.apply_outcome(out);
                 }
                 WinMsg::AiCompleted(res) => {
@@ -661,12 +757,82 @@ unsafe extern "system" fn wnd_proc(
     let ptr = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
         hwnd,
         windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-    ) as *mut WinApp;
+    ) as *const RefCell<WinApp>;
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let app = &mut *ptr;
+    let cell = &*ptr;
+
+    // Handle deferred re-entrant Win32 calls with NO RefMut borrow active.
+    match msg {
+        WM_APP_QUIT => {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        WM_APP_RELEASE_CAPTURE => {
+            ReleaseCapture();
+            return 0;
+        }
+        WM_APP_HIDE_WINDOW => {
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+        }
+        WM_APP_SHOW_WINDOW => {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            return 0;
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            return 0;
+        }
+        _ => {}
+    }
+
+    if msg == WM_LBUTTONUP {
+        let (was_slider, was_dragging, was_pressed, moved_too_far) = {
+            let Ok(mut app) = cell.try_borrow_mut() else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            app.drain_channel();
+            KillTimer(hwnd, TIMER_LONG_PRESS);
+            let was_slider = app.pet.active_slider.take().is_some();
+            if was_slider {
+                app.save_config_checked();
+            }
+            let was_dragging = app.pet.dragging;
+            let was_pressed = app.left_pressed;
+            let moved_too_far = app.moved_too_far;
+            app.left_pressed = false;
+            (was_slider, was_dragging, was_pressed, moved_too_far)
+        };
+        ReleaseCapture();
+        if !was_slider {
+            if let Ok(mut app) = cell.try_borrow_mut() {
+                if was_dragging {
+                    let out = app.pet.end_drag();
+                    app.apply_outcome(out);
+                } else if was_pressed && !moved_too_far && !app.pet.stealth {
+                    if app.pet.config.hw_monitor {
+                        app.spawn_hw_query();
+                    }
+                    let out = app.pet.short_click();
+                    app.apply_outcome(out);
+                }
+            }
+        }
+        return 0;
+    }
+
+    let Ok(mut app) = cell.try_borrow_mut() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
     app.drain_channel();
+
+    if app.taskbar_created_msg != 0 && msg == app.taskbar_created_msg {
+        let tip = msg_tray_tip(app.pet.lang());
+        add_tray_icon(hwnd, tip);
+        return 0;
+    }
 
     let lx = ((lparam & 0xffff) as i16 as f64) / app.scale;
     let ly = (((lparam >> 16) & 0xffff) as i16 as f64) / app.scale;
@@ -692,9 +858,7 @@ unsafe extern "system" fn wnd_proc(
             }
             TIMER_HW => {
                 if app.pet.config.hw_monitor {
-                    let hw = query_hw_status();
-                    let out = app.pet.on_hw_updated(hw);
-                    app.apply_outcome(out);
+                    app.spawn_hw_query();
                 }
                 0
             }
@@ -717,7 +881,8 @@ unsafe extern "system" fn wnd_proc(
             }
             TIMER_LONG_PRESS => {
                 KillTimer(hwnd, TIMER_LONG_PRESS);
-                if app.left_pressed && !app.pet.dragging {
+                if app.left_pressed && !app.moved_too_far && !app.pet.dragging {
+                    app.moved_too_far = true;
                     let mut cur = POINT { x: 0, y: 0 };
                     if GetCursorPos(&mut cur) != 0 {
                         app.press_screen = cur;
@@ -877,33 +1042,11 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
-        WM_LBUTTONUP => {
-            if app.pet.active_slider.take().is_some() {
-                ReleaseCapture();
-                save_config(&app.pet.config);
-                return 0;
-            }
-            KillTimer(hwnd, TIMER_LONG_PRESS);
-            let was_pressed = app.left_pressed;
-            app.left_pressed = false;
-            ReleaseCapture();
-            if app.pet.dragging {
-                let out = app.pet.end_drag();
-                app.apply_outcome(out);
-            } else if was_pressed && !app.moved_too_far && !app.pet.stealth {
-                if app.pet.config.hw_monitor {
-                    app.pet.hw_status = query_hw_status();
-                }
-                let out = app.pet.short_click();
-                app.apply_outcome(out);
-            }
-            0
-        }
         WM_CAPTURECHANGED => {
             KillTimer(hwnd, TIMER_LONG_PRESS);
             app.left_pressed = false;
             if app.pet.active_slider.take().is_some() {
-                save_config(&app.pet.config);
+                app.save_config_checked();
             }
             if app.pet.dragging {
                 let out = app.pet.end_drag();
@@ -944,7 +1087,7 @@ unsafe extern "system" fn wnd_proc(
                 if app.pet.scroll_ai_dialog(step_px) {
                     app.render_layered();
                 }
-            } else if (keys & MK_CONTROL) != 0 {
+            } else if (keys & MK_CONTROL) != 0 && !app.pet.stealth {
                 let step = if wheel_delta > 0.0 { 0.05 } else { -0.05 };
                 let out = app.pet.adjust_scale(step);
                 app.apply_outcome(out);
@@ -1013,8 +1156,14 @@ unsafe extern "system" fn wnd_proc(
         WM_APP_TRAY => {
             let sub_msg = lparam as u32;
             if sub_msg == WM_RBUTTONUP_CODE || sub_msg == WM_LBUTTONUP {
-                let out = app.pet.right_click();
-                app.apply_outcome(out);
+                let ready = app
+                    .last_tray_toggle
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(300));
+                if ready {
+                    app.last_tray_toggle = Some(Instant::now());
+                    let out = app.pet.right_click();
+                    app.apply_outcome(out);
+                }
             }
             0
         }

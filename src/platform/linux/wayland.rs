@@ -1,6 +1,6 @@
 use crate::core::ai::{
-    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, save_memory_store,
-    AiResult,
+    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, memory_generation,
+    save_memory_store_if_gen, AiResult,
 };
 use crate::core::config::{
     config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
@@ -79,12 +79,23 @@ const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
 
+enum ClipboardReadKind {
+    KeyOrUrl,
+    Model,
+    FollowUp,
+}
+
 enum LoopMsg {
     Ipc(IpcEvent),
     MediaChanged(bool, Option<TrackInfo>),
     HwUpdated(HwStatus),
     AiCompleted(AiResult),
     UpdateChecked(UpdateStatus),
+    ClipboardRead {
+        kind: ClipboardReadKind,
+        result: Result<String, String>,
+    },
+    ClipboardWriteFailed(String),
 }
 
 #[derive(Default, Clone, Copy)]
@@ -213,21 +224,25 @@ pub fn run_daemon() -> Result<(), String> {
     pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
     let (amb_max_chars, amb_max_summary, amb_ratio) =
         pet.config.ai.effective_context_limits("ambient");
-    pet.load_ai_memory_store(load_memory_store_with_limits(
-        "ambient",
-        pet.config.ai.effective_memory_turns(),
-        pet.config.ai.memory_ttl_mins,
-        amb_max_chars,
-        amb_max_summary,
-        amb_ratio,
-    ));
+    let amb_gen = memory_generation("ambient");
+    pet.load_ai_memory_store_with_gen(
+        load_memory_store_with_limits(
+            "ambient",
+            pet.config.ai.effective_memory_turns(),
+            pet.config.ai.memory_ttl_mins,
+            amb_max_chars,
+            amb_max_summary,
+            amb_ratio,
+        ),
+        amb_gen,
+    );
     if pet.config.hw_monitor {
         pet.hw_status.ram_pct = read_ram_pct();
     }
     let welcome = msg_welcome(pet.lang());
     pet.show_message(welcome, Mood::Paw, 6);
 
-    let mut renderer = Renderer::new();
+    let mut renderer = Renderer::new_with_lang(pet.lang());
     let init_frame = renderer.compute_frame_layout(&pet, 1.0);
     layer.set_size(
         init_frame.layout.surf_w as u32,
@@ -437,6 +452,41 @@ impl App {
                 let out = self.pet.on_update_checked(status);
                 self.apply_outcome(out);
             }
+            LoopMsg::ClipboardRead { kind, result } => {
+                let out = match kind {
+                    ClipboardReadKind::KeyOrUrl => self.pet.apply_clipboard_ai_text(result),
+                    ClipboardReadKind::Model => self.pet.apply_clipboard_ai_model(result),
+                    ClipboardReadKind::FollowUp => self.pet.apply_clipboard_ai_followup(result),
+                };
+                self.apply_outcome(out);
+            }
+            LoopMsg::ClipboardWriteFailed(err) => {
+                if let Some(dlg) = self.pet.ai_dialog.as_mut() {
+                    dlg.copied = false;
+                    dlg.cmd_copied = false;
+                    dlg.status_hint = Some(format!("❌ {err}"));
+                    self.dirty = true;
+                } else {
+                    let out = self.pet.show_message(format!("❌ {err}"), Mood::Sweat, 4);
+                    self.apply_outcome(out);
+                }
+            }
+        }
+    }
+
+    fn sync_hidden_pointer_state(&mut self) {
+        if self.pet.is_hidden() {
+            self.left_pressed = false;
+            self.moved_too_far = false;
+            self.drag_pending_commit = false;
+            self.drag_frame_pending = false;
+            self.cancel_long_press_timer();
+        }
+    }
+
+    fn save_config_checked(&mut self) {
+        if let Err(e) = save_config(&self.pet.config) {
+            eprintln!("[hakimi-pet] {e}");
         }
     }
 
@@ -453,21 +503,40 @@ impl App {
             std::sync::atomic::Ordering::Relaxed,
         );
         if out.save_config {
-            save_config(&self.pet.config);
+            self.save_config_checked();
         }
-        if out.save_ai_memory {
-            save_memory_store("ambient", &self.pet.ai_memory_store());
+        if out.reload_ai_memory {
+            let (amb_max_chars, amb_max_summary, amb_ratio) =
+                self.pet.config.ai.effective_context_limits("ambient");
+            let gen = memory_generation("ambient");
+            let store = load_memory_store_with_limits(
+                "ambient",
+                self.pet.config.ai.effective_memory_turns(),
+                self.pet.config.ai.memory_ttl_mins,
+                amb_max_chars,
+                amb_max_summary,
+                amb_ratio,
+            );
+            self.pet.load_ai_memory_store_with_gen(store, gen);
+        } else if out.save_ai_memory {
+            let _ = save_memory_store_if_gen(
+                "ambient",
+                &self.pet.ai_memory_store(),
+                self.pet.ai_ambient_gen,
+            );
         }
         if let Some(scope) = out.clear_ai_memory {
             match scope {
                 crate::core::pet::AiMemoryClearScope::Ambient => {
                     crate::core::ai::clear_memory("ambient");
+                    self.pet.ai_ambient_gen = memory_generation("ambient");
                 }
                 crate::core::pet::AiMemoryClearScope::Chat => {
                     crate::core::ai::clear_memory("chat");
                 }
                 crate::core::pet::AiMemoryClearScope::All => {
                     clear_all_memory();
+                    self.pet.ai_ambient_gen = memory_generation("ambient");
                 }
             }
         }
@@ -475,7 +544,14 @@ impl App {
             mark_ai_diagnose_hint_seen();
         }
         if let Some(clip) = out.copy_to_clipboard {
-            let _ = crate::platform::write_clipboard_text(&clip);
+            let tx = self.msg_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-clip-write".to_string())
+                .spawn(move || {
+                    if let Err(e) = crate::platform::write_clipboard_text(&clip) {
+                        let _ = tx.send(LoopMsg::ClipboardWriteFailed(e));
+                    }
+                });
         }
         if let Some(url) = out.open_url {
             let _ = crate::platform::open_url(&url);
@@ -501,22 +577,43 @@ impl App {
             self.apply_outcome(msg_out);
         }
         if out.paste_ai_clipboard {
-            let clip = crate::platform::read_clipboard_text();
-            let res_out = self.pet.apply_clipboard_ai_text(clip);
-            self.apply_outcome(res_out);
+            let tx = self.msg_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-clip-read".to_string())
+                .spawn(move || {
+                    let result = crate::platform::read_clipboard_text();
+                    let _ = tx.send(LoopMsg::ClipboardRead {
+                        kind: ClipboardReadKind::KeyOrUrl,
+                        result,
+                    });
+                });
         }
         if out.paste_ai_model_clipboard {
-            let clip = crate::platform::read_clipboard_text();
-            let res_out = self.pet.apply_clipboard_ai_model(clip);
-            self.apply_outcome(res_out);
+            let tx = self.msg_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-clip-read".to_string())
+                .spawn(move || {
+                    let result = crate::platform::read_clipboard_text();
+                    let _ = tx.send(LoopMsg::ClipboardRead {
+                        kind: ClipboardReadKind::Model,
+                        result,
+                    });
+                });
         }
         if out.follow_up_ai_clipboard {
-            let clip = crate::platform::read_clipboard_text();
-            let res_out = self.pet.apply_clipboard_ai_followup(clip);
-            self.apply_outcome(res_out);
+            let tx = self.msg_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-clip-read".to_string())
+                .spawn(move || {
+                    let result = crate::platform::read_clipboard_text();
+                    let _ = tx.send(LoopMsg::ClipboardRead {
+                        kind: ClipboardReadKind::FollowUp,
+                        result,
+                    });
+                });
         }
         if out.open_config_file {
-            save_config(&self.pet.config);
+            self.save_config_checked();
             let path = config_path();
             let msg_out = match crate::platform::open_config_file(&path) {
                 Ok(()) => self
@@ -820,7 +917,6 @@ impl App {
     }
 
     fn redraw_core(&mut self, request_commit: bool) {
-        self.dirty = false;
         let frame = self.renderer.compute_frame_layout(&self.pet, self.scale);
         if let Some(dlg) = self.pet.ai_dialog.as_mut() {
             dlg.max_scroll_y = frame.dialog_max_scroll_y;
@@ -847,6 +943,7 @@ impl App {
         else {
             return;
         };
+        self.dirty = false;
         copy_rgba_to_bgra(rgba, &mut canvas[..rgba.len()]);
 
         let surf_w = frame.layout.surf_w;
@@ -1080,7 +1177,7 @@ impl SeatHandler for App {
             self.left_pressed = false;
             self.moved_too_far = false;
             if self.pet.active_slider.take().is_some() {
-                save_config(&self.pet.config);
+                self.save_config_checked();
             }
             if self.pet.dragging {
                 self.flush_drag_frame();
@@ -1206,8 +1303,8 @@ impl PointerHandler for App {
                             if let Some(lay) = self.last_layout.as_ref() {
                                 let curr_rel_x = mx - lay.avatar_rect.x as f64;
                                 let curr_rel_y = my - lay.avatar_rect.y as f64;
-                                self.drag_acc_x += curr_rel_x - self.grab_avatar_rel.0;
-                                self.drag_acc_y += curr_rel_y - self.grab_avatar_rel.1;
+                                self.drag_acc_x = curr_rel_x - self.grab_avatar_rel.0;
+                                self.drag_acc_y = curr_rel_y - self.grab_avatar_rel.1;
                                 self.drag_pending_commit = true;
                                 if !self.drag_frame_pending
                                     || self.drag_last_commit.elapsed() >= Duration::from_millis(16)
@@ -1345,7 +1442,10 @@ impl PointerHandler for App {
                                     Timer::from_duration(Duration::from_millis(LONG_PRESS_MS)),
                                     |_, _, app| {
                                         app.long_press_token = None;
-                                        if app.left_pressed && !app.pet.dragging {
+                                        if app.left_pressed
+                                            && !app.moved_too_far
+                                            && !app.pet.dragging
+                                        {
                                             if let Some(lay) = app.last_layout.as_ref() {
                                                 app.grab_avatar_rel = (
                                                     app.pointer_pos.0 - lay.avatar_rect.x as f64,
@@ -1383,7 +1483,7 @@ impl PointerHandler for App {
                 PointerEventKind::Release { button, .. } => {
                     if button == BTN_LEFT {
                         if self.pet.active_slider.take().is_some() {
-                            save_config(&self.pet.config);
+                            self.save_config_checked();
                             continue;
                         }
                         self.cancel_long_press_timer();
@@ -1650,6 +1750,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for App {
                     .values()
                     .any(|info| info.activated && info.fullscreen);
                 let out = state.pet.on_fullscreen_changed(any_fs);
+                state.sync_hidden_pointer_state();
                 state.apply_outcome(out);
             }
             zwlr_foreign_toplevel_handle_v1::Event::Closed => {
@@ -1660,6 +1761,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for App {
                     .values()
                     .any(|info| info.activated && info.fullscreen);
                 let out = state.pet.on_fullscreen_changed(any_fs);
+                state.sync_hidden_pointer_state();
                 state.apply_outcome(out);
             }
             _ => {}

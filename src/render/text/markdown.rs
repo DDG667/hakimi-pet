@@ -98,15 +98,33 @@ pub(super) fn parse_inline_markdown(input: &str) -> Vec<MdSpan> {
             }
         }
 
-        // **bold** or __bold__
+        // **bold** or __bold__ (guard __ against snake_case identifiers like foo__bar__baz)
         let mut matched_bold = false;
         for delim in ["**", "__"] {
             if let Some(after) = rest.strip_prefix(delim) {
+                if delim == "__" {
+                    let prev_word = input[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    if prev_word {
+                        continue;
+                    }
+                }
                 if let Some(end) = after.find(delim) {
-                    if end > 0 && !after[..end].starts_with(' ') {
+                    let inner = &after[..end];
+                    let next_ok = if delim == "__" {
+                        after[end + 2..]
+                            .chars()
+                            .next()
+                            .is_none_or(|c| !c.is_alphanumeric() && c != '_')
+                    } else {
+                        true
+                    };
+                    if !inner.is_empty() && !inner.starts_with(' ') && next_ok {
                         push_md_span(&mut out, &buf, MdSpanKind::Normal);
                         buf.clear();
-                        push_md_span(&mut out, &after[..end], MdSpanKind::Bold);
+                        push_md_span(&mut out, inner, MdSpanKind::Bold);
                         i += end + 4;
                         matched_bold = true;
                         break;
@@ -451,4 +469,20 @@ pub(super) fn parse_markdown_blocks(text: &str) -> Vec<DialogBlock> {
     }
 
     blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_underscore_guards_snake_case_identifiers() {
+        let spans = parse_inline_markdown("call foo__bar__baz and __bold__ now");
+        assert!(spans
+            .iter()
+            .any(|s| s.kind == MdSpanKind::Bold && s.text == "bold"));
+        assert!(!spans
+            .iter()
+            .any(|s| s.kind == MdSpanKind::Bold && s.text == "bar"));
+    }
 }

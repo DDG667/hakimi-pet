@@ -3,13 +3,14 @@ mod platform;
 mod render;
 
 use crate::core::ai::{
-    append_memory_turn_with_session, ask as ai_ask, build_ask_user_prompt,
-    build_diagnose_user_prompt, clear_all_memory, clear_memory, clip_text_chars,
-    diagnose as ai_diagnose, format_chat_reply_memory, generate_opencode_session_id,
-    load_memory_store_with_limits, test_connection, AiMemoryStore, DiagnoseInput,
+    append_memory_turn_if_gen, ask as ai_ask, build_ask_user_prompt, build_diagnose_user_prompt,
+    clear_all_memory, clear_memory, clip_text_chars, diagnose as ai_diagnose,
+    format_chat_reply_memory, generate_opencode_session_id, load_memory_store_with_limits,
+    memory_generation, test_connection, AiMemoryStore, DiagnoseInput,
 };
 use crate::core::config::{
-    config_path, load_config, save_config, AiConfig, ApiKeySource, AppConfig, AI_PROVIDERS,
+    config_path, extract_url_host, load_config, save_config, save_config_force, validate_api_key,
+    AiConfig, ApiKeySource, AppConfig, AI_PROVIDERS,
 };
 use crate::core::i18n::{msg_ai_thinking, Language};
 use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
@@ -80,8 +81,7 @@ enum Cmd {
     Pomodoro {
         #[arg(value_enum, default_value_t = PomodoroArg::Toggle)]
         action: PomodoroArg,
-        #[arg(default_value_t = 25)]
-        mins: u64,
+        mins: Option<u64>,
     },
     /// Manage desktop autostart (systemd user unit on Linux, Registry Run on Windows)
     Autostart {
@@ -110,22 +110,22 @@ enum Cmd {
         #[arg(long)]
         json: bool,
         /// Question or prompt for Hakimi
-        #[arg(trailing_var_arg = true, required = true)]
+        #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         prompt: Vec<String>,
     },
     /// Diagnose a failed command with Hakimi AI on demand (reads optional piped stdin)
     Diagnose {
         /// Failed command line
-        #[arg(long, default_value = "")]
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
         cmd: String,
         /// Exit code of the failed command
         #[arg(long, default_value_t = 1)]
         exit_code: i32,
         /// Working directory where command ran
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         cwd: Option<String>,
         /// Error snippet text
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         err: Option<String>,
         /// Start a fresh conversation (clears saved chat memory first)
         #[arg(short = 'n', long)]
@@ -140,7 +140,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
         /// Optional user note or extra context
-        #[arg(trailing_var_arg = true)]
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         note: Vec<String>,
     },
     /// Check GitHub Releases for a newer version
@@ -233,7 +233,13 @@ fn cmd_status(lang: Language, json: bool) -> ExitCode {
     match platform::send_ipc(&IpcRequest::Status) {
         Ok(Some(raw)) => {
             if json {
-                println!("{raw}");
+                match serde_json::from_str::<StatusResponse>(&raw) {
+                    Ok(_) => println!("{raw}"),
+                    Err(e) => {
+                        eprintln!("invalid status JSON from daemon: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
             } else if let Ok(st) = serde_json::from_str::<StatusResponse>(&raw) {
                 let active_lang = if st.language.is_empty() {
                     lang
@@ -333,40 +339,26 @@ fn cmd_status(lang: Language, json: bool) -> ExitCode {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
-    use std::os::unix::io::AsRawFd;
-    let stdin = std::io::stdin();
-    if stdin.is_terminal() {
+fn format_head_tail_stdin(head: &[u8], tail: &[u8], dropped: usize) -> Option<String> {
+    if head.is_empty() && tail.is_empty() {
         return None;
     }
-    let fd = stdin.as_raw_fd();
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while buf.len() < max_bytes {
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // Wait up to 800ms for initial data (avoids hanging on idle inherited pipes),
-        // then allow up to 5s per chunk so slow producers (e.g. cargo build) aren't truncated.
-        let timeout_ms = if buf.is_empty() { 800 } else { 5_000 };
-        let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-        if ready <= 0 {
-            break;
-        }
-        let want = (max_bytes - buf.len()).min(chunk.len());
-        let n = unsafe { libc::read(fd, chunk.as_mut_ptr() as *mut libc::c_void, want) };
-        if n <= 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n as usize]);
-    }
-    if buf.is_empty() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&buf).trim().to_string();
+    let text = if dropped == 0 && tail.is_empty() {
+        String::from_utf8_lossy(head).trim().to_string()
+    } else if dropped == 0 {
+        let mut all = Vec::with_capacity(head.len() + tail.len());
+        all.extend_from_slice(head);
+        all.extend_from_slice(tail);
+        String::from_utf8_lossy(&all).trim().to_string()
+    } else {
+        format!(
+            "{}\n... [truncated {dropped} bytes] ...\n{}",
+            String::from_utf8_lossy(head).trim_end(),
+            String::from_utf8_lossy(tail).trim_start()
+        )
+        .trim()
+        .to_string()
+    };
     if text.is_empty() {
         None
     } else {
@@ -374,24 +366,103 @@ fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
     }
 }
 
+fn push_head_tail(
+    chunk: &[u8],
+    head: &mut Vec<u8>,
+    tail: &mut std::collections::VecDeque<u8>,
+    head_cap: usize,
+    tail_cap: usize,
+    dropped: &mut usize,
+) {
+    let mut rest = chunk;
+    if head.len() < head_cap {
+        let take_h = (head_cap - head.len()).min(rest.len());
+        head.extend_from_slice(&rest[..take_h]);
+        rest = &rest[take_h..];
+    }
+    for &b in rest {
+        if tail.len() >= tail_cap {
+            tail.pop_front();
+            *dropped += 1;
+        }
+        tail.push_back(b);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
+    use std::collections::VecDeque;
+    use std::os::unix::io::AsRawFd;
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return None;
+    }
+    const MAX_DRAIN_BYTES: usize = 4 * 1024 * 1024;
+    let head_cap = (max_bytes / 4).max(1);
+    let tail_cap = max_bytes.saturating_sub(head_cap);
+    let fd = stdin.as_raw_fd();
+    let mut head = Vec::with_capacity(head_cap);
+    let mut tail = VecDeque::with_capacity(tail_cap);
+    let mut dropped = 0usize;
+    let mut total_read = 0usize;
+    let mut chunk = [0u8; 4096];
+    while total_read < MAX_DRAIN_BYTES {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout_ms = if total_read == 0 {
+            1_200
+        } else if total_read < max_bytes {
+            5_000
+        } else {
+            1_000
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if ready <= 0 {
+            break;
+        }
+        let n = unsafe { libc::read(fd, chunk.as_mut_ptr() as *mut libc::c_void, chunk.len()) };
+        if n <= 0 {
+            break;
+        }
+        let slice = &chunk[..n as usize];
+        total_read += slice.len();
+        push_head_tail(
+            slice,
+            &mut head,
+            &mut tail,
+            head_cap,
+            tail_cap,
+            &mut dropped,
+        );
+    }
+    let tail_vec: Vec<u8> = tail.into_iter().collect();
+    format_head_tail_stdin(&head, &tail_vec, dropped)
+}
+
 #[cfg(not(target_os = "linux"))]
 fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
+    use std::collections::VecDeque;
     use std::io::Read;
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         return None;
     }
+    const MAX_DRAIN_BYTES: usize = 4 * 1024 * 1024;
+    let head_cap = (max_bytes / 4).max(1);
+    let tail_cap = max_bytes.saturating_sub(head_cap);
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin();
-        let mut remaining = max_bytes;
+        let mut total = 0usize;
         let mut chunk = [0u8; 4096];
-        while remaining > 0 {
-            let want = remaining.min(chunk.len());
-            match stdin.read(&mut chunk[..want]) {
+        while total < MAX_DRAIN_BYTES {
+            match stdin.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    remaining -= n;
+                    total += n;
                     if tx.send(chunk[..n].to_vec()).is_err() {
                         break;
                     }
@@ -399,27 +470,155 @@ fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
             }
         }
     });
-    let mut buf = Vec::new();
-    while buf.len() < max_bytes {
-        let timeout = if buf.is_empty() {
-            std::time::Duration::from_millis(800)
-        } else {
+    let mut head = Vec::with_capacity(head_cap);
+    let mut tail = VecDeque::with_capacity(tail_cap);
+    let mut dropped = 0usize;
+    let mut total_read = 0usize;
+    while total_read < MAX_DRAIN_BYTES {
+        let timeout = if total_read == 0 {
+            std::time::Duration::from_millis(1_200)
+        } else if total_read < max_bytes {
             std::time::Duration::from_secs(5)
+        } else {
+            std::time::Duration::from_secs(1)
         };
         match rx.recv_timeout(timeout) {
-            Ok(part) => buf.extend_from_slice(&part),
+            Ok(part) => {
+                total_read += part.len();
+                push_head_tail(
+                    &part,
+                    &mut head,
+                    &mut tail,
+                    head_cap,
+                    tail_cap,
+                    &mut dropped,
+                );
+            }
             Err(_) => break,
         }
     }
-    if buf.is_empty() {
-        return None;
+    let tail_vec: Vec<u8> = tail.into_iter().collect();
+    format_head_tail_stdin(&head, &tail_vec, dropped)
+}
+
+fn warn_if_insecure_http_key(cfg: &AiConfig) {
+    if cfg.is_remote_plaintext_http() && cfg.resolved_api_key().is_some() {
+        eprintln!(
+            "[hakimi-pet] warning: sending API key over plaintext http:// endpoint ({})",
+            cfg.base_url.trim()
+        );
     }
-    let text = String::from_utf8_lossy(&buf).trim().to_string();
-    if text.is_empty() {
-        None
+}
+
+fn save_cfg_or_err(cfg: &AppConfig) -> bool {
+    if let Err(e) = save_config(cfg) {
+        eprintln!("hakimi-pet error: {e}");
+        false
     } else {
-        Some(text)
+        true
     }
+}
+
+fn read_secret_line_hidden(prompt: &str) -> Result<String, String> {
+    if !std::io::stdin().is_terminal() {
+        let mut buf = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+            .map_err(|e| format!("failed to read API key from stdin: {e}"))?;
+        return Ok(buf);
+    }
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+
+    #[cfg(unix)]
+    let raw = {
+        use std::os::unix::io::AsRawFd;
+        let fd = std::io::stdin().as_raw_fd();
+        let mut old: libc::termios = unsafe { std::mem::zeroed() };
+        let saved = unsafe { libc::tcgetattr(fd, &mut old) } == 0;
+        struct TermGuard {
+            fd: i32,
+            old: libc::termios,
+            active: bool,
+        }
+        impl Drop for TermGuard {
+            fn drop(&mut self) {
+                if self.active {
+                    unsafe {
+                        libc::tcsetattr(self.fd, libc::TCSANOW, &self.old);
+                    }
+                }
+            }
+        }
+        let _guard = TermGuard {
+            fd,
+            old,
+            active: saved,
+        };
+        if saved {
+            let mut noecho = old;
+            noecho.c_lflag &= !libc::ECHO;
+            unsafe {
+                libc::tcsetattr(fd, libc::TCSANOW, &noecho);
+            }
+        }
+        let mut line = String::new();
+        let r = std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| format!("failed to read API key: {e}"));
+        eprintln!();
+        r.map(|_| line)
+    };
+
+    #[cfg(target_os = "windows")]
+    let raw = {
+        use windows_sys::Win32::System::Console::{
+            GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, STD_INPUT_HANDLE,
+        };
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let mut mode: u32 = 0;
+        let saved = unsafe { GetConsoleMode(handle, &mut mode) } != 0;
+        struct ConsoleGuard {
+            handle: windows_sys::Win32::Foundation::HANDLE,
+            mode: u32,
+            active: bool,
+        }
+        impl Drop for ConsoleGuard {
+            fn drop(&mut self) {
+                if self.active {
+                    unsafe {
+                        SetConsoleMode(self.handle, self.mode);
+                    }
+                }
+            }
+        }
+        let _guard = ConsoleGuard {
+            handle,
+            mode,
+            active: saved,
+        };
+        if saved {
+            unsafe {
+                SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT);
+            }
+        }
+        let mut line = String::new();
+        let r = std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| format!("failed to read API key: {e}"));
+        eprintln!();
+        r.map(|_| line)
+    };
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let raw = {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| format!("failed to read API key: {e}"))
+            .map(|_| line)
+    };
+
+    raw
 }
 
 fn print_ai_unconfigured_error(lang: Language) {
@@ -530,7 +729,8 @@ fn cmd_ask(
         print_ai_unconfigured_error(lang);
         return ExitCode::FAILURE;
     }
-    let context = read_piped_stdin_capped(6144);
+    warn_if_insecure_http_key(&cfg.ai);
+    let context = read_piped_stdin_capped(16_384);
     let use_memory = !no_memory && cfg.ai.memory_enabled();
     let max_turns = cfg.ai.effective_memory_turns();
     let (max_chars, max_summary, compact_ratio) = cfg.ai.effective_context_limits("chat");
@@ -562,6 +762,7 @@ fn cmd_ask(
         });
     }
     let user_prompt = build_ask_user_prompt(&prompt, context.as_deref());
+    let start_gen = memory_generation("chat");
     let tty_spin = print_thinking_tty(lang);
     let summary = (!store.summary.trim().is_empty()).then_some(store.summary.as_str());
     let res = ai_ask(
@@ -577,7 +778,7 @@ fn cmd_ask(
     if use_memory {
         if let Ok(reply) = &res {
             let asst = format_chat_reply_memory(reply, 2000);
-            append_memory_turn_with_session(
+            let _ = append_memory_turn_if_gen(
                 "chat",
                 &user_prompt,
                 &asst,
@@ -589,6 +790,7 @@ fn cmd_ask(
                 max_summary,
                 compact_ratio,
                 Some(store.session_id.as_str()),
+                start_gen,
             );
         }
     }
@@ -613,7 +815,8 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
         print_ai_unconfigured_error(lang);
         return ExitCode::FAILURE;
     }
-    let stdin_err = read_piped_stdin_capped(6144);
+    warn_if_insecure_http_key(&cfg.ai);
+    let stdin_err = read_piped_stdin_capped(16_384);
     let merged_err = match (
         args.err.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         stdin_err,
@@ -677,6 +880,7 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
         },
     };
     let user_prompt = build_diagnose_user_prompt(&diag_input);
+    let start_gen = memory_generation("chat");
     let tty_spin = print_thinking_tty(lang);
     let summary = (!store.summary.trim().is_empty()).then_some(store.summary.as_str());
     let res = ai_diagnose(
@@ -691,7 +895,7 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
     if use_memory {
         if let Ok(reply) = &res {
             let asst = format_chat_reply_memory(reply, 2000);
-            append_memory_turn_with_session(
+            let _ = append_memory_turn_if_gen(
                 "chat",
                 &user_prompt,
                 &asst,
@@ -703,6 +907,7 @@ fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
                 max_summary,
                 compact_ratio,
                 Some(store.session_id.as_str()),
+                start_gen,
             );
         }
     }
@@ -746,7 +951,10 @@ fn main() -> ExitCode {
         Cmd::Start => cmd_start(lang),
         Cmd::Stop => cmd_stop(lang),
         Cmd::Restart => {
-            let _ = cmd_stop(lang);
+            if let Err(e) = platform::stop_daemon() {
+                eprintln!("stop failed during restart: {e}");
+                return ExitCode::FAILURE;
+            }
             cmd_start(lang)
         }
         Cmd::Toggle => {
@@ -757,15 +965,21 @@ fn main() -> ExitCode {
             }
         }
         Cmd::Status { json } => cmd_status(lang, json),
-        Cmd::Reset => {
-            let _ = platform::send_ipc_or_ignore(&IpcRequest::ResetPos);
-            ExitCode::SUCCESS
-        }
-        Cmd::Mood { mood } => match Mood::from_str(&mood) {
-            Ok(m) => {
-                let _ = platform::send_ipc_or_ignore(&IpcRequest::Mood(m));
-                ExitCode::SUCCESS
+        Cmd::Reset => match platform::send_ipc(&IpcRequest::ResetPos) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("reset IPC failed: {e}");
+                ExitCode::FAILURE
             }
+        },
+        Cmd::Mood { mood } => match Mood::from_str(&mood) {
+            Ok(m) => match platform::send_ipc(&IpcRequest::Mood(m)) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("mood IPC failed: {e}");
+                    ExitCode::FAILURE
+                }
+            },
             Err(e) => {
                 eprintln!("invalid mood '{mood}': {e}");
                 ExitCode::FAILURE
@@ -795,13 +1009,18 @@ fn main() -> ExitCode {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty()),
                 });
-            let _ = platform::send_ipc_or_ignore(&IpcRequest::Say {
+            match platform::send_ipc(&IpcRequest::Say {
                 text,
                 mood: parsed_mood,
                 duration: duration.clamp(2, 60),
                 err_ctx,
-            });
-            ExitCode::SUCCESS
+            }) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("say IPC failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Cmd::Stealth { mode } => {
             let arg = match mode {
@@ -809,8 +1028,13 @@ fn main() -> ExitCode {
                 StealthModeArg::Off => Some(false),
                 StealthModeArg::Toggle => None,
             };
-            let _ = platform::send_ipc_or_ignore(&IpcRequest::Stealth(arg));
-            ExitCode::SUCCESS
+            match platform::send_ipc(&IpcRequest::Stealth(arg)) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("stealth IPC failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Cmd::Pomodoro { action, mins } => {
             if matches!(action, PomodoroArg::Status) {
@@ -847,7 +1071,7 @@ fn main() -> ExitCode {
             };
             match platform::send_ipc(&IpcRequest::Pomodoro {
                 action: act_str.to_string(),
-                mins: Some(mins.clamp(1, 120)),
+                mins: mins.map(|m| m.clamp(1, 120)),
             }) {
                 Ok(Some(reply)) => {
                     println!("{reply}");
@@ -917,15 +1141,21 @@ fn main() -> ExitCode {
             }
             "reset" => {
                 let cfg = AppConfig::default();
-                save_config(&cfg);
+                if let Err(e) = save_config_force(&cfg) {
+                    eprintln!("hakimi-pet error: {e}");
+                    return ExitCode::FAILURE;
+                }
                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                 println!("🐾 Reset config.toml to defaults.");
                 ExitCode::SUCCESS
             }
-            "reload" => {
-                let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
-                ExitCode::SUCCESS
-            }
+            "reload" => match platform::send_ipc(&IpcRequest::ReloadConfig) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("reload IPC failed: {e}");
+                    ExitCode::FAILURE
+                }
+            },
             "scale" => {
                 let Some(val) = args
                     .first()
@@ -938,7 +1168,9 @@ fn main() -> ExitCode {
                 let mut cfg = load_config();
                 cfg.scale = val;
                 cfg.clamp();
-                save_config(&cfg);
+                if !save_cfg_or_err(&cfg) {
+                    return ExitCode::FAILURE;
+                }
                 let _ = platform::send_ipc_or_ignore(&IpcRequest::SetScale(cfg.scale));
                 println!("Scale -> {:.2}x", cfg.scale);
                 ExitCode::SUCCESS
@@ -951,7 +1183,9 @@ fn main() -> ExitCode {
                 let mut cfg = load_config();
                 cfg.language = Language::normalize_config_spec(val);
                 cfg.clamp();
-                save_config(&cfg);
+                if !save_cfg_or_err(&cfg) {
+                    return ExitCode::FAILURE;
+                }
                 let _ =
                     platform::send_ipc_or_ignore(&IpcRequest::SetLanguage(cfg.language.clone()));
                 let resolved = cfg.resolved_language();
@@ -966,13 +1200,17 @@ fn main() -> ExitCode {
                     "on" | "enable" | "true" => {
                         cfg.ai.enabled = true;
                         cfg.clamp();
-                        save_config(&cfg);
+                        if !save_cfg_or_err(&cfg) {
+                            return ExitCode::FAILURE;
+                        }
                         let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                     }
                     "off" | "disable" | "false" => {
                         cfg.ai.enabled = false;
                         cfg.clamp();
-                        save_config(&cfg);
+                        if !save_cfg_or_err(&cfg) {
+                            return ExitCode::FAILURE;
+                        }
                         let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                     }
                     "providers" | "list" => {
@@ -993,7 +1231,9 @@ fn main() -> ExitCode {
                             return ExitCode::FAILURE;
                         };
                         cfg.ai.apply_provider_preset(id);
-                        save_config(&cfg);
+                        if !save_cfg_or_err(&cfg) {
+                            return ExitCode::FAILURE;
+                        }
                         let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                     }
                     "format" => {
@@ -1003,7 +1243,9 @@ fn main() -> ExitCode {
                         };
                         cfg.ai.api_format = fmt.to_string();
                         cfg.clamp();
-                        save_config(&cfg);
+                        if !save_cfg_or_err(&cfg) {
+                            return ExitCode::FAILURE;
+                        }
                         let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                     }
                     "model" => {
@@ -1012,7 +1254,9 @@ fn main() -> ExitCode {
                             return ExitCode::FAILURE;
                         };
                         cfg.ai.set_model(m);
-                        save_config(&cfg);
+                        if !save_cfg_or_err(&cfg) {
+                            return ExitCode::FAILURE;
+                        }
                         let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                     }
                     "memory" => {
@@ -1062,7 +1306,9 @@ fn main() -> ExitCode {
                                 };
                                 cfg.ai.memory_ttl_mins = mins;
                                 cfg.clamp();
-                                save_config(&cfg);
+                                if !save_cfg_or_err(&cfg) {
+                                    return ExitCode::FAILURE;
+                                }
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             Some("turns") => {
@@ -1083,7 +1329,9 @@ fn main() -> ExitCode {
                                     }
                                 }
                                 cfg.clamp();
-                                save_config(&cfg);
+                                if !save_cfg_or_err(&cfg) {
+                                    return ExitCode::FAILURE;
+                                }
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             Some("context") => {
@@ -1096,7 +1344,9 @@ fn main() -> ExitCode {
                                 };
                                 cfg.ai.memory_context_chars = chars;
                                 cfg.clamp();
-                                save_config(&cfg);
+                                if !save_cfg_or_err(&cfg) {
+                                    return ExitCode::FAILURE;
+                                }
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             Some("summary") => {
@@ -1109,7 +1359,9 @@ fn main() -> ExitCode {
                                 };
                                 cfg.ai.memory_summary_chars = chars;
                                 cfg.clamp();
-                                save_config(&cfg);
+                                if !save_cfg_or_err(&cfg) {
+                                    return ExitCode::FAILURE;
+                                }
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             Some("ratio") => {
@@ -1119,7 +1371,9 @@ fn main() -> ExitCode {
                                 };
                                 cfg.ai.memory_compact_ratio = pct;
                                 cfg.clamp();
-                                save_config(&cfg);
+                                if !save_cfg_or_err(&cfg) {
+                                    return ExitCode::FAILURE;
+                                }
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             None | Some("status" | "show") => {
@@ -1223,14 +1477,18 @@ fn main() -> ExitCode {
                             Some("unlimited" | "inf" | "∞") => {
                                 cfg.ai.set_memory_turns_preset(None);
                                 cfg.clamp();
-                                save_config(&cfg);
+                                if !save_cfg_or_err(&cfg) {
+                                    return ExitCode::FAILURE;
+                                }
                                 let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                             }
                             Some(other) => {
                                 if let Ok(turns) = other.parse::<usize>() {
                                     cfg.ai.set_memory_turns_preset(Some(turns));
                                     cfg.clamp();
-                                    save_config(&cfg);
+                                    if !save_cfg_or_err(&cfg) {
+                                        return ExitCode::FAILURE;
+                                    }
                                     let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                                 } else {
                                     eprintln!(
@@ -1247,6 +1505,12 @@ fn main() -> ExitCode {
                             return ExitCode::FAILURE;
                         };
                         let clean_url = u.trim().trim_end_matches('/');
+                        if extract_url_host(clean_url).is_none() {
+                            eprintln!(
+                                "Invalid URL '{clean_url}': must start with http:// or https:// and include a valid host (without embedded credentials)"
+                            );
+                            return ExitCode::FAILURE;
+                        }
                         let old_url = cfg.ai.base_url.trim().trim_end_matches('/').to_string();
                         let old_provider = cfg.ai.provider.clone();
                         cfg.ai.base_url = clean_url.to_string();
@@ -1261,21 +1525,54 @@ fn main() -> ExitCode {
                             }
                         }
                         cfg.clamp();
-                        save_config(&cfg);
+                        if !save_cfg_or_err(&cfg) {
+                            return ExitCode::FAILURE;
+                        }
+                        warn_if_insecure_http_key(&cfg.ai);
                         let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                     }
                     "key" => {
-                        let Some(k) = sub_val else {
-                            eprintln!("Usage: hakimi-pet config ai key <api_key>");
-                            return ExitCode::FAILURE;
+                        let raw_key = match sub_val {
+                            Some("--stdin") => {
+                                let mut buf = String::new();
+                                if let Err(e) =
+                                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+                                {
+                                    eprintln!("failed to read API key from stdin: {e}");
+                                    return ExitCode::FAILURE;
+                                }
+                                buf
+                            }
+                            None => match read_secret_line_hidden("Enter AI API key: ") {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    eprintln!("{e}");
+                                    return ExitCode::FAILURE;
+                                }
+                            },
+                            Some(k) => {
+                                eprintln!(
+                                    "[hakimi-pet] warning: passing API key via command line exposes it in process lists/history; prefer `hakimi-pet config ai key --stdin` or no-arg interactive prompt"
+                                );
+                                k.to_string()
+                            }
                         };
-                        cfg.ai.api_key = k.to_string();
+                        let valid_key = match validate_api_key(&raw_key) {
+                            Ok(k) => k,
+                            Err(e) => {
+                                eprintln!("invalid API key: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        };
+                        cfg.ai.api_key = valid_key.clone();
                         cfg.clamp();
-                        save_config(&cfg);
+                        if !save_cfg_or_err(&cfg) {
+                            return ExitCode::FAILURE;
+                        }
                         let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                         println!(
                             "API key saved ({}) [file mode 0600 on Unix]",
-                            AiConfig::masked_key_preview(k)
+                            AiConfig::masked_key_preview(&valid_key)
                         );
                     }
                     "test" => {
@@ -1283,12 +1580,15 @@ fn main() -> ExitCode {
                             print_ai_unconfigured_error(lang);
                             return ExitCode::FAILURE;
                         }
+                        warn_if_insecure_http_key(&cfg.ai);
                         let tty_spin = print_thinking_tty(lang);
                         let res = test_connection(&cfg.ai, lang);
                         clear_thinking_tty(tty_spin);
                         return cmd_ai_finish(lang, false, false, res);
                     }
-                    "status" => {}
+                    "status" => {
+                        warn_if_insecure_http_key(&cfg.ai);
+                    }
                     other => {
                         eprintln!(
                             "Unknown config ai subcommand '{other}', expected: status | on | off | providers | provider <id> | format <fmt> | model <name> | url <base_url> | key <key> | memory <subcmd> | test"

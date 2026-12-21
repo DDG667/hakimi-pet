@@ -165,6 +165,7 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
         is_dialog_followup: false,
         user_prompt: "stale prompt".to_string(),
         session_id: String::new(),
+        dialog_summary: String::new(),
     });
     assert!(!stale.needs_redraw);
     assert_eq!(pet.ai_in_flight_id, Some(req.id));
@@ -182,6 +183,7 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
         is_dialog_followup: false,
         user_prompt: "failed prompt".to_string(),
         session_id: String::new(),
+        dialog_summary: String::new(),
     });
     assert!(fb_out.needs_redraw);
     assert!(pet.ai_in_flight_id.is_none());
@@ -222,6 +224,7 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
         is_dialog_followup: false,
         user_prompt: "first poke".to_string(),
         session_id: String::new(),
+        dialog_summary: String::new(),
     });
     assert!(ok_out.save_ai_memory);
     assert_eq!(pet.ai_memory_used_turns(), 1);
@@ -339,7 +342,7 @@ fn ai_settings_page_clipboard_and_connection_test_work() {
     pet.apply_slider_value(SliderKind::AiPokeChance, 0.5);
     assert!((pet.config.ai.poke_chance - 0.5).abs() < 0.001);
     pet.apply_slider_value(SliderKind::AiCooldown, 0.5);
-    assert!((150..=160).contains(&pet.config.ai.cooldown_sec));
+    assert!((300..=310).contains(&pet.config.ai.cooldown_sec));
 
     // Provider switches cleared the old key to prevent cross-provider leakage; paste key for new provider.
     assert!(pet.config.ai.api_key.is_empty());
@@ -369,6 +372,7 @@ fn ai_settings_page_clipboard_and_connection_test_work() {
         is_dialog_followup: false,
         user_prompt: "test".to_string(),
         session_id: String::new(),
+        dialog_summary: String::new(),
     });
     assert!(pet
         .bubble
@@ -480,6 +484,7 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
         is_dialog_followup: false,
         user_prompt: "diag".to_string(),
         session_id: "ses_diag_1".to_string(),
+        dialog_summary: String::new(),
     });
     assert!(done_out.needs_redraw);
     assert!(done_out.cancel_bubble_timer);
@@ -566,6 +571,7 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
         is_dialog_followup: true,
         user_prompt: "explain".to_string(),
         session_id: "ses_diag_1".to_string(),
+        dialog_summary: String::new(),
     });
     assert!(err_out.needs_redraw);
     assert!(!pet.ai_dialog.as_ref().unwrap().loading);
@@ -594,6 +600,7 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
         is_dialog_followup: true,
         user_prompt: "clip".to_string(),
         session_id: "ses_diag_1".to_string(),
+        dialog_summary: String::new(),
     });
     assert!(ok_fu.needs_redraw);
     let dlg2 = pet.ai_dialog.as_ref().unwrap();
@@ -795,4 +802,168 @@ fn clear_ai_memory_ipc_respects_scope() {
         IpcRequest::parse_json(r#"{"cmd":"clear_ai_memory"}"#).expect("parse legacy clear"),
         IpcRequest::ClearAiMemory { scope: None }
     );
+}
+
+#[test]
+fn settings_menu_layout_stays_on_screen_across_vertical_positions() {
+    let mut pet = PetState::new(16, 12, false, AppConfig::default());
+    pet.update_screen_bounds(1600, 1000);
+    let mh = 554;
+    let mw = 296;
+    for bottom in [12, 200, 480, 620, 750, 860] {
+        pet.margin_bottom = bottom;
+        pet.clamp_margins();
+        let lay = pet.compute_layout(None, Some((mw, mh)), None);
+        let mr = lay.menu_rect.expect("menu rect");
+        let menu_screen_bottom = lay.eff_margin_bottom + (lay.surf_h - (mr.y + mr.h));
+        let menu_screen_top = pet.screen_h - menu_screen_bottom - mr.h;
+        assert!(
+            menu_screen_top >= 0,
+            "menu clipped at top for margin_bottom={bottom}: top={menu_screen_top}, surf_h={}, eff_mb={}",
+            lay.surf_h,
+            lay.eff_margin_bottom
+        );
+        assert!(
+            menu_screen_bottom >= 0,
+            "menu clipped at bottom for margin_bottom={bottom}: bottom={menu_screen_bottom}"
+        );
+    }
+}
+
+#[test]
+fn audit_state_guards_drag_save_pomodoro_defer_and_loading_reset() {
+    let mut cfg = AppConfig {
+        auto_hide_fullscreen: true,
+        ..Default::default()
+    };
+    cfg.ai.enabled = true;
+    cfg.ai.base_url = "http://127.0.0.1:11434/v1".to_string();
+    cfg.ai.model = "qwen2.5:7b".to_string();
+    cfg.ai.poke_chance = 1.0;
+
+    let mut pet = PetState::new(20, 20, false, cfg);
+
+    // M7: fullscreen hide while dragging returns save_pos
+    pet.enter_drag();
+    pet.margin_right = 123;
+    pet.margin_bottom = 234;
+    let fs_out = pet.on_fullscreen_changed(true);
+    assert!(!pet.dragging);
+    assert_eq!(fs_out.save_pos, Some((123, 234)));
+
+    // M8: pomodoro expiry during fullscreen hide is deferred until unhidden
+    pet.pomodoro_total_mins = 15;
+    pet.pomodoro_end = Some(Instant::now() - Duration::from_secs(1));
+    let _ = pet.check_timers_tick();
+    assert!(pet.pomodoro_end.is_none());
+    assert_eq!(pet.pomodoro_pending_done_mins, Some(15));
+    let unhide = pet.on_fullscreen_changed(false);
+    assert!(pet.pomodoro_pending_done_mins.is_none());
+    assert!(unhide.needs_redraw || unhide.ai_request.is_some());
+
+    // M8 + Low: stealth blocks mutating Pomodoro and ResetPos IPC
+    pet.enter_stealth();
+    let (pomo_out, pomo_reply) = pet.handle_ipc(IpcRequest::Pomodoro {
+        action: "start".to_string(),
+        mins: Some(25),
+    });
+    assert!(!pomo_out.needs_redraw);
+    assert!(pet.pomodoro_end.is_none());
+    assert!(pomo_reply.unwrap_or_default().contains("\"ok\":false"));
+    let (reset_out, _) = pet.handle_ipc(IpcRequest::ResetPos);
+    assert_eq!(reset_out.save_pos, None);
+    assert_eq!(pet.margin_right, 123);
+
+    // Low: exit_stealth while hidden resets mood away from Sleepy
+    pet.fullscreen_active = true;
+    pet.exit_stealth();
+    assert_ne!(pet.current_mood, Mood::Sleepy);
+    pet.fullscreen_active = false;
+
+    // M10: early return in on_ai_result resets dialog.loading
+    pet.ai_dialog = Some(AiDialogState {
+        title: "t".to_string(),
+        summary: "s".to_string(),
+        detail: "d".to_string(),
+        turns: vec![AiDialogTurn {
+            user_label: None,
+            detail: "d".to_string(),
+        }],
+        copy_text: "d".to_string(),
+        copied: false,
+        cmd_copied: false,
+        follow_up_open: false,
+        loading: true,
+        status_hint: None,
+        pending_user_label: Some("q".to_string()),
+        dialog_session_id: "sid".to_string(),
+        dialog_summary: String::new(),
+        dialog_history: Vec::new(),
+        scroll_y: 0,
+        max_scroll_y: 0,
+    });
+    pet.ai_in_flight_id = Some(42);
+    pet.fullscreen_active = true;
+    let _ = pet.on_ai_result(AiResult {
+        id: 42,
+        reply: Ok(crate::core::ai::AiReply {
+            mood: Mood::Peace,
+            bubble: "ok".to_string(),
+            detail: Some("detail".to_string()),
+        }),
+        fallback_text: "fb".to_string(),
+        fallback_mood: Mood::Sweat,
+        duration_secs: 6,
+        showed_thinking: true,
+        is_test: false,
+        is_diagnose_bubble: true,
+        is_dialog_followup: true,
+        user_prompt: "q".to_string(),
+        session_id: "sid".to_string(),
+        dialog_summary: String::new(),
+    });
+    assert!(!pet.ai_dialog.as_ref().unwrap().loading);
+    assert!(pet.ai_dialog.as_ref().unwrap().pending_user_label.is_none());
+
+    // Low: on_idle_tick guarded by menu_open and ai_dialog
+    pet.fullscreen_active = false;
+    pet.last_interaction = Instant::now() - Duration::from_secs(600);
+    pet.set_mood(Mood::Wink);
+    assert!(!pet.on_idle_tick().needs_redraw);
+    pet.ai_dialog = None;
+    pet.menu_open = true;
+    assert!(!pet.on_idle_tick().needs_redraw);
+
+    // M9: hw alert while AI is in flight does not consume cooldown or cancel AI
+    pet.menu_open = false;
+    pet.ai_in_flight_id = Some(7);
+    pet.hw_status.gpu_temp = Some(95);
+    let _ = pet.on_hw_updated(pet.hw_status);
+    assert!(pet.last_gpu_alert.is_none());
+    assert_eq!(pet.ai_in_flight_id, Some(7));
+
+    // M11: ReloadConfig cancels pending AI and sets reload_ai_memory (not save_ai_memory)
+    let (reload_out, _) = pet.handle_ipc(IpcRequest::ReloadConfig);
+    assert!(pet.ai_in_flight_id.is_none());
+    assert!(reload_out.reload_ai_memory);
+    assert!(!reload_out.save_ai_memory);
+
+    // Low: media track change compares artist too
+    pet.last_toasted_track = None;
+    pet.config.ai.react_to_media = false;
+    let _ = pet.on_media_state(
+        true,
+        Some(TrackInfo {
+            title: "Same".to_string(),
+            artist: Some("A".to_string()),
+        }),
+    );
+    let out_artist = pet.on_media_state(
+        true,
+        Some(TrackInfo {
+            title: "Same".to_string(),
+            artist: Some("B".to_string()),
+        }),
+    );
+    assert!(out_artist.needs_redraw);
 }

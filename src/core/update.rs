@@ -1,5 +1,9 @@
+use crate::core::config::redact_url_secrets;
 use serde_json::Value;
+use std::io::Read;
 use std::time::Duration;
+
+const MAX_UPDATE_RESPONSE_BYTES: u64 = 256 * 1024;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_AUTHOR: &str = "DDG667";
@@ -41,15 +45,29 @@ pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
 }
 
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
-    match (parse_semver_tuple(latest), parse_semver_tuple(current)) {
-        (Some(l), Some(c)) => l > c,
+    let l_tuple = parse_semver_tuple(latest);
+    let c_tuple = parse_semver_tuple(current);
+    match (l_tuple, c_tuple) {
+        (Some(l), Some(c)) if l != c => l > c,
+        (Some(_), Some(_)) => {
+            let l_pre = is_prerelease(latest);
+            let c_pre = is_prerelease(current);
+            !l_pre && c_pre
+        }
         _ => false,
     }
 }
 
+fn is_prerelease(raw: &str) -> bool {
+    let core = raw.trim().split('+').next().unwrap_or("");
+    core.contains('-')
+}
+
 pub fn check_latest_release() -> UpdateStatus {
     let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
         .timeout(Duration::from_secs(8))
+        .redirects(0)
         .try_proxy_from_env(true)
         .build();
 
@@ -68,11 +86,23 @@ pub fn check_latest_release() -> UpdateStatus {
             return UpdateStatus::Error(format!("HTTP {code}"));
         }
         Err(ureq::Error::Transport(t)) => {
-            return UpdateStatus::Error(format!("{t}"));
+            return UpdateStatus::Error(redact_url_secrets(&t.to_string()));
         }
     };
 
-    let body: Value = match resp.into_json() {
+    let mut bytes = Vec::new();
+    if let Err(e) = resp
+        .into_reader()
+        .take(MAX_UPDATE_RESPONSE_BYTES + 1)
+        .read_to_end(&mut bytes)
+    {
+        return UpdateStatus::Error(format!("read failed: {e}"));
+    }
+    if bytes.len() as u64 > MAX_UPDATE_RESPONSE_BYTES {
+        return UpdateStatus::Error("response too large".to_string());
+    }
+
+    let body: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         Err(e) => return UpdateStatus::Error(format!("invalid JSON: {e}")),
     };
@@ -89,7 +119,7 @@ pub fn check_latest_release() -> UpdateStatus {
         .get("html_url")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| *s == APP_REPO_URL || s.starts_with("https://github.com/DDG667/hakimi-pet/"))
         .unwrap_or(APP_RELEASES_URL)
         .to_string();
 
