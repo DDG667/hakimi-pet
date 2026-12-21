@@ -14,7 +14,7 @@ use crate::core::ipc::IpcRequest;
 use crate::platform;
 use std::process::ExitCode;
 
-pub(crate) fn cmd_config(lang: Language, action: &str, args: &[String]) -> ExitCode {
+pub fn cmd_config(lang: Language, action: &str, args: &[String]) -> ExitCode {
     match action {
         "path" => {
             println!("{}", config_path().display());

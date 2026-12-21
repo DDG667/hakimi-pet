@@ -2,6 +2,8 @@
 pub mod linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(any(target_os = "android", test))]
+pub mod android;
 
 use crate::core::ipc::IpcRequest;
 
@@ -59,8 +61,15 @@ pub use windows::{
     window::run_daemon,
 };
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn send_ipc_or_ignore(req: &IpcRequest) -> Result<Option<String>, String> {
     send_ipc(req)
+}
+
+#[cfg(target_os = "android")]
+#[allow(dead_code)]
+pub fn send_ipc_or_ignore(_req: &IpcRequest) -> Result<Option<String>, String> {
+    Err("IPC is not available on Android".to_string())
 }
 
 #[cfg(target_os = "linux")]
@@ -374,6 +383,26 @@ fn shell_execute_open(target: &str) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 pub fn open_config_file(path: &std::path::Path) -> Result<(), String> {
     shell_execute_open(&path.to_string_lossy())
+}
+
+#[cfg(target_os = "android")]
+pub fn read_clipboard_text() -> Result<String, String> {
+    android::jni_bridge::call_read_clipboard()
+}
+
+#[cfg(target_os = "android")]
+pub fn write_clipboard_text(text: &str) -> Result<(), String> {
+    android::bridge::write_clipboard_text(text)
+}
+
+#[cfg(target_os = "android")]
+pub fn open_config_file(path: &std::path::Path) -> Result<(), String> {
+    android::bridge::open_config_file(path)
+}
+
+#[cfg(target_os = "android")]
+pub fn open_url(url: &str) -> Result<(), String> {
+    android::bridge::open_url(url)
 }
 
 #[cfg(target_os = "linux")]

@@ -383,7 +383,7 @@ pub(crate) fn clear_thinking_tty(printed: bool) {
     }
 }
 
-pub(crate) fn cmd_ask(
+pub fn cmd_ask(
     lang: Language,
     new: bool,
     no_memory: bool,
@@ -469,19 +469,19 @@ pub(crate) fn cmd_ask(
     cmd_ai_finish(lang, no_pet, json, res)
 }
 
-pub(crate) struct DiagnoseArgs {
-    pub(crate) cmd: String,
-    pub(crate) exit_code: i32,
-    pub(crate) cwd: Option<String>,
-    pub(crate) err: Option<String>,
-    pub(crate) new: bool,
-    pub(crate) no_memory: bool,
-    pub(crate) no_pet: bool,
-    pub(crate) json: bool,
-    pub(crate) note_parts: Vec<String>,
+pub struct DiagnoseArgs {
+    pub cmd: String,
+    pub exit_code: i32,
+    pub cwd: Option<String>,
+    pub err: Option<String>,
+    pub new: bool,
+    pub no_memory: bool,
+    pub no_pet: bool,
+    pub json: bool,
+    pub note_parts: Vec<String>,
 }
 
-pub(crate) fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
+pub fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
     let cfg = load_config();
     if !cfg.ai.is_configured() {
         print_ai_unconfigured_error(lang);

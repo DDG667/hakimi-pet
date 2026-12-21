@@ -990,6 +990,19 @@ impl Default for SavedPos {
 }
 
 pub fn state_dir() -> PathBuf {
+    #[cfg(any(target_os = "android", test))]
+    {
+        if let Ok(base) = std::env::var("HAKIMI_DATA_DIR") {
+            if !base.trim().is_empty() {
+                return PathBuf::from(base).join("state");
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        return PathBuf::from("/data/local/tmp/hakimi-pet").join("state");
+    }
+
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -1004,7 +1017,7 @@ pub fn state_dir() -> PathBuf {
         PathBuf::from(".")
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     {
         if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
             if !xdg.trim().is_empty() {
@@ -1017,11 +1030,24 @@ pub fn state_dir() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
+    #[cfg(any(target_os = "android", test))]
+    {
+        if let Ok(base) = std::env::var("HAKIMI_DATA_DIR") {
+            if !base.trim().is_empty() {
+                return PathBuf::from(base).join("config");
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        return PathBuf::from("/data/local/tmp/hakimi-pet").join("config");
+    }
+
     #[cfg(target_os = "windows")]
     {
         state_dir()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
             if !xdg.trim().is_empty() {

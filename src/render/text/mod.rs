@@ -19,9 +19,11 @@ use crate::render::theme;
 use ai_settings::{ai_react_mask, key_src_code};
 use bubble::clip_bubble_text;
 use cosmic_text::{
-    fontdb, Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping,
+    fontdb, Attrs, Buffer, Color as CtColor, Fallback, Family, FontSystem, Metrics, Shaping,
     Style as CtStyle, SwashCache, Weight, Wrap,
 };
+#[cfg(target_os = "android")]
+use unicode_script::Script;
 use markdown::{parse_inline_markdown, MdSpanKind};
 use menu::format_status_pill;
 use std::collections::HashMap;
@@ -154,12 +156,60 @@ pub struct MenuRenderInput<'a> {
     pub update_status: &'a UpdateStatus,
 }
 
+/// Android system emoji fonts are COLR v1 vector fonts which swash cannot rasterize,
+/// so strip emoji/VS16 codepoints that would otherwise render as tofu boxes.
+#[cfg(target_os = "android")]
+fn sanitize_android_text(text: &str) -> std::borrow::Cow<'_, str> {
+    fn keep(c: char) -> bool {
+        let cp = c as u32;
+        if cp == 0xFE0F || cp == 0xFE0E {
+            return false;
+        }
+        if (0x1F000..=0x1FAFF).contains(&cp) {
+            return false;
+        }
+        !matches!(cp, 0x2615 | 0x2699 | 0x26A0 | 0x26A1 | 0x2705 | 0x2728 | 0x274C | 0x23F1)
+    }
+    if text.chars().all(keep) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(text.chars().filter(|&c| keep(c)).collect())
+}
+
+#[cfg(not(target_os = "android"))]
+fn sanitize_android_text(text: &str) -> std::borrow::Cow<'_, str> {
+    std::borrow::Cow::Borrowed(text)
+}
+
 fn load_essential_font_system(lang: Language) -> FontSystem {
     let mut db = fontdb::Database::new();
     let mut has_latin = false;
     let mut has_cjk = false;
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    let (latin_candidates, cjk_candidates, emoji_candidates): (&[&str], &[&str], &[&str]) = (
+        &[
+            "/system/fonts/Roboto-Regular.ttf",
+            "/system/fonts/Roboto-Medium.ttf",
+            "/system/fonts/Roboto-Bold.ttf",
+        ],
+        &[
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/NotoSansCJK-Medium.ttc",
+            "/system/fonts/NotoSansSC-Regular.otf",
+            "/system/fonts/NotoSansHans-Regular.otf",
+            "/system/fonts/NotoSansTC-Regular.otf",
+        ],
+        &[
+            "/system/fonts/NotoColorEmoji.ttf",
+            "/system/fonts/NotoColorEmojiCompat.ttf",
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+            "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+            "/system/fonts/NotoSansSymbols2-Regular.ttf",
+        ],
+    );
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     let (latin_candidates, cjk_candidates, emoji_candidates): (&[&str], &[&str], &[&str]) = (
         &[
             "/usr/share/fonts/noto/NotoSans-Medium.ttf",
@@ -208,15 +258,56 @@ fn load_essential_font_system(lang: Language) -> FontSystem {
     }
     for path in emoji_candidates {
         if std::path::Path::new(path).exists() {
-            let _ = db.load_font_file(path);
+            let res = db.load_font_file(path);
+            #[cfg(target_os = "android")]
+            if let Err(e) = res {
+                eprintln!("[hakimi-pet] font load failed {path}: {e}");
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = res;
         }
     }
 
     if !has_latin || !has_cjk {
+        #[cfg(target_os = "android")]
+        {
+            let _ = db.load_fonts_dir("/system/fonts");
+        }
+        #[cfg(not(target_os = "android"))]
         db.load_system_fonts();
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    {
+        let families: Vec<String> = db
+            .faces()
+            .flat_map(|f| f.families.iter().map(|(name, _)| name.clone()))
+            .collect();
+        let preferred: &[&str] = match lang {
+            Language::Ja => &["Noto Sans CJK JP", "Noto Sans JP"],
+            Language::ZhTw => &["Noto Sans CJK TC", "Noto Sans TC"],
+            Language::ZhCn => &["Noto Sans CJK SC", "Noto Sans SC", "Noto Sans Hans"],
+            Language::En => &["Roboto", "Noto Sans CJK US", "Noto Sans"],
+        };
+        let fallback_order = [
+            "Noto Sans CJK SC",
+            "Noto Sans CJK JP",
+            "Noto Sans SC",
+            "Roboto",
+            "Noto Sans",
+        ];
+        let chosen = preferred
+            .iter()
+            .chain(fallback_order.iter())
+            .find(|cand| families.iter().any(|f| f == *cand))
+            .map(|s| (*s).to_string())
+            .or_else(|| families.first().cloned());
+        if let Some(family) = chosen {
+            db.set_sans_serif_family(family);
+        }
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     if has_latin {
         db.set_sans_serif_family("Noto Sans");
     }
@@ -228,7 +319,54 @@ fn load_essential_font_system(lang: Language) -> FontSystem {
         });
     }
 
-    FontSystem::new_with_locale_and_db(lang.code().to_string(), db)
+    #[cfg(target_os = "android")]
+    {
+        FontSystem::new_with_locale_and_db_and_fallback(
+            lang.code().to_string(),
+            db,
+            AndroidFallback,
+        )
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        FontSystem::new_with_locale_and_db(lang.code().to_string(), db)
+    }
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug)]
+struct AndroidFallback;
+
+#[cfg(target_os = "android")]
+impl Fallback for AndroidFallback {
+    fn common_fallback(&self) -> &[&'static str] {
+        &[
+            "Noto Sans Symbols",
+            "Noto Sans Symbols2",
+            "Noto Color Emoji",
+            "Roboto",
+            "Noto Sans CJK SC",
+            "Noto Sans CJK JP",
+            "Noto Sans CJK TC",
+        ]
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        &[]
+    }
+
+    fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
+        match script {
+            Script::Han => match locale {
+                "ja" => &["Noto Sans CJK JP"],
+                "zh-TW" | "zh-HK" => &["Noto Sans CJK TC"],
+                _ => &["Noto Sans CJK SC"],
+            },
+            Script::Hiragana | Script::Katakana => &["Noto Sans CJK JP"],
+            Script::Bopomofo => &["Noto Sans CJK TC"],
+            _ => &[],
+        }
+    }
 }
 
 pub struct TextRenderer {
@@ -445,12 +583,13 @@ impl TextRenderer {
         max_w: f32,
         weight: Weight,
     ) -> (Buffer, f32, f32) {
+        let text = sanitize_android_text(text);
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(max_w), None);
 
         let attrs = Attrs::new().family(Family::SansSerif).weight(weight);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.set_text(text.as_ref(), &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         let mut measured_w: f32 = 0.0;
@@ -473,7 +612,8 @@ impl TextRenderer {
         base_weight: Weight,
         base_rgb: [u8; 3],
     ) -> (Buffer, f32, f32) {
-        let md_spans = parse_inline_markdown(text);
+        let cleaned = sanitize_android_text(text);
+        let md_spans = parse_inline_markdown(cleaned.as_ref());
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(max_w.max(24.0)), None);

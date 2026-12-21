@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">哈基米桌宠</string>
+    <string name="notification_channel_name">桌宠运行状态</string>
+    <string name="notification_title">哈基米桌宠正在运行</string>
+    <string name="notification_text">悬浮在桌面上陪伴你 · 点击打开设置</string>
+    <string name="notification_stop">停止</string>
+</resources>

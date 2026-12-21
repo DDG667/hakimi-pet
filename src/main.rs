@@ -1,15 +1,12 @@
-mod cli;
-mod core;
-mod platform;
-mod render;
+use hakimi_android::platform;
 
-use crate::cli::ai_cmd::{cmd_ask, cmd_diagnose, DiagnoseArgs};
-use crate::cli::config_cmd::cmd_config;
-use crate::core::config::load_config;
-use crate::core::i18n::Language;
-use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
-use crate::core::mood::Mood;
-use crate::core::update::{check_latest_release, UpdateStatus, APP_VERSION};
+use hakimi_android::cli::ai_cmd::{cmd_ask, cmd_diagnose, DiagnoseArgs};
+use hakimi_android::cli::config_cmd::cmd_config;
+use hakimi_android::core::config::load_config;
+use hakimi_android::core::i18n::Language;
+use hakimi_android::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
+use hakimi_android::core::mood::Mood;
+use hakimi_android::core::update::{check_latest_release, UpdateStatus, APP_VERSION};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -349,13 +346,13 @@ fn main() -> ExitCode {
             UpdateStatus::UpToDate { latest } => {
                 println!(
                     "{}",
-                    crate::core::i18n::msg_update_up_to_date(lang, &latest)
+                    hakimi_android::core::i18n::msg_update_up_to_date(lang, &latest)
                 );
                 println!("  current: v{APP_VERSION}");
                 ExitCode::SUCCESS
             }
             UpdateStatus::Available { latest, url } => {
-                println!("{}", crate::core::i18n::msg_update_available(lang, &latest));
+                println!("{}", hakimi_android::core::i18n::msg_update_available(lang, &latest));
                 println!("  current: v{APP_VERSION} -> latest: {latest}");
                 println!("  release: {url}");
                 ExitCode::SUCCESS

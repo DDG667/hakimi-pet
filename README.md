@@ -124,6 +124,28 @@ install -Dm755 target/release/hakimi-pet ~/.local/bin/hakimi-pet
 hakimi-pet start
 ```
 
+### 方式三：Android 悬浮窗版（Beta，arm64-v8a）
+
+仓库新增 Android 悬浮窗桌宠（Kotlin 壳 + Rust 核心通过 JNI 复用，包名 `com.hakimi.pet`，minSdk 26 / targetSdk 36）。需要 Android SDK、NDK、Rust `aarch64-linux-android` 目标以及 JDK 17–21（脚本会自动定位 SDK/NDK，并在缺失时下载 Temurin JDK 21 到 `~/.local/share/hakimi-jdk21`）：
+
+```bash
+rustup target add aarch64-linux-android
+scripts/build-android.sh            # debug 构建
+scripts/build-android.sh release    # 已签名 release 构建（需要根目录 release.keystore + release-keystore.properties）
+# debug 产物：android/app/build/outputs/apk/debug/app-debug.apk
+# release 产物：android/app/build/outputs/apk/release/app-release.apk
+adb install -r android/app/build/outputs/apk/release/app-release.apk
+```
+
+使用步骤：
+
+1. 打开「哈基米桌宠」，在「悬浮窗权限设置」中授予“显示在其他应用上层”，通知权限可选。
+2. 点击「开启桌宠」启动前台悬浮窗服务（通知栏可随时停止）。
+3. 手势：**点击**宠物 = 戳一戳；**拖动** = 移动到任意位置；**长按不动** = 打开毛玻璃 Material 3 菜单 / 从透明打盹唤醒。菜单内点击即可操作，AI 的 Key/URL/模型“粘贴”会弹出输入框并自动预填剪贴板（可编辑确认）。AI 诊断对话框正文可上下拖动滚动。
+4. 可在主界面开启「开机自动启动」；配置文件位于应用私有目录 `files/config/config.toml`。
+
+Android 版限制：不含桌面 CLI / Unix Socket IPC / zsh·PowerShell 终端联动；全屏自动隐藏检测不生效；媒体仅通过系统 `AudioManager.isMusicActive` 切换 `music` 姿势（不读取曲目元数据）。
+
 ### Niri 快捷键（可选）
 
 在 `~/.config/niri/config.kdl` 的 `binds { ... }` 中添加一键显隐/开关快捷键：

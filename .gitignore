@@ -4,3 +4,7 @@ __pycache__/
 .DS_Store
 assets/raw/
 /target/
+
+# Android release signing (local only)
+/release.keystore
+/release-keystore.properties
