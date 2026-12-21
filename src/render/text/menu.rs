@@ -9,9 +9,212 @@ use crate::core::update::{UpdateStatus, APP_AUTHOR, APP_REPO_SHORT, APP_VERSION}
 use crate::platform::HwStatus;
 use crate::render::theme::{self, col};
 use cosmic_text::Weight;
-use tiny_skia::Color;
+use tiny_skia::{Color, Pixmap};
 
 impl TextRenderer {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_menu_slider_row(
+        &mut self,
+        pixmap: &mut Pixmap,
+        targets: &mut Vec<MenuHitTarget>,
+        idx_counter: &mut usize,
+        hovered_idx: Option<usize>,
+        x0: f32,
+        sy: f32,
+        inner_w: f32,
+        slider_h: f32,
+        scale: f32,
+        label: &str,
+        val_txt: &str,
+        ratio: f32,
+        kind: SliderKind,
+    ) {
+        let bg = if hovered_idx == Some(*idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(pixmap, x0, sy, inner_w, slider_h, 14.0 * scale, bg);
+
+        let (lb, _, _) = self.shape_text(
+            label,
+            11.5 * scale,
+            15.0 * scale,
+            inner_w - 70.0 * scale,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &lb,
+            pixmap,
+            x0 + 12.0 * scale,
+            sy + 6.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+
+        let (vb, vw, _) = self.shape_text(
+            val_txt,
+            11.0 * scale,
+            15.0 * scale,
+            60.0 * scale,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &vb,
+            pixmap,
+            x0 + inner_w - 12.0 * scale - vw,
+            sy + 6.0 * scale,
+            [125, 207, 255],
+        );
+
+        let track_x = x0 + 14.0 * scale;
+        let track_w = inner_w - 28.0 * scale;
+        let track_y = sy + 29.5 * scale;
+        let track_h = 7.0 * scale;
+        draw_filled_rounded(
+            pixmap,
+            track_x,
+            track_y,
+            track_w,
+            track_h,
+            3.5 * scale,
+            col(theme::SLIDER_TRACK_BG),
+        );
+
+        let r = ratio.clamp(0.0, 1.0);
+        let active_w = (track_w * r).max(track_h);
+        draw_filled_rounded(
+            pixmap,
+            track_x,
+            track_y,
+            active_w,
+            track_h,
+            3.5 * scale,
+            col(theme::SLIDER_TRACK_ACTIVE),
+        );
+
+        let thumb_x = track_x + track_w * r;
+        let thumb_y = track_y + track_h * 0.5;
+        draw_circle(pixmap, thumb_x, thumb_y, 7.5 * scale, col(theme::PRIMARY));
+        draw_circle(
+            pixmap,
+            thumb_x,
+            thumb_y,
+            5.2 * scale,
+            col(theme::SLIDER_THUMB),
+        );
+
+        targets.push(MenuHitTarget::Slider {
+            rect: scaled_rect(x0, sy, inner_w, slider_h, scale),
+            track_rect: scaled_rect(track_x, sy + 19.0 * scale, track_w, 24.0 * scale, scale),
+            kind,
+        });
+        *idx_counter += 1;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_menu_split_row(
+        &mut self,
+        pixmap: &mut Pixmap,
+        targets: &mut Vec<MenuHitTarget>,
+        idx_counter: &mut usize,
+        hovered_idx: Option<usize>,
+        x0: f32,
+        y: f32,
+        inner_w: f32,
+        row_h: f32,
+        scale: f32,
+        label: &str,
+        badge_txt: &str,
+        switch_on: bool,
+        open_action: MenuAction,
+        toggle_action: MenuAction,
+    ) {
+        let right_w = 52.0 * scale;
+        let seg_gap = 4.0 * scale;
+        let left_w = inner_w - right_w - seg_gap;
+        let left_bg = if hovered_idx == Some(*idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(pixmap, x0, y, left_w, row_h, 12.0 * scale, left_bg);
+
+        let (bb, bw, _) = self.shape_text(
+            badge_txt,
+            10.0 * scale,
+            14.0 * scale,
+            82.0 * scale,
+            Weight::BOLD,
+        );
+        let pill_w = (bw + 12.0 * scale).min(88.0 * scale);
+        let pill_x = x0 + left_w - pill_w - 6.0 * scale;
+        draw_filled_rounded(
+            pixmap,
+            pill_x,
+            y + 7.0 * scale,
+            pill_w,
+            20.0 * scale,
+            10.0 * scale,
+            col(theme::PRIMARY_CONTAINER),
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &bb,
+            pixmap,
+            pill_x + 6.0 * scale,
+            y + 10.0 * scale,
+            [204, 210, 255],
+        );
+
+        let (lb, _, _) = self.shape_text(
+            label,
+            11.5 * scale,
+            16.0 * scale,
+            left_w - pill_w - 18.0 * scale,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &lb,
+            pixmap,
+            x0 + 10.0 * scale,
+            y + 9.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, y, left_w, row_h, scale),
+            action: open_action,
+        });
+        *idx_counter += 1;
+
+        let right_x = x0 + left_w + seg_gap;
+        let right_bg = if hovered_idx == Some(*idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(pixmap, right_x, y, right_w, row_h, 12.0 * scale, right_bg);
+        let sw_scale = scale * 0.90;
+        draw_m3_switch(
+            pixmap,
+            right_x + (right_w - 38.0 * sw_scale) * 0.5,
+            y + (row_h - 20.0 * sw_scale) * 0.5,
+            switch_on,
+            sw_scale,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(right_x, y, right_w, row_h, scale),
+            action: toggle_action,
+        });
+        *idx_counter += 1;
+    }
+
     pub(super) fn render_quick_actions(
         &mut self,
         input: &MenuRenderInput<'_>,
@@ -534,102 +737,27 @@ impl TextRenderer {
 
         for (i, (label, val_txt, ratio, kind)) in sliders.iter().enumerate() {
             let sy = cur_y + (i as f32) * (slider_h + gap);
-            let bg = if input.hovered_idx == Some(idx_counter) {
-                col(theme::SURFACE_TONAL_HOVER)
-            } else {
-                col(theme::SURFACE_TONAL)
-            };
-            draw_filled_rounded(&mut pixmap, x0, sy, inner_w, slider_h, 14.0 * scale, bg);
-
-            let (lb, _, _) = self.shape_text(
+            self.draw_menu_slider_row(
+                &mut pixmap,
+                &mut targets,
+                &mut idx_counter,
+                input.hovered_idx,
+                x0,
+                sy,
+                inner_w,
+                slider_h,
+                scale,
                 label,
-                11.5 * scale,
-                15.0 * scale,
-                inner_w - 70.0 * scale,
-                Weight::MEDIUM,
-            );
-            draw_buffer_glyphs(
-                &mut self.font_system,
-                &mut self.swash_cache,
-                &lb,
-                &mut pixmap,
-                x0 + 12.0 * scale,
-                sy + 6.0 * scale,
-                theme::TEXT_PRIMARY,
-            );
-
-            let (vb, vw, _) = self.shape_text(
                 val_txt,
-                11.5 * scale,
-                15.0 * scale,
-                60.0 * scale,
-                Weight::BOLD,
+                *ratio,
+                *kind,
             );
-            draw_buffer_glyphs(
-                &mut self.font_system,
-                &mut self.swash_cache,
-                &vb,
-                &mut pixmap,
-                x0 + inner_w - 12.0 * scale - vw,
-                sy + 6.0 * scale,
-                [125, 207, 255],
-            );
-
-            let track_x = x0 + 14.0 * scale;
-            let track_w = inner_w - 28.0 * scale;
-            let track_y = sy + 30.0 * scale;
-            let track_h = 7.0 * scale;
-            draw_filled_rounded(
-                &mut pixmap,
-                track_x,
-                track_y,
-                track_w,
-                track_h,
-                3.5 * scale,
-                col(theme::SLIDER_TRACK_BG),
-            );
-
-            let r = ratio.clamp(0.0, 1.0);
-            let active_w = (track_w * r).max(track_h);
-            draw_filled_rounded(
-                &mut pixmap,
-                track_x,
-                track_y,
-                active_w,
-                track_h,
-                3.5 * scale,
-                col(theme::SLIDER_TRACK_ACTIVE),
-            );
-
-            let thumb_x = track_x + track_w * r;
-            let thumb_y = track_y + track_h * 0.5;
-            draw_circle(
-                &mut pixmap,
-                thumb_x,
-                thumb_y,
-                7.5 * scale,
-                col(theme::PRIMARY),
-            );
-            draw_circle(
-                &mut pixmap,
-                thumb_x,
-                thumb_y,
-                5.2 * scale,
-                col(theme::SLIDER_THUMB),
-            );
-
-            targets.push(MenuHitTarget::Slider {
-                rect: scaled_rect(x0, sy, inner_w, slider_h, scale),
-                track_rect: scaled_rect(track_x, sy + 20.0 * scale, track_w, 24.0 * scale, scale),
-                kind: *kind,
-            });
-            idx_counter += 1;
         }
 
         cur_y += slider_h * 3.0 + gap * 2.0 + 10.0 * scale;
 
-        // 5 Material 3 Switches
-        let switches: [(&str, bool, MenuAction); 5] = [
+        // 4 Material 3 Switches
+        let switches: [(&str, bool, MenuAction); 4] = [
             (
                 ui.sw_fullscreen,
                 input.config.auto_hide_fullscreen,
@@ -649,11 +777,6 @@ impl TextRenderer {
                 ui.sw_animations,
                 input.config.animations,
                 MenuAction::ToggleAnimations,
-            ),
-            (
-                ui.sw_hw_monitor,
-                input.config.hw_monitor,
-                MenuAction::ToggleHwMonitor,
             ),
         ];
 
@@ -695,109 +818,54 @@ impl TextRenderer {
             idx_counter += 1;
         }
 
-        // Row 6: Split AI Companion row (left opens AiSettings, right toggles AI switch)
-        let aiy = cur_y + 5.0 * (switch_h + gap);
-        let right_w = 52.0 * scale;
-        let seg_gap = 4.0 * scale;
-        let left_w = inner_w - right_w - seg_gap;
-        let left_bg = if input.hovered_idx == Some(idx_counter) {
-            col(theme::SURFACE_TONAL_HOVER)
+        // Row 5: Split Hardware Monitor row (left opens HwSettings, right toggles hw_monitor)
+        let hw_badge_txt = if input.config.hw_monitor {
+            format!(
+                "{}°/{}% ▸",
+                input.config.gpu_alert_temp, input.config.ram_alert_pct
+            )
         } else {
-            col(theme::SURFACE_TONAL)
+            format!("{} ▸", ui.badge_off)
         };
-        draw_filled_rounded(
+        self.draw_menu_split_row(
             &mut pixmap,
+            &mut targets,
+            &mut idx_counter,
+            input.hovered_idx,
             x0,
-            aiy,
-            left_w,
+            cur_y + 4.0 * (switch_h + gap),
+            inner_w,
             switch_h,
-            12.0 * scale,
-            left_bg,
+            scale,
+            ui.sw_hw_monitor,
+            &hw_badge_txt,
+            input.config.hw_monitor,
+            MenuAction::OpenHwSettings,
+            MenuAction::ToggleHwMonitor,
         );
 
-        let badge_txt = if input.config.ai.is_configured() {
+        // Row 6: Split AI Companion row (left opens AiSettings, right toggles AI switch)
+        let ai_badge_txt = if input.config.ai.is_configured() {
             format!("{} ▸", input.config.ai.provider_label(input.lang))
         } else {
             format!("{} ▸", ui.badge_configure)
         };
-        let (bb, bw, _) = self.shape_text(
-            &badge_txt,
-            10.0 * scale,
-            14.0 * scale,
-            82.0 * scale,
-            Weight::BOLD,
-        );
-        let pill_w = (bw + 12.0 * scale).min(88.0 * scale);
-        let pill_x = x0 + left_w - pill_w - 6.0 * scale;
-        draw_filled_rounded(
+        self.draw_menu_split_row(
             &mut pixmap,
-            pill_x,
-            aiy + 7.0 * scale,
-            pill_w,
-            20.0 * scale,
-            10.0 * scale,
-            col(theme::PRIMARY_CONTAINER),
-        );
-        draw_buffer_glyphs(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            &bb,
-            &mut pixmap,
-            pill_x + 6.0 * scale,
-            aiy + 10.0 * scale,
-            [204, 210, 255],
-        );
-
-        let (alb, _, _) = self.shape_text(
-            ui.sw_ai,
-            11.5 * scale,
-            16.0 * scale,
-            left_w - pill_w - 18.0 * scale,
-            Weight::MEDIUM,
-        );
-        draw_buffer_glyphs(
-            &mut self.font_system,
-            &mut self.swash_cache,
-            &alb,
-            &mut pixmap,
-            x0 + 10.0 * scale,
-            aiy + 9.0 * scale,
-            theme::TEXT_PRIMARY,
-        );
-        targets.push(MenuHitTarget::Click {
-            rect: scaled_rect(x0, aiy, left_w, switch_h, scale),
-            action: MenuAction::OpenAiSettings,
-        });
-        idx_counter += 1;
-
-        let right_x = x0 + left_w + seg_gap;
-        let right_bg = if input.hovered_idx == Some(idx_counter) {
-            col(theme::SURFACE_TONAL_HOVER)
-        } else {
-            col(theme::SURFACE_TONAL)
-        };
-        draw_filled_rounded(
-            &mut pixmap,
-            right_x,
-            aiy,
-            right_w,
+            &mut targets,
+            &mut idx_counter,
+            input.hovered_idx,
+            x0,
+            cur_y + 5.0 * (switch_h + gap),
+            inner_w,
             switch_h,
-            12.0 * scale,
-            right_bg,
-        );
-        let sw_scale = scale * 0.90;
-        draw_m3_switch(
-            &mut pixmap,
-            right_x + (right_w - 38.0 * sw_scale) * 0.5,
-            aiy + (switch_h - 20.0 * sw_scale) * 0.5,
+            scale,
+            ui.sw_ai,
+            &ai_badge_txt,
             input.config.ai.enabled,
-            sw_scale,
+            MenuAction::OpenAiSettings,
+            MenuAction::ToggleAi,
         );
-        targets.push(MenuHitTarget::Click {
-            rect: scaled_rect(right_x, aiy, right_w, switch_h, scale),
-            action: MenuAction::ToggleAi,
-        });
-        idx_counter += 1;
 
         // Row 7: About & Update check
         let about_y = cur_y + 6.0 * (switch_h + gap);
@@ -876,6 +944,322 @@ impl TextRenderer {
             rect: scaled_rect(x0, about_y, inner_w, switch_h, scale),
             action: MenuAction::OpenAbout,
         });
+
+        CachedMenu {
+            graphic: CachedGraphic {
+                pixmap,
+                logical_w,
+                logical_h,
+            },
+            targets,
+        }
+    }
+
+    pub(super) fn render_hw_settings(
+        &mut self,
+        input: &MenuRenderInput<'_>,
+        scale: f32,
+    ) -> CachedMenu {
+        let ui = ui_strings(input.lang);
+        let cfg = input.config;
+        let shadow = SHADOW_PAD * scale;
+        let card_w = 272.0 * scale;
+        let pad = 12.0 * scale;
+        let radius = 22.0 * scale;
+
+        let header_h = 30.0 * scale;
+        let row_h = 34.0 * scale;
+        let slider_h = 44.0 * scale;
+        let chip_h = 30.0 * scale;
+        let gap = 6.0 * scale;
+
+        let card_h = pad
+            + header_h
+            + 10.0 * scale
+            + row_h
+            + 8.0 * scale
+            + slider_h * 4.0
+            + gap * 3.0
+            + 8.0 * scale
+            + chip_h
+            + pad;
+
+        let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
+
+        let x0 = shadow + pad;
+        let inner_w = card_w - pad * 2.0;
+        let mut cur_y = shadow + pad;
+        let mut targets = Vec::new();
+        let mut idx_counter = 0usize;
+
+        // Header: Back | Hardware Monitor | Reset
+        let back_w = 66.0 * scale;
+        let back_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.5 * scale,
+            16.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &bb,
+            &mut pixmap,
+            x0 + (back_w - bw) * 0.5,
+            cur_y + 7.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, cur_y, back_w, header_h, scale),
+            action: MenuAction::OpenSettings,
+        });
+        idx_counter += 1;
+
+        let (ht, hw_t, _) = self.shape_text(
+            ui.hw_settings_title,
+            12.5 * scale,
+            18.0 * scale,
+            118.0 * scale,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &ht,
+            &mut pixmap,
+            x0 + (inner_w - hw_t) * 0.5,
+            cur_y + 6.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+
+        let rst_w = 52.0 * scale;
+        let rst_x = x0 + inner_w - rst_w;
+        let rst_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            rst_x,
+            cur_y,
+            rst_w,
+            header_h,
+            15.0 * scale,
+            rst_bg,
+        );
+        let (rb, rw, _) = self.shape_text(
+            ui.btn_defaults,
+            11.0 * scale,
+            16.0 * scale,
+            rst_w,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &rb,
+            &mut pixmap,
+            rst_x + (rst_w - rw) * 0.5,
+            cur_y + 7.0 * scale,
+            theme::TEXT_SECONDARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(rst_x, cur_y, rst_w, header_h, scale),
+            action: MenuAction::ResetHwConfig,
+        });
+        idx_counter += 1;
+
+        cur_y += header_h + 10.0 * scale;
+
+        // Row 1: Live telemetry + Master Switch
+        let live_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            inner_w,
+            row_h,
+            12.0 * scale,
+            live_bg,
+        );
+        let live_txt = if !cfg.hw_monitor {
+            ui.hw_status_off.to_string()
+        } else {
+            let mut parts = Vec::new();
+            if let Some(g) = input.hw.gpu_temp {
+                parts.push(format!("GPU {g}°C"));
+            }
+            if let Some(c) = input.hw.cpu_temp {
+                parts.push(format!("CPU {c}°C"));
+            }
+            if let Some(r) = input.hw.ram_pct {
+                parts.push(format!("RAM {r}%"));
+            }
+            if parts.is_empty() {
+                ui.hw_status_waiting.to_string()
+            } else {
+                parts.join(" · ")
+            }
+        };
+        let (lb, _, _) = self.shape_text(
+            &live_txt,
+            11.5 * scale,
+            16.0 * scale,
+            inner_w - 60.0 * scale,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &lb,
+            &mut pixmap,
+            x0 + 12.0 * scale,
+            cur_y + 9.0 * scale,
+            if cfg.hw_monitor {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_SECONDARY
+            },
+        );
+        draw_m3_switch(
+            &mut pixmap,
+            x0 + inner_w - 48.0 * scale,
+            cur_y + (row_h - 20.0 * scale) * 0.5,
+            cfg.hw_monitor,
+            scale * 0.92,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, cur_y, inner_w, row_h, scale),
+            action: MenuAction::ToggleHwMonitor,
+        });
+        idx_counter += 1;
+
+        cur_y += row_h + 8.0 * scale;
+
+        // 4 Sliders: GPU temp, RAM pct, Poll interval, Alert cooldown
+        let sliders: [(&str, String, f32, SliderKind); 4] = [
+            (
+                ui.hw_slider_gpu_temp,
+                format!("{}°C", cfg.gpu_alert_temp),
+                ((cfg.gpu_alert_temp as f32) - 55.0) / 50.0,
+                SliderKind::GpuAlertTemp,
+            ),
+            (
+                ui.hw_slider_ram_pct,
+                format!("{}%", cfg.ram_alert_pct),
+                ((cfg.ram_alert_pct as f32) - 50.0) / 49.0,
+                SliderKind::RamAlertPct,
+            ),
+            (
+                ui.hw_slider_poll,
+                format!("{}s", cfg.hw_poll_sec),
+                ((cfg.hw_poll_sec as f32) - 5.0) / 115.0,
+                SliderKind::HwPollSec,
+            ),
+            (
+                ui.hw_slider_cooldown,
+                format!("{}m", cfg.hw_alert_cooldown_sec / 60),
+                ((cfg.hw_alert_cooldown_sec as f32) - 60.0) / 3540.0,
+                SliderKind::HwAlertCooldown,
+            ),
+        ];
+
+        for (i, (label, val_txt, ratio, kind)) in sliders.iter().enumerate() {
+            let sy = cur_y + (i as f32) * (slider_h + gap);
+            self.draw_menu_slider_row(
+                &mut pixmap,
+                &mut targets,
+                &mut idx_counter,
+                input.hovered_idx,
+                x0,
+                sy,
+                inner_w,
+                slider_h,
+                scale,
+                label,
+                val_txt,
+                *ratio,
+                *kind,
+            );
+        }
+
+        cur_y += slider_h * 4.0 + gap * 3.0 + 8.0 * scale;
+
+        // Bottom 2 alert toggle chips: GPU Alert | RAM Alert
+        let chip_w = (inner_w - gap) * 0.5;
+        let chips: [(&str, bool, MenuAction); 2] = [
+            (
+                ui.hw_chip_gpu_alert,
+                cfg.hw_gpu_alert,
+                MenuAction::ToggleHwGpuAlert,
+            ),
+            (
+                ui.hw_chip_ram_alert,
+                cfg.hw_ram_alert,
+                MenuAction::ToggleHwRamAlert,
+            ),
+        ];
+        for (i, (label, active, action)) in chips.iter().enumerate() {
+            let cx = x0 + (i as f32) * (chip_w + gap);
+            let hovered = input.hovered_idx == Some(idx_counter);
+            let bg = match (*active, hovered) {
+                (true, true) => col(theme::PRIMARY),
+                (true, false) => col(theme::PRIMARY_CONTAINER),
+                (false, true) => col(theme::SURFACE_TONAL_HOVER),
+                (false, false) => col(theme::SURFACE_TONAL),
+            };
+            let fg = if *active {
+                [230, 236, 255]
+            } else {
+                theme::TEXT_SECONDARY
+            };
+            draw_filled_rounded(&mut pixmap, cx, cur_y, chip_w, chip_h, 11.0 * scale, bg);
+            let (cb, cw, _) = self.shape_text(
+                label,
+                11.5 * scale,
+                16.0 * scale,
+                chip_w - 8.0 * scale,
+                if *active {
+                    Weight::BOLD
+                } else {
+                    Weight::MEDIUM
+                },
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &cb,
+                &mut pixmap,
+                cx + (chip_w - cw) * 0.5,
+                cur_y + 7.0 * scale,
+                fg,
+            );
+            targets.push(MenuHitTarget::Click {
+                rect: scaled_rect(cx, cur_y, chip_w, chip_h, scale),
+                action: *action,
+            });
+            idx_counter += 1;
+        }
 
         CachedMenu {
             graphic: CachedGraphic {

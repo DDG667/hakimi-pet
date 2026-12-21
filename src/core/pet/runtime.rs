@@ -2,8 +2,7 @@ use super::{PetState, StateOutcome};
 use crate::core::ai::AiTrigger;
 use crate::core::config::{
     local_hour_minute, BUBBLE_FADE_IN_MS, BUBBLE_FADE_OUT_MS, FLOAT_AMP_NORMAL, FLOAT_AMP_STEALTH,
-    FLOAT_PERIOD_MUSIC, FLOAT_PERIOD_NORMAL, FLOAT_PERIOD_STEALTH, HW_ALERT_COOLDOWN_SEC,
-    LATE_NIGHT_COOLDOWN_SEC,
+    FLOAT_PERIOD_MUSIC, FLOAT_PERIOD_NORMAL, FLOAT_PERIOD_STEALTH, LATE_NIGHT_COOLDOWN_SEC,
 };
 use crate::core::i18n::{
     msg_gpu_hot, msg_late_night, msg_now_playing, msg_pomo_done, msg_ram_high,
@@ -173,55 +172,59 @@ impl PetState {
             return StateOutcome::default();
         }
         let now = Instant::now();
-        let cooldown = Duration::from_secs(HW_ALERT_COOLDOWN_SEC);
+        let cooldown = Duration::from_secs(self.config.hw_alert_cooldown_sec);
 
-        if let Some(gpu) = hw.gpu_temp {
-            let ready = self
-                .last_gpu_alert
-                .is_none_or(|t| now.duration_since(t) >= cooldown);
-            if gpu >= self.config.gpu_alert_temp && ready {
-                self.last_gpu_alert = Some(now);
-                let fallback = msg_gpu_hot(self.lang(), gpu);
-                if self.config.ai.react_to_alerts {
-                    if let Some(req) = self.try_build_ambient_ai(
-                        AiTrigger::GpuHot { temp_c: gpu },
-                        fallback.clone(),
-                        Mood::Angry,
-                        7,
-                        false,
-                    ) {
-                        return StateOutcome {
-                            ai_request: Some(req),
-                            ..Default::default()
-                        };
+        if self.config.hw_gpu_alert {
+            if let Some(gpu) = hw.gpu_temp {
+                let ready = self
+                    .last_gpu_alert
+                    .is_none_or(|t| now.duration_since(t) >= cooldown);
+                if gpu >= self.config.gpu_alert_temp && ready {
+                    self.last_gpu_alert = Some(now);
+                    let fallback = msg_gpu_hot(self.lang(), gpu);
+                    if self.config.ai.react_to_alerts {
+                        if let Some(req) = self.try_build_ambient_ai(
+                            AiTrigger::GpuHot { temp_c: gpu },
+                            fallback.clone(),
+                            Mood::Angry,
+                            7,
+                            false,
+                        ) {
+                            return StateOutcome {
+                                ai_request: Some(req),
+                                ..Default::default()
+                            };
+                        }
                     }
+                    return self.show_message_inner(fallback, Mood::Angry, 7, false);
                 }
-                return self.show_message_inner(fallback, Mood::Angry, 7, false);
             }
         }
 
-        if let Some(ram) = hw.ram_pct {
-            let ready = self
-                .last_ram_alert
-                .is_none_or(|t| now.duration_since(t) >= cooldown);
-            if ram >= self.config.ram_alert_pct && ready {
-                self.last_ram_alert = Some(now);
-                let fallback = msg_ram_high(self.lang(), ram);
-                if self.config.ai.react_to_alerts {
-                    if let Some(req) = self.try_build_ambient_ai(
-                        AiTrigger::RamHigh { ram_pct: ram },
-                        fallback.clone(),
-                        Mood::Sweat,
-                        7,
-                        false,
-                    ) {
-                        return StateOutcome {
-                            ai_request: Some(req),
-                            ..Default::default()
-                        };
+        if self.config.hw_ram_alert {
+            if let Some(ram) = hw.ram_pct {
+                let ready = self
+                    .last_ram_alert
+                    .is_none_or(|t| now.duration_since(t) >= cooldown);
+                if ram >= self.config.ram_alert_pct && ready {
+                    self.last_ram_alert = Some(now);
+                    let fallback = msg_ram_high(self.lang(), ram);
+                    if self.config.ai.react_to_alerts {
+                        if let Some(req) = self.try_build_ambient_ai(
+                            AiTrigger::RamHigh { ram_pct: ram },
+                            fallback.clone(),
+                            Mood::Sweat,
+                            7,
+                            false,
+                        ) {
+                            return StateOutcome {
+                                ai_request: Some(req),
+                                ..Default::default()
+                            };
+                        }
                     }
+                    return self.show_message_inner(fallback, Mood::Sweat, 7, false);
                 }
-                return self.show_message_inner(fallback, Mood::Sweat, 7, false);
             }
         }
 

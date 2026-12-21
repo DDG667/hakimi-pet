@@ -61,6 +61,10 @@ pub struct AppConfig {
     pub late_night_care: bool,
     pub animations: bool,
     pub hw_monitor: bool,
+    pub hw_poll_sec: u64,
+    pub hw_alert_cooldown_sec: u64,
+    pub hw_gpu_alert: bool,
+    pub hw_ram_alert: bool,
     pub custom_quips: Vec<String>,
     #[serde(default)]
     pub ai: AiConfig,
@@ -925,6 +929,10 @@ impl Default for AppConfig {
             late_night_care: true,
             animations: true,
             hw_monitor: true,
+            hw_poll_sec: 20,
+            hw_alert_cooldown_sec: HW_ALERT_COOLDOWN_SEC,
+            hw_gpu_alert: true,
+            hw_ram_alert: true,
             custom_quips: Vec::new(),
             ai: AiConfig::default(),
         }
@@ -940,6 +948,8 @@ impl AppConfig {
         self.idle_sleep_sec = self.idle_sleep_sec.clamp(30, 3600);
         self.gpu_alert_temp = self.gpu_alert_temp.clamp(55, 105);
         self.ram_alert_pct = self.ram_alert_pct.clamp(50, 99);
+        self.hw_poll_sec = self.hw_poll_sec.clamp(5, 120);
+        self.hw_alert_cooldown_sec = self.hw_alert_cooldown_sec.clamp(60, 3600);
         self.pomodoro_mins = self.pomodoro_mins.clamp(1, 120);
         self.ai.clamp();
     }
@@ -1655,6 +1665,10 @@ mod tests {
             late_night_care: true,
             animations: true,
             hw_monitor: true,
+            hw_poll_sec: 1,
+            hw_alert_cooldown_sec: 99999,
+            hw_gpu_alert: true,
+            hw_ram_alert: false,
             custom_quips: vec!["测试自定义台词，喵~".to_string()],
             ai: AiConfig {
                 enabled: true,

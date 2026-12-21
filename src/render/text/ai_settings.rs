@@ -1,6 +1,6 @@
 use super::primitives::{
-    begin_card_pixmap, draw_buffer_glyphs, draw_circle, draw_filled_rounded, draw_m3_switch,
-    draw_rounded_box, scaled_rect, RoundRect,
+    begin_card_pixmap, draw_buffer_glyphs, draw_filled_rounded, draw_m3_switch, draw_rounded_box,
+    scaled_rect, RoundRect,
 };
 use super::{CachedGraphic, CachedMenu, MenuHitTarget, MenuRenderInput, TextRenderer, SHADOW_PAD};
 use crate::core::config::{
@@ -527,98 +527,27 @@ impl TextRenderer {
             (
                 ui.slider_ai_cooldown,
                 format!("{}s", ai.cooldown_sec),
-                ((ai.cooldown_sec as f32) - 10.0) / 290.0,
+                ((ai.cooldown_sec as f32) - 10.0) / 590.0,
                 SliderKind::AiCooldown,
             ),
         ];
         for (i, (label, val_txt, ratio, kind)) in ai_sliders.iter().enumerate() {
             let sy = cur_y + (i as f32) * (slider_h + gap);
-            let bg = if input.hovered_idx == Some(idx_counter) {
-                col(theme::SURFACE_TONAL_HOVER)
-            } else {
-                col(theme::SURFACE_TONAL)
-            };
-            draw_filled_rounded(&mut pixmap, x0, sy, inner_w, slider_h, 14.0 * scale, bg);
-            let (lb, _, _) = self.shape_text(
+            self.draw_menu_slider_row(
+                &mut pixmap,
+                &mut targets,
+                &mut idx_counter,
+                input.hovered_idx,
+                x0,
+                sy,
+                inner_w,
+                slider_h,
+                scale,
                 label,
-                11.0 * scale,
-                15.0 * scale,
-                inner_w - 64.0 * scale,
-                Weight::MEDIUM,
-            );
-            draw_buffer_glyphs(
-                &mut self.font_system,
-                &mut self.swash_cache,
-                &lb,
-                &mut pixmap,
-                x0 + 12.0 * scale,
-                sy + 5.5 * scale,
-                theme::TEXT_PRIMARY,
-            );
-            let (vb, vw, _) = self.shape_text(
                 val_txt,
-                11.0 * scale,
-                15.0 * scale,
-                56.0 * scale,
-                Weight::BOLD,
+                *ratio,
+                *kind,
             );
-            draw_buffer_glyphs(
-                &mut self.font_system,
-                &mut self.swash_cache,
-                &vb,
-                &mut pixmap,
-                x0 + inner_w - 12.0 * scale - vw,
-                sy + 5.5 * scale,
-                [125, 207, 255],
-            );
-
-            let track_x = x0 + 14.0 * scale;
-            let track_w = inner_w - 28.0 * scale;
-            let track_y = sy + 28.5 * scale;
-            let track_h = 7.0 * scale;
-            draw_filled_rounded(
-                &mut pixmap,
-                track_x,
-                track_y,
-                track_w,
-                track_h,
-                3.5 * scale,
-                col(theme::SLIDER_TRACK_BG),
-            );
-            let r = ratio.clamp(0.0, 1.0);
-            let active_w = (track_w * r).max(track_h);
-            draw_filled_rounded(
-                &mut pixmap,
-                track_x,
-                track_y,
-                active_w,
-                track_h,
-                3.5 * scale,
-                col(theme::SLIDER_TRACK_ACTIVE),
-            );
-            let thumb_x = track_x + track_w * r;
-            let thumb_y = track_y + track_h * 0.5;
-            draw_circle(
-                &mut pixmap,
-                thumb_x,
-                thumb_y,
-                7.5 * scale,
-                col(theme::PRIMARY),
-            );
-            draw_circle(
-                &mut pixmap,
-                thumb_x,
-                thumb_y,
-                5.2 * scale,
-                col(theme::SLIDER_THUMB),
-            );
-
-            targets.push(MenuHitTarget::Slider {
-                rect: scaled_rect(x0, sy, inner_w, slider_h, scale),
-                track_rect: scaled_rect(track_x, sy + 18.0 * scale, track_w, 24.0 * scale, scale),
-                kind: *kind,
-            });
-            idx_counter += 1;
         }
         cur_y += slider_h * 2.0 + gap + 8.0 * scale;
 

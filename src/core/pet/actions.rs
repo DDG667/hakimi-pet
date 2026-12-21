@@ -355,6 +355,12 @@ impl PetState {
             SliderKind::Scale => (self.config.scale - 0.6) / (1.8 - 0.6),
             SliderKind::NormalOpacity => (self.config.normal_opacity - 0.40) / (1.0 - 0.40),
             SliderKind::StealthOpacity => (self.config.stealth_opacity - 0.15) / (0.70 - 0.15),
+            SliderKind::GpuAlertTemp => ((self.config.gpu_alert_temp as f32) - 55.0) / 50.0,
+            SliderKind::RamAlertPct => ((self.config.ram_alert_pct as f32) - 50.0) / 49.0,
+            SliderKind::HwPollSec => ((self.config.hw_poll_sec as f32) - 5.0) / 115.0,
+            SliderKind::HwAlertCooldown => {
+                ((self.config.hw_alert_cooldown_sec as f32) - 60.0) / 3540.0
+            }
             SliderKind::AiPokeChance => self.config.ai.poke_chance,
             SliderKind::AiCooldown => ((self.config.ai.cooldown_sec as f32) - 10.0) / 590.0,
         }
@@ -372,6 +378,20 @@ impl PetState {
             }
             SliderKind::StealthOpacity => {
                 self.config.stealth_opacity = 0.15 + r * (0.70 - 0.15);
+            }
+            SliderKind::GpuAlertTemp => {
+                self.config.gpu_alert_temp = (55.0 + r * 50.0).round() as i32;
+            }
+            SliderKind::RamAlertPct => {
+                self.config.ram_alert_pct = (50.0 + r * 49.0).round() as u8;
+            }
+            SliderKind::HwPollSec => {
+                self.config.hw_poll_sec =
+                    (((5.0 + r * 115.0) / 5.0).round() as u64 * 5).clamp(5, 120);
+            }
+            SliderKind::HwAlertCooldown => {
+                self.config.hw_alert_cooldown_sec =
+                    (((60.0 + r * 3540.0) / 60.0).round() as u64 * 60).clamp(60, 3600);
             }
             SliderKind::AiPokeChance => {
                 self.config.ai.poke_chance = (r * 20.0).round() / 20.0;
@@ -413,6 +433,15 @@ impl PetState {
         match action {
             MenuAction::OpenSettings => {
                 self.menu_page = MenuPage::Settings;
+                self.menu_hover = None;
+                self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::OpenHwSettings => {
+                self.menu_page = MenuPage::HwSettings;
                 self.menu_hover = None;
                 self.active_slider = None;
                 return StateOutcome {
@@ -628,6 +657,37 @@ impl PetState {
                 if !self.config.hw_monitor {
                     self.hw_status = crate::platform::HwStatus::default();
                 }
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ToggleHwGpuAlert => {
+                self.config.hw_gpu_alert = !self.config.hw_gpu_alert;
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ToggleHwRamAlert => {
+                self.config.hw_ram_alert = !self.config.hw_ram_alert;
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ResetHwConfig => {
+                let def = AppConfig::default();
+                self.config.hw_monitor = def.hw_monitor;
+                self.config.gpu_alert_temp = def.gpu_alert_temp;
+                self.config.ram_alert_pct = def.ram_alert_pct;
+                self.config.hw_poll_sec = def.hw_poll_sec;
+                self.config.hw_alert_cooldown_sec = def.hw_alert_cooldown_sec;
+                self.config.hw_gpu_alert = def.hw_gpu_alert;
+                self.config.hw_ram_alert = def.hw_ram_alert;
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,

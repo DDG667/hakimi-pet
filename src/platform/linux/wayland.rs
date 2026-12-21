@@ -135,6 +135,7 @@ struct App {
 
     pet: PetState,
     hw_monitor_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hw_poll_sec: std::sync::Arc<std::sync::atomic::AtomicU64>,
     renderer: Renderer,
     scale: f64,
     int_scale: i32,
@@ -285,7 +286,10 @@ pub fn run_daemon() -> Result<(), String> {
 
     let hw_monitor_enabled =
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(pet.config.hw_monitor));
+    let hw_poll_sec =
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(pet.config.hw_poll_sec));
     let hw_enabled_bg = std::sync::Arc::clone(&hw_monitor_enabled);
+    let hw_poll_bg = std::sync::Arc::clone(&hw_poll_sec);
     let hw_tx = msg_tx.clone();
     std::thread::Builder::new()
         .name("hakimi-hwmon".to_string())
@@ -294,18 +298,24 @@ pub fn run_daemon() -> Result<(), String> {
             loop {
                 if !hw_enabled_bg.load(std::sync::atomic::Ordering::Relaxed) {
                     mon = None;
-                    std::thread::sleep(Duration::from_secs(2));
+                    std::thread::sleep(Duration::from_secs(1));
                     continue;
                 }
                 let hw = mon.get_or_insert_with(LinuxSysMon::new).query();
                 if hw_tx.send(LoopMsg::HwUpdated(hw)).is_err() {
                     break;
                 }
-                for _ in 0..10 {
-                    std::thread::sleep(Duration::from_secs(2));
-                    if !hw_enabled_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut waited = 0u64;
+                loop {
+                    let target = hw_poll_bg
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .clamp(5, 120);
+                    if waited >= target || !hw_enabled_bg.load(std::sync::atomic::Ordering::Relaxed)
+                    {
                         break;
                     }
+                    std::thread::sleep(Duration::from_secs(1));
+                    waited += 1;
                 }
             }
         })
@@ -367,6 +377,7 @@ pub fn run_daemon() -> Result<(), String> {
         active_output: None,
         pet,
         hw_monitor_enabled,
+        hw_poll_sec,
         renderer,
         scale: 1.0,
         int_scale: 1,
@@ -500,6 +511,10 @@ impl App {
         }
         self.hw_monitor_enabled.store(
             self.pet.config.hw_monitor,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.hw_poll_sec.store(
+            self.pet.config.hw_poll_sec,
             std::sync::atomic::Ordering::Relaxed,
         );
         if out.save_config {
@@ -1442,10 +1457,7 @@ impl PointerHandler for App {
                                     Timer::from_duration(Duration::from_millis(LONG_PRESS_MS)),
                                     |_, _, app| {
                                         app.long_press_token = None;
-                                        if app.left_pressed
-                                            && !app.moved_too_far
-                                            && !app.pet.dragging
-                                        {
+                                        if app.left_pressed && !app.pet.dragging {
                                             if let Some(lay) = app.last_layout.as_ref() {
                                                 app.grab_avatar_rel = (
                                                     app.pointer_pos.0 - lay.avatar_rect.x as f64,

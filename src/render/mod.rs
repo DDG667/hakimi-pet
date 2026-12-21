@@ -407,11 +407,20 @@ mod tests {
             pet.config.language = lang_code.to_string();
             pet.menu_page = MenuPage::Settings;
             let settings_frame = renderer.compute_frame_layout(&pet, 1.6);
-            assert_eq!(settings_frame.menu_targets.len(), 14);
+            assert_eq!(settings_frame.menu_targets.len(), 15);
             let s_rgba = renderer.render_frame(&pet, &settings_frame, 1.6, 0);
             assert_eq!(
                 s_rgba.len(),
                 (settings_frame.phys_w * settings_frame.phys_h * 4) as usize
+            );
+
+            pet.menu_page = MenuPage::HwSettings;
+            let hw_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert_eq!(hw_frame.menu_targets.len(), 9);
+            let hw_rgba = renderer.render_frame(&pet, &hw_frame, 1.6, 0);
+            assert_eq!(
+                hw_rgba.len(),
+                (hw_frame.phys_w * hw_frame.phys_h * 4) as usize
             );
 
             pet.menu_page = MenuPage::About;

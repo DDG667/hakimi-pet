@@ -967,3 +967,55 @@ fn audit_state_guards_drag_save_pomodoro_defer_and_loading_reset() {
     );
     assert!(out_artist.needs_redraw);
 }
+
+#[test]
+fn hw_settings_page_sliders_toggles_and_reset_work() {
+    let mut pet = PetState::new(16, 12, false, AppConfig::default());
+    pet.right_click();
+    let out = pet.execute_menu_action(MenuAction::OpenHwSettings);
+    assert!(out.needs_redraw);
+    assert_eq!(pet.menu_page, MenuPage::HwSettings);
+
+    pet.apply_slider_value(SliderKind::GpuAlertTemp, 0.5);
+    assert_eq!(pet.config.gpu_alert_temp, 80);
+    pet.apply_slider_value(SliderKind::GpuAlertTemp, 1.0);
+    assert_eq!(pet.config.gpu_alert_temp, 105);
+
+    pet.apply_slider_value(SliderKind::RamAlertPct, 0.0);
+    assert_eq!(pet.config.ram_alert_pct, 50);
+
+    pet.apply_slider_value(SliderKind::HwPollSec, 0.0);
+    assert_eq!(pet.config.hw_poll_sec, 5);
+    pet.apply_slider_value(SliderKind::HwPollSec, 1.0);
+    assert_eq!(pet.config.hw_poll_sec, 120);
+
+    pet.apply_slider_value(SliderKind::HwAlertCooldown, 0.0);
+    assert_eq!(pet.config.hw_alert_cooldown_sec, 60);
+
+    // Turning off GPU/RAM alerts suppresses high-load popups even when threshold is exceeded
+    pet.execute_menu_action(MenuAction::ToggleHwGpuAlert);
+    pet.execute_menu_action(MenuAction::ToggleHwRamAlert);
+    assert!(!pet.config.hw_gpu_alert);
+    assert!(!pet.config.hw_ram_alert);
+    let suppressed = pet.on_hw_updated(crate::platform::HwStatus {
+        gpu_temp: Some(110),
+        cpu_temp: Some(90),
+        ram_pct: Some(99),
+        dgpu_asleep: false,
+    });
+    assert!(!suppressed.needs_redraw);
+    assert!(pet.bubble.is_none());
+
+    // ResetHwConfig restores all hardware defaults without touching unrelated settings
+    pet.config.scale = 1.5;
+    let rst = pet.execute_menu_action(MenuAction::ResetHwConfig);
+    assert!(rst.save_config);
+    assert!(pet.config.hw_monitor);
+    assert_eq!(pet.config.gpu_alert_temp, 80);
+    assert_eq!(pet.config.ram_alert_pct, 90);
+    assert_eq!(pet.config.hw_poll_sec, 20);
+    assert_eq!(pet.config.hw_alert_cooldown_sec, 600);
+    assert!(pet.config.hw_gpu_alert);
+    assert!(pet.config.hw_ram_alert);
+    assert!((pet.config.scale - 1.5).abs() < 0.01);
+}

@@ -7,8 +7,8 @@
 融合 **Tokyo Night Storm + Material 3 Expressive 现代控制中心**，支持 **18 种心情 / 20 套立绘随机切换**、**180Hz 丝滑拖动**、**全栈媒体联动** 与 **Zsh / PowerShell 智能终端排错吐槽**。
 
 <p>
-  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.8">
-    <img src="https://img.shields.io/badge/Release-v0.5.8-7aa2f7?style=for-the-badge" alt="Release v0.5.8" />
+  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.9">
+    <img src="https://img.shields.io/badge/Release-v0.5.9-7aa2f7?style=for-the-badge" alt="Release v0.5.9" />
   </a>
   <a href="https://github.com/DDG667/hakimi-pet/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/DDG667/hakimi-pet/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
@@ -41,7 +41,7 @@
   - **支持拖动惯性倾斜**、切表情 Q 弹缩放、听歌节拍晃动及带指向小尾巴的淡入淡出气泡；**永不抢占当前窗口键盘焦点**，可见区域之外完全点击穿透。
 - **Tokyo Night Storm + Material 3 双页右键控制中心**：
   - **快捷面板**：顶部实时 GPU/CPU 温度、内存与番茄钟胶囊 + 2×2 快捷瓷贴（透明打盹 / 随机动作 / 番茄钟 / 偏好设置）+ 终端吐槽开关 + 归位 / 下班按钮。
-  - **设置页**：一键切换四语（`简体中文` / `繁體中文` / `English` / `日本語`），实时拖动或滚轮微调**缩放尺寸（0.6x–1.8x）**、**正常透明度**与**打盹透明度**，开关**全屏自动隐身**、**切歌播报**、**深夜催睡提醒**、**微动效**与**硬件监控**，并内置 **关于（About）** 页（展示作者、仓库、当前版本与一键 GitHub 检测更新），即时原子写入 `config.toml`。
+  - **设置页**：一键切换四语（`简体中文` / `繁體中文` / `English` / `日本語`），实时拖动或滚轮微调**缩放尺寸（0.6x–1.8x）**、**正常透明度**与**打盹透明度**，开关**全屏自动隐身**、**切歌播报**、**深夜催睡提醒**、**微动效**，并内置**硬件负载监控**（独立子页可调 GPU/内存阈值、采集间隔、预警冷却与独立提醒开关），并内置 **关于（About）** 页（展示作者、仓库、当前版本与一键 GitHub 检测更新），即时原子写入 `config.toml`。
 - **全屏自动隐身 & 全栈媒体/硬件感知**：
   - Linux 通过 `zwlr_foreign_toplevel_manager_v1` 监听全屏游戏/视频，自动彻底隐藏并释放输入区域，退出全屏无感恢复。
   - Linux 联合监听 **D-Bus MPRIS** 与 **PipeWire/PulseAudio（`pactl subscribe` + `pw-dump` 兜底，自动过滤游戏音效与非媒体流）**，Windows 联合监听 **WinRT SMTC + WASAPI 活动音频会话（按媒体播放器/浏览器白名单过滤）**——`mpv` 等无 MPRIS/SMTC 的播放器也能自动戴耳机切入 `music` 摇摆，听歌时戳桌宠还有专属音乐互动语录。
@@ -241,6 +241,10 @@ media_toast = true          # 切歌时弹出气泡播报
 late_night_care = true      # 深夜 00:30-05:00 催睡提醒
 animations = true           # 弹性微动效（切动作 Q 弹 / 摇摆 / 气泡渐隐）
 hw_monitor = true           # 开启 CPU/GPU/内存硬件监控与高温高占用预警
+hw_poll_sec = 20            # 硬件采集间隔（秒）: 5 ~ 120
+hw_alert_cooldown_sec = 600 # 高温/高内存预警冷却（秒）: 60 ~ 3600
+hw_gpu_alert = true         # 开启 GPU 高温弹窗预警
+hw_ram_alert = true         # 开启内存高占用弹窗预警
 custom_quips = []           # 自定义戳宠随机台词数组，例如 ["写完代码喝口水，喵~"]
 
 [ai]
@@ -274,6 +278,7 @@ react_to_late_night = true              # 允许深夜关怀触发 AI
 ```text
 hakimi-pet/
 ├── src/
+│   ├── cli/         # CLI 子命令拆分 (config_cmd.rs / ai_cmd.rs) 与管道 stdin 处理
 │   ├── core/        # 状态机 (pet/)、AI 接口与记忆 (ai/)、配置 (config.rs)、i18n、IPC 协议、18 种心情与台词
 │   ├── render/      # tiny-skia + 精简 cosmic-text 渲染器 (text/)、懒加载立绘缓存、Tokyo Night M3 卡片
 │   └── platform/

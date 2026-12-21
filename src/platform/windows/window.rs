@@ -84,6 +84,7 @@ struct WinApp {
     taskbar_created_msg: u32,
     last_tray_toggle: Option<Instant>,
     hw_query_in_flight: Arc<AtomicBool>,
+    last_hw_poll_sec: u64,
     pet: PetState,
     renderer: Renderer,
     scale: f64,
@@ -280,6 +281,7 @@ pub fn run_daemon() -> Result<(), String> {
         taskbar_created_msg,
         last_tray_toggle: None,
         hw_query_in_flight: Arc::new(AtomicBool::new(false)),
+        last_hw_poll_sec: pet.config.hw_poll_sec,
         pet,
         renderer: Renderer::new_with_lang(lang),
         scale: 1.0,
@@ -323,7 +325,7 @@ pub fn run_daemon() -> Result<(), String> {
         return Err("CreateWindowExW failed".to_string());
     }
     hwnd_slot.store(hwnd as isize, Ordering::SeqCst);
-    let (tray_tip, init_anim_ms, init_hw) = {
+    let (tray_tip, init_anim_ms, init_hw, init_hw_poll_ms) = {
         let mut app = app_cell.borrow_mut();
         app.hwnd = hwnd;
         app.ready = true;
@@ -335,6 +337,7 @@ pub fn run_daemon() -> Result<(), String> {
             msg_tray_tip(app.pet.lang()),
             app.pet.next_animation_delay().as_millis() as u32,
             app.pet.config.hw_monitor,
+            (app.pet.config.hw_poll_sec.clamp(5, 120) * 1000) as u32,
         )
     };
     add_tray_icon(hwnd, tray_tip);
@@ -346,7 +349,7 @@ pub fn run_daemon() -> Result<(), String> {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(hwnd, TIMER_ANIM, init_anim_ms, None);
         SetTimer(hwnd, TIMER_IDLE, 14_000, None);
-        SetTimer(hwnd, TIMER_HW, 20_000, None);
+        SetTimer(hwnd, TIMER_HW, init_hw_poll_ms, None);
         SetTimer(hwnd, TIMER_POMODORO, 5_000, None);
         SetTimer(hwnd, TIMER_BUBBLE, 6_000, None);
         SetTimer(hwnd, TIMER_FULLSCREEN, 1_000, None);
@@ -416,6 +419,13 @@ impl WinApp {
         }
         if let Some((r, b)) = out.save_pos {
             save_pos(r, b);
+        }
+        if self.pet.config.hw_poll_sec != self.last_hw_poll_sec {
+            self.last_hw_poll_sec = self.pet.config.hw_poll_sec;
+            let ms = (self.last_hw_poll_sec.clamp(5, 120) * 1000) as u32;
+            unsafe {
+                SetTimer(self.hwnd, TIMER_HW, ms, None);
+            }
         }
         if out.save_config {
             self.save_config_checked();
@@ -881,7 +891,7 @@ unsafe extern "system" fn wnd_proc(
             }
             TIMER_LONG_PRESS => {
                 KillTimer(hwnd, TIMER_LONG_PRESS);
-                if app.left_pressed && !app.moved_too_far && !app.pet.dragging {
+                if app.left_pressed && !app.pet.dragging {
                     app.moved_too_far = true;
                     let mut cur = POINT { x: 0, y: 0 };
                     if GetCursorPos(&mut cur) != 0 {
