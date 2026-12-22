@@ -254,6 +254,7 @@ pub fn run_daemon() -> Result<(), String> {
 
     let saved = load_saved_pos();
     let config = load_config();
+    crate::core::config::warn_once_if_insecure_http_key(&config.ai);
     let work_area = get_work_area();
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
     pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
@@ -431,6 +432,7 @@ impl WinApp {
             self.save_config_checked();
         }
         if out.reload_ai_memory {
+            crate::core::config::warn_once_if_insecure_http_key(&self.pet.config.ai);
             let (amb_max_chars, amb_max_summary, amb_ratio) =
                 self.pet.config.ai.effective_context_limits("ambient");
             let gen = memory_generation("ambient");
@@ -891,7 +893,12 @@ unsafe extern "system" fn wnd_proc(
             }
             TIMER_LONG_PRESS => {
                 KillTimer(hwnd, TIMER_LONG_PRESS);
-                if app.left_pressed && !app.pet.dragging {
+                if PetState::can_enter_long_press_drag(
+                    app.left_pressed,
+                    app.moved_too_far,
+                    app.pet.dragging,
+                    app.pet.is_hidden(),
+                ) {
                     app.moved_too_far = true;
                     let mut cur = POINT { x: 0, y: 0 };
                     if GetCursorPos(&mut cur) != 0 {
@@ -924,6 +931,9 @@ unsafe extern "system" fn wnd_proc(
             1
         }
         WM_LBUTTONDOWN => {
+            if app.pet.is_hidden() {
+                return 0;
+            }
             if app.pet.menu_open {
                 enum WinHit {
                     Action(MenuAction),
@@ -1065,11 +1075,17 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_RBUTTONDOWN => {
+            if app.pet.is_hidden() {
+                return 0;
+            }
             let out = app.pet.right_click();
             app.apply_outcome(out);
             0
         }
         WM_MBUTTONDOWN => {
+            if app.pet.is_hidden() {
+                return 0;
+            }
             if !app.pet.stealth {
                 let out = app.pet.hide_bubble();
                 app.apply_outcome(out);

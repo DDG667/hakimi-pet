@@ -51,6 +51,15 @@ impl PetState {
         }
     }
 
+    pub const fn can_enter_long_press_drag(
+        left_pressed: bool,
+        moved_too_far: bool,
+        dragging: bool,
+        hidden: bool,
+    ) -> bool {
+        left_pressed && !moved_too_far && !dragging && !hidden
+    }
+
     pub fn enter_drag(&mut self) -> StateOutcome {
         let mut out = StateOutcome::default();
         if self.dragging {

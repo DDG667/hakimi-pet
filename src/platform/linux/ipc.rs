@@ -7,8 +7,12 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+
+const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
+const MAX_CONCURRENT_IPC_WORKERS: usize = 8;
 
 pub struct PidLock {
     file: File,
@@ -68,6 +72,9 @@ where
         UnixListener::bind(&sock).map_err(|e| format!("failed to bind {}: {e}", sock.display()))?;
     let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
 
+    let on_event = Arc::new(Mutex::new(on_event));
+    let active_workers = Arc::new(AtomicUsize::new(0));
+
     std::thread::Builder::new()
         .name("hakimi-ipc".to_string())
         .spawn(move || {
@@ -76,48 +83,72 @@ where
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
-                let deadline = Instant::now() + Duration::from_millis(600);
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-
-                let mut buf = [0u8; 16384];
-                let mut total = Vec::new();
-                while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
-                    if rem.is_zero() {
-                        break;
-                    }
-                    let _ = stream.set_read_timeout(Some(rem));
-                    match stream.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            total.extend_from_slice(&buf[..n]);
-                            if total.len() >= 16384 || total.contains(&b'\n') {
-                                break;
+                if active_workers.load(Ordering::Relaxed) >= MAX_CONCURRENT_IPC_WORKERS {
+                    continue;
+                }
+                active_workers.fetch_add(1, Ordering::Relaxed);
+                let workers = Arc::clone(&active_workers);
+                let cb = Arc::clone(&on_event);
+                let spawned = std::thread::Builder::new()
+                    .name("hakimi-ipc-req".to_string())
+                    .spawn(move || {
+                        struct WorkerGuard(Arc<AtomicUsize>);
+                        impl Drop for WorkerGuard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::Relaxed);
                             }
                         }
-                        Err(_) => break,
-                    }
-                }
-                let raw = String::from_utf8_lossy(&total);
-                let Ok(req) = IpcRequest::parse_json(&raw) else {
-                    continue;
-                };
+                        let _guard = WorkerGuard(workers);
 
-                if req.expects_reply() {
-                    let (reply_tx, reply_rx) = mpsc::channel();
-                    on_event(IpcEvent::Request {
-                        req,
-                        reply_tx: Some(reply_tx),
+                        let deadline = Instant::now() + Duration::from_millis(600);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+
+                        let mut buf = [0u8; 8192];
+                        let mut total = Vec::new();
+                        while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                            if rem.is_zero() || total.len() >= MAX_IPC_FRAME_BYTES {
+                                break;
+                            }
+                            let _ = stream.set_read_timeout(Some(rem));
+                            let want = buf.len().min(MAX_IPC_FRAME_BYTES - total.len());
+                            match stream.read(&mut buf[..want]) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    total.extend_from_slice(&buf[..n]);
+                                    if total.contains(&b'\n') {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let raw = String::from_utf8_lossy(&total);
+                        let Ok(req) = IpcRequest::parse_json(&raw) else {
+                            return;
+                        };
+
+                        if req.expects_reply() {
+                            let (reply_tx, reply_rx) = mpsc::channel();
+                            if let Ok(f) = cb.lock() {
+                                f(IpcEvent::Request {
+                                    req,
+                                    reply_tx: Some(reply_tx),
+                                });
+                            }
+                            if let Ok(reply) = reply_rx.recv_timeout(Duration::from_millis(800)) {
+                                let _ = stream.write_all(reply.as_bytes());
+                                let _ = stream.write_all(b"\n");
+                            }
+                        } else if let Ok(f) = cb.lock() {
+                            f(IpcEvent::Request {
+                                req,
+                                reply_tx: None,
+                            });
+                        }
                     });
-                    if let Ok(reply) = reply_rx.recv_timeout(Duration::from_millis(800)) {
-                        let _ = stream.write_all(reply.as_bytes());
-                        let _ = stream.write_all(b"\n");
-                    }
-                } else {
-                    on_event(IpcEvent::Request {
-                        req,
-                        reply_tx: None,
-                    });
+                if spawned.is_err() {
+                    active_workers.fetch_sub(1, Ordering::Relaxed);
                 }
             }
         })
@@ -148,6 +179,7 @@ pub fn send_ipc(req: &IpcRequest) -> Result<Option<String>, String> {
     if req.expects_reply() {
         let mut resp = String::new();
         stream
+            .take(MAX_IPC_FRAME_BYTES as u64)
             .read_to_string(&mut resp)
             .map_err(|e| format!("IPC read error: {e}"))?;
         Ok(Some(resp.trim().to_string()))

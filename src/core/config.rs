@@ -1039,6 +1039,30 @@ pub fn config_path() -> PathBuf {
 
 static CONFIG_PARSE_FAILED: AtomicBool = AtomicBool::new(false);
 
+pub fn format_insecure_http_key_warning(cfg: &AiConfig) -> Option<String> {
+    if cfg.is_remote_plaintext_http() && cfg.resolved_api_key().is_some() {
+        Some(format!(
+            "[hakimi-pet] warning: sending API key over plaintext http:// endpoint ({})",
+            redact_url_secrets(cfg.base_url.trim())
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn warn_once_if_insecure_http_key(cfg: &AiConfig) {
+    let Some(msg) = format_insecure_http_key_warning(cfg) else {
+        return;
+    };
+    static WARNED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let set = WARNED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let key = redact_url_secrets(cfg.base_url.trim());
+    let should_warn = set.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    if should_warn {
+        eprintln!("{msg}");
+    }
+}
+
 pub fn is_config_write_protected() -> bool {
     CONFIG_PARSE_FAILED.load(Ordering::Acquire)
 }
@@ -1932,5 +1956,30 @@ mod tests {
         assert!(save_config(&AppConfig::default()).is_err());
         clear_config_write_protection();
         assert!(!is_config_write_protected());
+    }
+
+    #[test]
+    fn insecure_http_key_warning_redacts_secrets_and_skips_loopback() {
+        let mut ai = AiConfig {
+            base_url: "http://user:pw@api.example.com/v1?api_key=sk-secret123#token=frag"
+                .to_string(),
+            api_key: "sk-configured".to_string(),
+            ..Default::default()
+        };
+        let warn = format_insecure_http_key_warning(&ai).expect("expected warning");
+        assert!(!warn.contains("pw"));
+        assert!(!warn.contains("sk-secret123"));
+        assert!(!warn.contains("frag"));
+        assert!(!warn.contains("sk-configured"));
+        assert!(warn.contains("***@api.example.com"));
+
+        ai.base_url = "https://api.example.com/v1".to_string();
+        assert!(format_insecure_http_key_warning(&ai).is_none());
+        ai.base_url = "http://127.0.0.1:11434/v1".to_string();
+        assert!(format_insecure_http_key_warning(&ai).is_none());
+        ai.base_url = "http://localhost:11434/v1".to_string();
+        assert!(format_insecure_http_key_warning(&ai).is_none());
+        ai.base_url = "http://[::1]:11434/v1".to_string();
+        assert!(format_insecure_http_key_warning(&ai).is_none());
     }
 }

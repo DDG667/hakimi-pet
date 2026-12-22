@@ -208,6 +208,7 @@ pub fn run_daemon() -> Result<(), String> {
 
     let saved = load_saved_pos();
     let config = load_config();
+    crate::core::config::warn_once_if_insecure_http_key(&config.ai);
     let initial_layer = if config.auto_hide_fullscreen {
         Layer::Top
     } else {
@@ -489,9 +490,14 @@ impl App {
         if self.pet.is_hidden() {
             self.left_pressed = false;
             self.moved_too_far = false;
+            self.drag_acc_x = 0.0;
+            self.drag_acc_y = 0.0;
+            self.seen_relative_motion = false;
             self.drag_pending_commit = false;
             self.drag_frame_pending = false;
             self.cancel_long_press_timer();
+            self.cancel_menu_leave_timer();
+            self.set_cursor(Shape::Default);
         }
     }
 
@@ -521,6 +527,7 @@ impl App {
             self.save_config_checked();
         }
         if out.reload_ai_memory {
+            crate::core::config::warn_once_if_insecure_http_key(&self.pet.config.ai);
             let (amb_max_chars, amb_max_summary, amb_ratio) =
                 self.pet.config.ai.effective_context_limits("ambient");
             let gen = memory_generation("ambient");
@@ -660,6 +667,7 @@ impl App {
         if self.pet.pomodoro_end.is_some() && !self.pomodoro_fast {
             self.schedule_pomodoro_timer(Duration::from_secs(1));
         }
+        self.sync_hidden_pointer_state();
         if out.needs_redraw {
             self.dirty = true;
             self.schedule_anim_timer();
@@ -1225,7 +1233,7 @@ impl RelativePointerHandler for App {
         _pointer: &wl_pointer::WlPointer,
         event: RelativeMotionEvent,
     ) {
-        if !self.pet.dragging {
+        if !self.pet.dragging || self.pet.is_hidden() {
             return;
         }
         self.seen_relative_motion = true;
@@ -1301,6 +1309,10 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Motion { .. } => {
+                    if self.pet.is_hidden() {
+                        self.sync_hidden_pointer_state();
+                        continue;
+                    }
                     self.pointer_pos = ev.position;
                     let (mx, my) = ev.position;
 
@@ -1375,6 +1387,10 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Press { button, .. } => {
+                    if self.pet.is_hidden() {
+                        self.sync_hidden_pointer_state();
+                        continue;
+                    }
                     let (px, py) = ev.position;
                     self.pointer_pos = ev.position;
 
@@ -1457,7 +1473,12 @@ impl PointerHandler for App {
                                     Timer::from_duration(Duration::from_millis(LONG_PRESS_MS)),
                                     |_, _, app| {
                                         app.long_press_token = None;
-                                        if app.left_pressed && !app.pet.dragging {
+                                        if PetState::can_enter_long_press_drag(
+                                            app.left_pressed,
+                                            app.moved_too_far,
+                                            app.pet.dragging,
+                                            app.pet.is_hidden(),
+                                        ) {
                                             if let Some(lay) = app.last_layout.as_ref() {
                                                 app.grab_avatar_rel = (
                                                     app.pointer_pos.0 - lay.avatar_rect.x as f64,
@@ -1494,6 +1515,10 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button, .. } => {
                     if button == BTN_LEFT {
+                        if self.pet.is_hidden() {
+                            self.sync_hidden_pointer_state();
+                            continue;
+                        }
                         if self.pet.active_slider.take().is_some() {
                             self.save_config_checked();
                             continue;
@@ -1522,6 +1547,9 @@ impl PointerHandler for App {
                     vertical,
                     ..
                 } => {
+                    if self.pet.is_hidden() {
+                        continue;
+                    }
                     let delta = axis_scroll_steps(vertical);
                     let h_delta = axis_scroll_steps(horizontal);
                     if delta.abs() <= 0.01 && h_delta.abs() <= 0.01 {
@@ -1714,6 +1742,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for App {
             zwlr_foreign_toplevel_manager_v1::Event::Finished => {
                 state.toplevels.clear();
                 let out = state.pet.on_fullscreen_changed(false);
+                state.sync_hidden_pointer_state();
                 state.apply_outcome(out);
             }
             _ => {}

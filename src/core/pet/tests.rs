@@ -1019,3 +1019,22 @@ fn hw_settings_page_sliders_toggles_and_reset_work() {
     assert!(pet.config.hw_ram_alert);
     assert!((pet.config.scale - 1.5).abs() < 0.01);
 }
+
+#[test]
+fn long_press_drag_guard_blocks_moved_and_hidden_states() {
+    assert!(PetState::can_enter_long_press_drag(
+        true, false, false, false
+    ));
+    assert!(!PetState::can_enter_long_press_drag(
+        false, false, false, false
+    ));
+    assert!(!PetState::can_enter_long_press_drag(
+        true, true, false, false
+    ));
+    assert!(!PetState::can_enter_long_press_drag(
+        true, false, true, false
+    ));
+    assert!(!PetState::can_enter_long_press_drag(
+        true, false, false, true
+    ));
+}

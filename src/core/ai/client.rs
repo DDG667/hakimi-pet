@@ -16,7 +16,8 @@ use super::{
     AiTrigger, ChatMessage, ChatRole, DiagnoseInput, ALL_MOOD_LIST,
 };
 use crate::core::config::{
-    redact_secrets_in_text, url_matches_domain, validate_api_key, AiConfig, AiProtocol,
+    redact_secrets_in_text, url_matches_domain, validate_api_key, warn_once_if_insecure_http_key,
+    AiConfig, AiProtocol,
 };
 use crate::core::i18n::Language;
 use crate::core::mood::Mood;
@@ -25,28 +26,57 @@ use std::io::Read;
 use std::time::Duration;
 
 const MAX_AI_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ERR_BODY_BYTES: usize = 16 * 1024;
+
+pub(crate) fn read_bounded_err_body<R: Read>(reader: R, max_bytes: usize) -> (String, bool) {
+    let mut bytes = Vec::new();
+    let _ = reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes);
+    let truncated = bytes.len() > max_bytes;
+    if truncated {
+        bytes.truncate(max_bytes);
+    }
+    (String::from_utf8_lossy(&bytes).into_owned(), truncated)
+}
+
+pub(crate) fn format_status_err_body(
+    code: u16,
+    raw_body: &str,
+    truncated: bool,
+    secrets: &[&str],
+) -> String {
+    let mut detail = serde_json::from_str::<Value>(raw_body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message").or(Some(e)))
+                .or_else(|| v.get("message"))
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| sanitize_bubble(raw_body, 120));
+    if truncated && !detail.contains("[truncated]") {
+        if detail.is_empty() {
+            detail = "[truncated]".to_string();
+        } else {
+            detail.push_str(" [truncated]");
+        }
+    }
+    let safe_detail = redact_secrets_in_text(&detail, secrets);
+    if safe_detail.is_empty() {
+        format!("HTTP {code}")
+    } else {
+        format!("HTTP {code}: {safe_detail}")
+    }
+}
 
 fn format_ureq_err(err: ureq::Error, api_key: Option<&str>) -> String {
     let secrets: Vec<&str> = api_key.into_iter().collect();
     match err {
         ureq::Error::Status(code, r) => {
-            let body = r.into_string().unwrap_or_default();
-            let detail = serde_json::from_str::<Value>(&body)
-                .ok()
-                .and_then(|v| {
-                    v.get("error")
-                        .and_then(|e| e.get("message").or(Some(e)))
-                        .or_else(|| v.get("message"))
-                        .and_then(|m| m.as_str())
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| sanitize_bubble(&body, 120));
-            let safe_detail = redact_secrets_in_text(&detail, &secrets);
-            if safe_detail.is_empty() {
-                format!("HTTP {code}")
-            } else {
-                format!("HTTP {code}: {safe_detail}")
-            }
+            let (body, truncated) = read_bounded_err_body(r.into_reader(), MAX_ERR_BODY_BYTES);
+            format_status_err_body(code, &body, truncated, &secrets)
         }
         ureq::Error::Transport(t) => {
             format!(
@@ -139,6 +169,7 @@ fn call_llm(
             "AI API key is not configured (set HAKIMI_AI_API_KEY or [ai].api_key)".to_string(),
         );
     }
+    warn_once_if_insecure_http_key(cfg);
 
     let agent = build_agent(cfg);
     match proto {

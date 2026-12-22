@@ -654,3 +654,23 @@ fn normalize_detail_preserves_windows_paths_and_keyless_json_is_not_shown() {
     assert_eq!(reply.bubble, "...");
     assert!(reply.detail.is_none());
 }
+
+#[test]
+fn bounded_err_body_truncates_large_html_and_handles_invalid_utf8() {
+    let mut raw = vec![b'<'; 20_000];
+    raw.extend_from_slice(&[0xff, 0xfe]);
+    let (text, truncated) = read_bounded_err_body(raw.as_slice(), 16 * 1024);
+    assert!(truncated);
+    assert_eq!(text.len(), 16 * 1024);
+    let formatted = format_status_err_body(502, &text, truncated, &["sk-secret"]);
+    assert!(formatted.starts_with("HTTP 502:"));
+    assert!(formatted.contains("[truncated]"));
+
+    let bad_utf8: &[u8] = b"err \xff\xfe sk-secret123 https://u:p@example.com?api_key=abc";
+    let (small, small_trunc) = read_bounded_err_body(bad_utf8, 16 * 1024);
+    assert!(!small_trunc);
+    let safe = format_status_err_body(500, &small, small_trunc, &["sk-secret123"]);
+    assert!(!safe.contains("sk-secret123"));
+    assert!(!safe.contains("abc"));
+    assert!(!safe.contains("u:p@"));
+}

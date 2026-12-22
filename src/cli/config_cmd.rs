@@ -14,6 +14,33 @@ use crate::core::ipc::IpcRequest;
 use crate::platform;
 use std::process::ExitCode;
 
+#[derive(Debug, PartialEq, Eq)]
+enum KeyArgMode<'a> {
+    Stdin,
+    Interactive,
+    Help,
+    Positional(&'a str),
+}
+
+fn parse_config_ai_key_args(args: &[String]) -> Result<KeyArgMode<'_>, String> {
+    match args {
+        [] => Ok(KeyArgMode::Interactive),
+        [flag] if flag == "--stdin" => Ok(KeyArgMode::Stdin),
+        [flag] if flag == "-h" || flag == "--help" => Ok(KeyArgMode::Help),
+        [val] => {
+            if val.trim().is_empty() {
+                Err(
+                    "API key cannot be empty; usage: hakimi-pet config ai key [--stdin]"
+                        .to_string(),
+                )
+            } else {
+                Ok(KeyArgMode::Positional(val.as_str()))
+            }
+        }
+        _ => Err("too many arguments; usage: hakimi-pet config ai key [--stdin]".to_string()),
+    }
+}
+
 pub(crate) fn cmd_config(lang: Language, action: &str, args: &[String]) -> ExitCode {
     match action {
         "path" => {
@@ -414,28 +441,45 @@ pub(crate) fn cmd_config(lang: Language, action: &str, args: &[String]) -> ExitC
                     let _ = platform::send_ipc_or_ignore(&IpcRequest::ReloadConfig);
                 }
                 "key" => {
-                    let raw_key = match sub_val {
-                        Some("--stdin") => {
+                    let mode = match parse_config_ai_key_args(&args[1..]) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            eprintln!("hakimi-pet error: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    let raw_key = match mode {
+                        KeyArgMode::Help => {
+                            println!("Usage: hakimi-pet config ai key [--stdin]");
+                            println!("  (no args)   Prompt interactively with hidden input");
+                            println!("  --stdin     Read API key from stdin (max 4 KiB)");
+                            println!("  Note: prefer HAKIMI_AI_API_KEY env var for automation.");
+                            return ExitCode::SUCCESS;
+                        }
+                        KeyArgMode::Stdin => {
                             let mut buf = String::new();
-                            if let Err(e) =
-                                std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                            {
+                            if let Err(e) = std::io::Read::read_to_string(
+                                &mut std::io::Read::take(std::io::stdin(), 4096),
+                                &mut buf,
+                            ) {
                                 eprintln!("failed to read API key from stdin: {e}");
                                 return ExitCode::FAILURE;
                             }
                             buf
                         }
-                        None => match read_secret_line_hidden("Enter AI API key: ") {
-                            Ok(v) => v,
-                            Err(e) => {
-                                eprintln!("{e}");
-                                return ExitCode::FAILURE;
+                        KeyArgMode::Interactive => {
+                            match read_secret_line_hidden("Enter AI API key: ") {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    eprintln!("{e}");
+                                    return ExitCode::FAILURE;
+                                }
                             }
-                        },
-                        Some(k) => {
+                        }
+                        KeyArgMode::Positional(k) => {
                             eprintln!(
-                                    "[hakimi-pet] warning: passing API key via command line exposes it in process lists/history; prefer `hakimi-pet config ai key --stdin` or no-arg interactive prompt"
-                                );
+                                "[hakimi-pet] warning: passing API key via command line exposes it in process lists/history; prefer HAKIMI_AI_API_KEY, `hakimi-pet config ai key --stdin`, or no-arg interactive prompt"
+                            );
                             k.to_string()
                         }
                     };
@@ -473,7 +517,7 @@ pub(crate) fn cmd_config(lang: Language, action: &str, args: &[String]) -> ExitC
                 }
                 other => {
                     eprintln!(
-                            "Unknown config ai subcommand '{other}', expected: status | on | off | providers | provider <id> | format <fmt> | model <name> | url <base_url> | key <key> | memory <subcmd> | test"
+                            "Unknown config ai subcommand '{other}', expected: status | on | off | providers | provider <id> | format <fmt> | model <name> | url <base_url> | key [--stdin] | memory <subcmd> | test"
                         );
                     return ExitCode::FAILURE;
                 }
@@ -551,5 +595,32 @@ pub(crate) fn cmd_config(lang: Language, action: &str, args: &[String]) -> ExitC
                 );
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_config_ai_key_args_enforces_boundaries() {
+        assert_eq!(parse_config_ai_key_args(&[]), Ok(KeyArgMode::Interactive));
+        assert_eq!(
+            parse_config_ai_key_args(&["--stdin".to_string()]),
+            Ok(KeyArgMode::Stdin)
+        );
+        assert_eq!(
+            parse_config_ai_key_args(&["--help".to_string()]),
+            Ok(KeyArgMode::Help)
+        );
+        assert_eq!(
+            parse_config_ai_key_args(&["sk-test".to_string()]),
+            Ok(KeyArgMode::Positional("sk-test"))
+        );
+        assert!(parse_config_ai_key_args(&["   ".to_string()]).is_err());
+        let err = parse_config_ai_key_args(&["sk-secret-1".to_string(), "extra".to_string()])
+            .unwrap_err();
+        assert!(!err.contains("sk-secret-1"));
+        assert!(!err.contains("extra"));
     }
 }

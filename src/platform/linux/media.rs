@@ -757,7 +757,7 @@ fn run_cmd_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Opti
     }
 }
 
-fn query_audio_streams() -> (bool, Option<TrackInfo>) {
+fn query_audio_streams_checked() -> (bool, Option<TrackInfo>, bool) {
     if let Some(raw) = run_cmd_with_timeout(
         "pactl",
         &["-f", "json", "list", "sink-inputs"],
@@ -768,12 +768,19 @@ fn query_audio_streams() -> (bool, Option<TrackInfo>) {
             &["-f", "json", "list", "sinks"],
             Duration::from_secs(3),
         );
-        return parse_pactl_with_sinks(&raw, sinks_raw.as_deref());
+        let (playing, track) = parse_pactl_with_sinks(&raw, sinks_raw.as_deref());
+        return (playing, track, true);
     }
     if let Some(raw) = run_cmd_with_timeout("pw-dump", &[], Duration::from_secs(3)) {
-        return parse_pw_dump_json(&raw);
+        let (playing, track) = parse_pw_dump_json(&raw);
+        return (playing, track, true);
     }
-    (false, None)
+    (false, None, false)
+}
+
+fn query_audio_streams() -> (bool, Option<TrackInfo>) {
+    let (playing, track, _) = query_audio_streams_checked();
+    (playing, track)
 }
 
 pub fn spawn_mpris_listener<F>(on_change: F)
@@ -868,6 +875,7 @@ where
                     .sender("org.freedesktop.DBus")
                     .and_then(|b| b.interface("org.freedesktop.DBus"))
                     .and_then(|b| b.member("NameOwnerChanged"))
+                    .and_then(|b| b.arg0ns("org.mpris.MediaPlayer2"))
                 {
                     let _ = dbus.add_match_rule(rule2.build());
                 }
@@ -1010,6 +1018,7 @@ where
                 h.audio_track = init.1;
             });
 
+            let mut fallback_backoff_secs = 2u64;
             loop {
                 let mut cmd = Command::new("pactl");
                 cmd.env("LC_ALL", "C")
@@ -1076,11 +1085,23 @@ where
                 std::thread::sleep(Duration::from_secs(2));
                 if need_fallback_poll {
                     // Fallback polling via pw-dump when pactl is unavailable or exits immediately
-                    let st = query_audio_streams();
-                    update_hub(&hub, &*cb, |h| {
-                        h.audio_playing = st.0;
-                        h.audio_track = st.1;
-                    });
+                    let (playing, track, ok) = query_audio_streams_checked();
+                    if ok {
+                        fallback_backoff_secs = 2;
+                        update_hub(&hub, &*cb, |h| {
+                            h.audio_playing = playing;
+                            h.audio_track = track;
+                        });
+                    } else {
+                        update_hub(&hub, &*cb, |h| {
+                            h.audio_playing = false;
+                            h.audio_track = None;
+                        });
+                        std::thread::sleep(Duration::from_secs(fallback_backoff_secs));
+                        fallback_backoff_secs = (fallback_backoff_secs * 2).min(30);
+                    }
+                } else {
+                    fallback_backoff_secs = 2;
                 }
             }
         })

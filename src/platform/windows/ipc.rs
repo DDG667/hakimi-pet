@@ -73,8 +73,12 @@ struct PipeSecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
+// SAFETY: The Win32 security descriptor allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW
+// is immutable after creation and freed once on Drop via LocalFree.
+unsafe impl Send for PipeSecurity {}
+
 impl PipeSecurity {
-    fn current_user_only() -> Option<Self> {
+    fn current_user_only() -> Result<Self, String> {
         let sddl = to_wide("D:(A;;GA;;;OW)(A;;GA;;;SY)");
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         let ok = unsafe {
@@ -86,9 +90,12 @@ impl PipeSecurity {
             )
         };
         if ok != 0 && !sd.is_null() {
-            Some(Self { sd })
+            Ok(Self { sd })
         } else {
-            None
+            let err = unsafe { GetLastError() };
+            Err(format!(
+                "failed to build IPC pipe security descriptor (error {err})"
+            ))
         }
     }
 
@@ -229,11 +236,8 @@ where
     let pipe_name = to_wide(&sock_path().to_string_lossy());
     let on_event = Arc::new(Mutex::new(on_event));
     let active_workers = Arc::new(AtomicUsize::new(0));
-    let sec = PipeSecurity::current_user_only();
-    let attrs_opt = sec.as_ref().map(PipeSecurity::as_attrs);
-    let attrs_ptr = attrs_opt
-        .as_ref()
-        .map_or(std::ptr::null(), |a| a as *const SECURITY_ATTRIBUTES);
+    let sec = PipeSecurity::current_user_only()?;
+    let attrs = sec.as_attrs();
     let first_pipe = unsafe {
         CreateNamedPipeW(
             pipe_name.as_ptr(),
@@ -243,7 +247,7 @@ where
             65536,
             65536,
             0,
-            attrs_ptr,
+            &attrs,
         )
     };
     if first_pipe == INVALID_HANDLE_VALUE {
@@ -254,11 +258,8 @@ where
     std::thread::Builder::new()
         .name("hakimi-win-ipc".to_string())
         .spawn(move || {
-            let sec = PipeSecurity::current_user_only();
-            let attrs_opt = sec.as_ref().map(PipeSecurity::as_attrs);
-            let attrs_ptr = attrs_opt
-                .as_ref()
-                .map_or(std::ptr::null(), |a| a as *const SECURITY_ATTRIBUTES);
+            let sec = sec;
+            let attrs = sec.as_attrs();
             loop {
                 let pipe = if let Some(first) = pending_pipe.take() {
                     first.0
@@ -275,7 +276,7 @@ where
                             65536,
                             65536,
                             0,
-                            attrs_ptr,
+                            &attrs,
                         )
                     }
                 };

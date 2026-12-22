@@ -174,11 +174,8 @@ fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
 }
 
 pub(crate) fn warn_if_insecure_http_key(cfg: &AiConfig) {
-    if cfg.is_remote_plaintext_http() && cfg.resolved_api_key().is_some() {
-        eprintln!(
-            "[hakimi-pet] warning: sending API key over plaintext http:// endpoint ({})",
-            cfg.base_url.trim()
-        );
+    if let Some(msg) = crate::core::config::format_insecure_http_key_warning(cfg) {
+        eprintln!("{msg}");
     }
 }
 
