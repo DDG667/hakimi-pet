@@ -59,6 +59,18 @@ pub use windows::{
     window::run_daemon,
 };
 
+pub fn is_autostart_enabled() -> bool {
+    autostart_status()
+}
+
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    if enabled {
+        autostart_enable()
+    } else {
+        autostart_disable()
+    }
+}
+
 pub fn send_ipc_or_ignore(req: &IpcRequest) -> Result<Option<String>, String> {
     send_ipc(req)
 }

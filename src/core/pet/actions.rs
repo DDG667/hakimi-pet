@@ -8,9 +8,9 @@ use crate::core::config::{
 };
 use crate::core::i18n::{
     format_hw_summary, msg_ai_memory_cleared, msg_ai_not_configured_hint, msg_ai_test_failed,
-    msg_ai_testing, msg_ai_thinking, msg_ai_toggled, msg_pomo_cancel, msg_pomo_start,
-    msg_reset_pos, msg_update_available, msg_update_failed, msg_update_up_to_date, msg_wake,
-    pick_drag_drop_reaction,
+    msg_ai_testing, msg_ai_thinking, msg_ai_toggled, msg_autostart_failed, msg_pomo_cancel,
+    msg_pomo_start, msg_reset_pos, msg_update_available, msg_update_failed, msg_update_up_to_date,
+    msg_wake, pick_drag_drop_reaction,
 };
 use crate::core::mood::{Mood, ALL_MOODS};
 use crate::core::quips::pick_short_click_quip;
@@ -253,6 +253,7 @@ impl PetState {
             self.confirm_clear_memory = false;
             StateOutcome {
                 needs_redraw: true,
+                refresh_autostart: self.menu_open,
                 ..Default::default()
             }
         }
@@ -458,6 +459,7 @@ impl PetState {
                 self.active_slider = None;
                 return StateOutcome {
                     needs_redraw: true,
+                    refresh_autostart: true,
                     ..Default::default()
                 };
             }
@@ -670,6 +672,12 @@ impl PetState {
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ToggleAutostart => {
+                return StateOutcome {
+                    set_autostart: Some(!self.autostart_enabled),
                     ..Default::default()
                 };
             }
@@ -992,6 +1000,26 @@ impl PetState {
                 ..Default::default()
             },
             _ => StateOutcome::default(),
+        }
+    }
+
+    pub fn on_autostart_result(
+        &mut self,
+        actual_enabled: bool,
+        res: Result<(), String>,
+    ) -> StateOutcome {
+        self.autostart_enabled = actual_enabled;
+        match res {
+            Ok(()) => StateOutcome {
+                needs_redraw: true,
+                ..Default::default()
+            },
+            Err(err) => {
+                let mut out =
+                    self.show_message(msg_autostart_failed(self.lang(), &err), Mood::Sweat, 6);
+                out.needs_redraw = true;
+                out
+            }
         }
     }
 

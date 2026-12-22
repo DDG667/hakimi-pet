@@ -502,7 +502,7 @@ fn main() -> ExitCode {
             }
         }
         Cmd::Autostart { action } => match action {
-            AutostartArg::Enable => match platform::autostart_enable() {
+            AutostartArg::Enable => match platform::set_autostart_enabled(true) {
                 Ok(()) => {
                     match lang {
                         Language::ZhCn => println!("🐾 已开启开机自启，喵！"),
@@ -517,7 +517,7 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             },
-            AutostartArg::Disable => match platform::autostart_disable() {
+            AutostartArg::Disable => match platform::set_autostart_enabled(false) {
                 Ok(()) => {
                     match lang {
                         Language::ZhCn => println!("🐾 已关闭开机自启，喵。"),
@@ -533,7 +533,7 @@ fn main() -> ExitCode {
                 }
             },
             AutostartArg::Status => {
-                let on = platform::autostart_status();
+                let on = platform::is_autostart_enabled();
                 match (lang, on) {
                     (Language::ZhCn, true) => println!("开机自启：已开启"),
                     (Language::ZhCn, false) => println!("开机自启：未开启"),

@@ -1257,3 +1257,33 @@ fn sprite_mood_matrix_and_non_cancelling_thinking_drag() {
     assert_eq!(pet.effective_sprite_mood(), Mood::Sleepy);
     assert!(pet.bubble.is_none());
 }
+
+#[test]
+fn autostart_toggle_refreshes_and_rolls_back_on_error() {
+    let mut pet = PetState::new(16, 12, false, AppConfig::default());
+    assert!(!pet.autostart_enabled);
+    assert!(pet.right_click().refresh_autostart);
+    assert!(
+        pet.execute_menu_action(MenuAction::OpenSettings)
+            .refresh_autostart
+    );
+
+    let toggle = pet.execute_menu_action(MenuAction::ToggleAutostart);
+    assert_eq!(toggle.set_autostart, Some(true));
+    let ok = pet.on_autostart_result(true, Ok(()));
+    assert!(ok.needs_redraw);
+    assert!(pet.autostart_enabled);
+
+    let toggle_off = pet.execute_menu_action(MenuAction::ToggleAutostart);
+    assert_eq!(toggle_off.set_autostart, Some(false));
+    let err = pet.on_autostart_result(true, Err("permission denied".to_string()));
+    assert!(err.needs_redraw);
+    assert!(
+        pet.autostart_enabled,
+        "switch must roll back to actual system state"
+    );
+    assert!(pet
+        .bubble
+        .as_ref()
+        .is_some_and(|b| b.text.contains("permission denied")));
+}

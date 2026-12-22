@@ -257,6 +257,7 @@ pub fn run_daemon() -> Result<(), String> {
     crate::core::config::warn_once_if_insecure_http_key(&config.ai);
     let work_area = get_work_area();
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
+    pet.autostart_enabled = crate::platform::is_autostart_enabled();
     pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
     cleanup_memory_if_disabled_or_expired(&pet.config.ai);
     if pet.config.ai.persist_context && pet.config.ai.memory_enabled() {
@@ -530,6 +531,19 @@ impl WinApp {
                         }
                     }
                 });
+        }
+        if out.refresh_autostart {
+            let actual = crate::platform::is_autostart_enabled();
+            if self.pet.autostart_enabled != actual {
+                self.pet.autostart_enabled = actual;
+                self.render_layered();
+            }
+        }
+        if let Some(target) = out.set_autostart {
+            let res = crate::platform::set_autostart_enabled(target);
+            let actual = crate::platform::is_autostart_enabled();
+            let r_out = self.pet.on_autostart_result(actual, res);
+            self.apply_outcome(r_out);
         }
         if out.toggle_roast {
             self.pet.roast_disabled = toggle_roast_disabled();

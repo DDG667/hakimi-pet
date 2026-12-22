@@ -89,6 +89,7 @@ impl Renderer {
                 lang: pet.lang(),
                 page: pet.menu_page,
                 roast_disabled: pet.roast_disabled,
+                autostart_enabled: pet.autostart_enabled,
                 config: &pet.config,
                 hw: &pet.hw_status,
                 media_playing: pet.media_playing,
@@ -258,6 +259,7 @@ impl Renderer {
                         lang: pet.lang(),
                         page: pet.menu_page,
                         roast_disabled: pet.roast_disabled,
+                        autostart_enabled: pet.autostart_enabled,
                         config: &pet.config,
                         hw: &pet.hw_status,
                         media_playing: pet.media_playing,
@@ -407,7 +409,7 @@ mod tests {
             pet.config.language = lang_code.to_string();
             pet.menu_page = MenuPage::Settings;
             let settings_frame = renderer.compute_frame_layout(&pet, 1.6);
-            assert_eq!(settings_frame.menu_targets.len(), 15);
+            assert_eq!(settings_frame.menu_targets.len(), 16);
             let s_rgba = renderer.render_frame(&pet, &settings_frame, 1.6, 0);
             assert_eq!(
                 s_rgba.len(),

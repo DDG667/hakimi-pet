@@ -540,8 +540,8 @@ impl TextRenderer {
             + slider_h * 3.0
             + gap * 2.0
             + 10.0 * scale
-            + switch_h * 7.0
-            + gap * 6.0
+            + switch_h * 8.0
+            + gap * 7.0
             + pad;
 
         let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
@@ -756,8 +756,8 @@ impl TextRenderer {
 
         cur_y += slider_h * 3.0 + gap * 2.0 + 10.0 * scale;
 
-        // 4 Material 3 Switches
-        let switches: [(&str, bool, MenuAction); 4] = [
+        // 5 Material 3 Switches
+        let switches: [(&str, bool, MenuAction); 5] = [
             (
                 ui.sw_fullscreen,
                 input.config.auto_hide_fullscreen,
@@ -777,6 +777,11 @@ impl TextRenderer {
                 ui.sw_animations,
                 input.config.animations,
                 MenuAction::ToggleAnimations,
+            ),
+            (
+                ui.sw_autostart,
+                input.autostart_enabled,
+                MenuAction::ToggleAutostart,
             ),
         ];
 
@@ -833,7 +838,7 @@ impl TextRenderer {
             &mut idx_counter,
             input.hovered_idx,
             x0,
-            cur_y + 4.0 * (switch_h + gap),
+            cur_y + 5.0 * (switch_h + gap),
             inner_w,
             switch_h,
             scale,
@@ -844,7 +849,7 @@ impl TextRenderer {
             MenuAction::ToggleHwMonitor,
         );
 
-        // Row 6: Split AI Companion row (left opens AiSettings, right toggles AI switch)
+        // Row 7: Split AI Companion row (left opens AiSettings, right toggles AI switch)
         let ai_badge_txt = if input.config.ai.is_configured() {
             format!("{} ▸", input.config.ai.provider_label(input.lang))
         } else {
@@ -856,7 +861,7 @@ impl TextRenderer {
             &mut idx_counter,
             input.hovered_idx,
             x0,
-            cur_y + 5.0 * (switch_h + gap),
+            cur_y + 6.0 * (switch_h + gap),
             inner_w,
             switch_h,
             scale,
@@ -867,8 +872,8 @@ impl TextRenderer {
             MenuAction::ToggleAi,
         );
 
-        // Row 7: About & Update check
-        let about_y = cur_y + 6.0 * (switch_h + gap);
+        // Row 8: About & Update check
+        let about_y = cur_y + 7.0 * (switch_h + gap);
         let about_bg = if input.hovered_idx == Some(idx_counter) {
             col(theme::SURFACE_TONAL_HOVER)
         } else {

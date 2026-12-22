@@ -155,6 +155,7 @@ pub struct UiStrings {
     pub sw_media_toast: &'static str,
     pub sw_late_night: &'static str,
     pub sw_animations: &'static str,
+    pub sw_autostart: &'static str,
     pub sw_hw_monitor: &'static str,
     pub hw_settings_title: &'static str,
     pub hw_slider_gpu_temp: &'static str,
@@ -250,6 +251,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 切歌气泡播报",
             sw_late_night: "🌙 深夜催睡提醒",
             sw_animations: "✨ 弹性微动效",
+            sw_autostart: "🚀 开机自启动",
             sw_hw_monitor: "📊 硬件负载监控",
             hw_settings_title: "硬件负载监控",
             hw_slider_gpu_temp: "🔥 GPU 高温阈值",
@@ -342,6 +344,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 切歌氣泡播報",
             sw_late_night: "🌙 深夜催睡提醒",
             sw_animations: "✨ 彈性微動效",
+            sw_autostart: "🚀 開機自啟動",
             sw_hw_monitor: "📊 硬體負載監控",
             hw_settings_title: "硬體負載監控",
             hw_slider_gpu_temp: "🔥 GPU 高溫閾值",
@@ -434,6 +437,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 Track Toast",
             sw_late_night: "🌙 Late-Night Care",
             sw_animations: "✨ Animations",
+            sw_autostart: "🚀 Launch at Login",
             sw_hw_monitor: "📊 Hardware Monitor",
             hw_settings_title: "Hardware Monitor",
             hw_slider_gpu_temp: "🔥 GPU Alert Temp",
@@ -526,6 +530,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 曲名トースト",
             sw_late_night: "🌙 深夜おやすみ通知",
             sw_animations: "✨ アニメーション",
+            sw_autostart: "🚀 自動起動",
             sw_hw_monitor: "📊 ハードウェア監視",
             hw_settings_title: "ハードウェア監視",
             hw_slider_gpu_temp: "🔥 GPU 高温しきい値",
@@ -670,6 +675,15 @@ pub fn msg_update_failed(lang: Language) -> &'static str {
         Language::ZhTw => "⚠️ 檢測更新失敗了，稍後再試試吧，喵…",
         Language::En => "⚠️ Failed to check for updates — try again later, nya…",
         Language::Ja => "⚠️ 更新確認に失敗したにゃ…またあとで試してにゃ。",
+    }
+}
+
+pub fn msg_autostart_failed(lang: Language, err: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("⚠️ 开机自启切换失败：{err}"),
+        Language::ZhTw => format!("⚠️ 開機自啟切換失敗：{err}"),
+        Language::En => format!("⚠️ Autostart toggle failed: {err}"),
+        Language::Ja => format!("⚠️ 自動起動の切替に失敗：{err}"),
     }
 }
 
