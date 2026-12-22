@@ -1,6 +1,6 @@
 use crate::core::ai::{
-    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, memory_generation,
-    save_memory_store_if_gen, AiResult,
+    cleanup_memory_if_disabled_or_expired, clear_all_memory, execute_ambient_request,
+    load_memory_store_with_gen, memory_generation, save_memory_store_if_gen, AiResult,
 };
 use crate::core::config::{
     config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
@@ -224,20 +224,22 @@ pub fn run_daemon() -> Result<(), String> {
 
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
     pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
-    let (amb_max_chars, amb_max_summary, amb_ratio) =
-        pet.config.ai.effective_context_limits("ambient");
-    let amb_gen = memory_generation("ambient");
-    pet.load_ai_memory_store_with_gen(
-        load_memory_store_with_limits(
+    cleanup_memory_if_disabled_or_expired(&pet.config.ai);
+    if pet.config.ai.persist_context && pet.config.ai.memory_enabled() {
+        let (amb_max_chars, amb_max_summary, amb_ratio) =
+            pet.config.ai.effective_context_limits("ambient");
+        let (store, amb_gen) = load_memory_store_with_gen(
             "ambient",
             pet.config.ai.effective_memory_turns(),
             pet.config.ai.memory_ttl_mins,
             amb_max_chars,
             amb_max_summary,
             amb_ratio,
-        ),
-        amb_gen,
-    );
+        );
+        pet.load_ai_memory_store_with_gen(store, amb_gen);
+    } else {
+        pet.ai_ambient_gen = memory_generation("ambient");
+    }
     if pet.config.hw_monitor {
         pet.hw_status.ram_pct = read_ram_pct();
     }
@@ -528,24 +530,52 @@ impl App {
         }
         if out.reload_ai_memory {
             crate::core::config::warn_once_if_insecure_http_key(&self.pet.config.ai);
-            let (amb_max_chars, amb_max_summary, amb_ratio) =
-                self.pet.config.ai.effective_context_limits("ambient");
-            let gen = memory_generation("ambient");
-            let store = load_memory_store_with_limits(
-                "ambient",
-                self.pet.config.ai.effective_memory_turns(),
-                self.pet.config.ai.memory_ttl_mins,
-                amb_max_chars,
-                amb_max_summary,
-                amb_ratio,
-            );
-            self.pet.load_ai_memory_store_with_gen(store, gen);
+            cleanup_memory_if_disabled_or_expired(&self.pet.config.ai);
+            if self.pet.config.ai.persist_context && self.pet.config.ai.memory_enabled() {
+                let (amb_max_chars, amb_max_summary, amb_ratio) =
+                    self.pet.config.ai.effective_context_limits("ambient");
+                let (store, gen) = load_memory_store_with_gen(
+                    "ambient",
+                    self.pet.config.ai.effective_memory_turns(),
+                    self.pet.config.ai.memory_ttl_mins,
+                    amb_max_chars,
+                    amb_max_summary,
+                    amb_ratio,
+                );
+                self.pet.load_ai_memory_store_with_gen(store, gen);
+            } else {
+                let gen = memory_generation("ambient");
+                self.pet
+                    .load_ai_memory_store_with_gen(crate::core::ai::AiMemoryStore::default(), gen);
+            }
         } else if out.save_ai_memory {
-            let _ = save_memory_store_if_gen(
-                "ambient",
-                &self.pet.ai_memory_store(),
-                self.pet.ai_ambient_gen,
-            );
+            if !self.pet.config.ai.persist_context || !self.pet.config.ai.memory_enabled() {
+                cleanup_memory_if_disabled_or_expired(&self.pet.config.ai);
+            } else {
+                match save_memory_store_if_gen(
+                    "ambient",
+                    &self.pet.ai_memory_store(),
+                    self.pet.ai_ambient_gen,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let (amb_max_chars, amb_max_summary, amb_ratio) =
+                            self.pet.config.ai.effective_context_limits("ambient");
+                        let (store, gen) = load_memory_store_with_gen(
+                            "ambient",
+                            self.pet.config.ai.effective_memory_turns(),
+                            self.pet.config.ai.memory_ttl_mins,
+                            amb_max_chars,
+                            amb_max_summary,
+                            amb_ratio,
+                        );
+                        self.pet.load_ai_memory_store_with_gen(store, gen);
+                    }
+                    Err(e) => {
+                        eprintln!("[hakimi-pet] warning: failed to save AI memory: {e}");
+                    }
+                }
+            }
         }
         if let Some(scope) = out.clear_ai_memory {
             match scope {

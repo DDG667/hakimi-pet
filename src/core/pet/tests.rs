@@ -166,6 +166,7 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
         user_prompt: "stale prompt".to_string(),
         session_id: String::new(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(!stale.needs_redraw);
     assert_eq!(pet.ai_in_flight_id, Some(req.id));
@@ -184,6 +185,7 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
         user_prompt: "failed prompt".to_string(),
         session_id: String::new(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(fb_out.needs_redraw);
     assert!(pet.ai_in_flight_id.is_none());
@@ -225,6 +227,7 @@ fn ambient_ai_scheduling_cooldown_stale_drop_and_fallback() {
         user_prompt: "first poke".to_string(),
         session_id: String::new(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(ok_out.save_ai_memory);
     assert_eq!(pet.ai_memory_used_turns(), 1);
@@ -373,6 +376,7 @@ fn ai_settings_page_clipboard_and_connection_test_work() {
         user_prompt: "test".to_string(),
         session_id: String::new(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(pet
         .bubble
@@ -485,6 +489,7 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
         user_prompt: "diag".to_string(),
         session_id: "ses_diag_1".to_string(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(done_out.needs_redraw);
     assert!(done_out.cancel_bubble_timer);
@@ -572,6 +577,7 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
         user_prompt: "explain".to_string(),
         session_id: "ses_diag_1".to_string(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(err_out.needs_redraw);
     assert!(!pet.ai_dialog.as_ref().unwrap().loading);
@@ -601,6 +607,7 @@ fn clicking_error_bubble_triggers_llm_diagnose_and_result_copies_fix() {
         user_prompt: "clip".to_string(),
         session_id: "ses_diag_1".to_string(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(ok_fu.needs_redraw);
     let dlg2 = pet.ai_dialog.as_ref().unwrap();
@@ -921,6 +928,7 @@ fn audit_state_guards_drag_save_pomodoro_defer_and_loading_reset() {
         user_prompt: "q".to_string(),
         session_id: "sid".to_string(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(!pet.ai_dialog.as_ref().unwrap().loading);
     assert!(pet.ai_dialog.as_ref().unwrap().pending_user_label.is_none());
@@ -1102,6 +1110,7 @@ fn sprite_mood_matrix_and_non_cancelling_thinking_drag() {
         user_prompt: "[poke x1]".to_string(),
         session_id: String::new(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(res_out.needs_redraw);
     assert_eq!(pet.effective_sprite_mood(), Mood::Love);
@@ -1132,6 +1141,7 @@ fn sprite_mood_matrix_and_non_cancelling_thinking_drag() {
         user_prompt: "[poke x2]".to_string(),
         session_id: String::new(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(mid_out.needs_redraw);
     assert_eq!(pet.effective_sprite_mood(), Mood::Drag);
@@ -1184,6 +1194,7 @@ fn sprite_mood_matrix_and_non_cancelling_thinking_drag() {
         user_prompt: "cmd".to_string(),
         session_id: "ses_test".to_string(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(pet.ai_dialog.is_some());
 
@@ -1215,6 +1226,7 @@ fn sprite_mood_matrix_and_non_cancelling_thinking_drag() {
         user_prompt: "explain".to_string(),
         session_id: "ses_test".to_string(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert!(!pet.ai_dialog.as_ref().unwrap().loading);
     assert_eq!(pet.effective_sprite_mood(), Mood::Peace);
@@ -1240,6 +1252,7 @@ fn sprite_mood_matrix_and_non_cancelling_thinking_drag() {
         user_prompt: "x".to_string(),
         session_id: String::new(),
         dialog_summary: String::new(),
+        memory_gen: 0,
     });
     assert_eq!(pet.effective_sprite_mood(), Mood::Sleepy);
     assert!(pet.bubble.is_none());

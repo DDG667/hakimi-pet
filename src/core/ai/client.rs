@@ -560,7 +560,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
     } = req.trigger
     {
         let now = unix_now_secs();
-        let mem_enabled = req.config.memory_enabled();
+        let mem_enabled = req.config.persist_context && req.config.memory_enabled();
         let max_turns = req.config.effective_memory_turns();
         let (max_chars, max_summary_chars, compact_ratio) =
             req.config.effective_context_limits("chat");
@@ -630,6 +630,8 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
                     );
                 } else {
                     let mut fresh = AiMemoryStore {
+                        schema_version: super::CURRENT_MEMORY_SCHEMA_VERSION,
+                        generation: start_gen,
                         session_id: sid.clone(),
                         summary: String::new(),
                         updated_at: ts,
@@ -672,11 +674,12 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             user_prompt,
             session_id: sid,
             dialog_summary: carried_summary,
+            memory_gen: start_gen,
         };
     }
 
     if let AiTrigger::DiagnoseFollowUp { prompt } = req.trigger {
-        let mem_enabled = req.config.memory_enabled();
+        let mem_enabled = req.config.persist_context && req.config.memory_enabled();
         let max_turns = req.config.effective_memory_turns();
         let (max_chars, max_summary_chars, compact_ratio) =
             req.config.effective_context_limits("chat");
@@ -754,6 +757,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             user_prompt: prompt,
             session_id: sid,
             dialog_summary: String::new(),
+            memory_gen: start_gen,
         };
     }
 
@@ -794,6 +798,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         user_prompt: compact_user_mem,
         session_id: req.session_id,
         dialog_summary: String::new(),
+        memory_gen: req.memory_gen,
     }
 }
 

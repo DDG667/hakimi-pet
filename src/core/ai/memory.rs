@@ -1,12 +1,19 @@
 use super::protocol::pick_first_str;
 use super::{AiReply, AiTrigger};
-use crate::core::config::ai_memory_path;
+use crate::core::config::{ai_memory_path, AiConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const CURRENT_MEMORY_SCHEMA_VERSION: u32 = 1;
+
+fn default_memory_schema_version() -> u32 {
+    CURRENT_MEMORY_SCHEMA_VERSION
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -41,13 +48,30 @@ pub fn scope_context_limits(scope: &str) -> (usize, usize) {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiMemoryStore {
+    #[serde(default = "default_memory_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub generation: u64,
     pub session_id: String,
     pub summary: String,
     pub updated_at: u64,
     pub messages: Vec<ChatMessage>,
+}
+
+impl Default for AiMemoryStore {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_MEMORY_SCHEMA_VERSION,
+            generation: 0,
+            session_id: String::new(),
+            summary: String::new(),
+            updated_at: 0,
+            messages: Vec::new(),
+        }
+    }
 }
 
 pub fn generate_opencode_session_id() -> String {
@@ -503,38 +527,138 @@ impl Drop for MemoryLockGuard {
     }
 }
 
+fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let existed = dir.exists();
+    fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let is_dedicated = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "hakimi-pet");
+        if !existed || is_dedicated {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(())
+}
+
+fn check_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "refusing to follow/overwrite symlink {}",
+            path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed to stat {}: {e}", path.display())),
+    }
+}
+
+fn read_file_nofollow(path: &Path) -> Result<Option<String>, String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("failed to open {}: {e}", path.display())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("refusing non-regular file {}", path.display()));
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    Ok(Some(raw))
+}
+
+fn write_atomic_private_memory(path: &Path, data: &[u8]) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("path has no parent directory: {}", path.display()))?;
+    ensure_private_dir(dir)?;
+    check_not_symlink(path)?;
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("hakimi-ai");
+    let tmp_path = dir.join(format!(
+        ".{stem}.{}.{:08x}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    ));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("failed to create temp file {}: {e}", tmp_path.display()))?;
+    if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write {}: {e}", tmp_path.display()));
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to rename {} -> {}: {e}",
+            tmp_path.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg_attr(not(any(unix, target_os = "windows")), allow(unused_variables))]
-fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
+fn acquire_memory_lock(scope: &str) -> Result<MemoryLockGuard, String> {
     let in_proc = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unix)]
     let file = {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
         let path = ai_memory_path(scope);
-        path.parent().and_then(|dir| {
-            let _ = fs::create_dir_all(dir);
-            let lock_path = dir.join(format!(".hakimi-ai-{scope}.lock"));
-            let f = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&lock_path)
-                .ok()?;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            loop {
-                let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-                if rc == 0 {
-                    return Some(f);
-                }
-                if std::time::Instant::now() >= deadline {
-                    return None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+        let dir = path
+            .parent()
+            .ok_or_else(|| "AI memory path has no parent directory".to_string())?;
+        ensure_private_dir(dir)?;
+        let lock_path = dir.join(format!(".hakimi-ai-{scope}.lock"));
+        check_not_symlink(&lock_path)?;
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&lock_path)
+            .map_err(|e| format!("failed to open lock {}: {e}", lock_path.display()))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                break Some(f);
             }
-        })
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "timed out waiting for AI memory lock {}",
+                    lock_path.display()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     };
     #[cfg(target_os = "windows")]
     let (mutex, owned) = {
@@ -548,16 +672,20 @@ fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
         let h = unsafe {
             windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr())
         };
-        let owned = if !h.is_null() {
-            let rc =
-                unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(h, 5_000) };
-            rc == WAIT_OBJECT_0 || rc == WAIT_ABANDONED
-        } else {
-            false
-        };
+        if h.is_null() {
+            return Err("failed to create Windows AI memory mutex".to_string());
+        }
+        let rc = unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(h, 5_000) };
+        let owned = rc == WAIT_OBJECT_0 || rc == WAIT_ABANDONED;
+        if !owned {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(h);
+            }
+            return Err("timed out waiting for Windows AI memory mutex".to_string());
+        }
         (h, owned)
     };
-    MemoryLockGuard {
+    Ok(MemoryLockGuard {
         _in_proc: in_proc,
         #[cfg(unix)]
         file,
@@ -565,7 +693,7 @@ fn acquire_memory_lock(scope: &str) -> MemoryLockGuard {
         mutex,
         #[cfg(target_os = "windows")]
         owned,
-    }
+    })
 }
 
 fn memory_gen_path(scope: &str) -> std::path::PathBuf {
@@ -578,47 +706,87 @@ fn memory_gen_path(scope: &str) -> std::path::PathBuf {
 }
 
 fn read_memory_gen_unlocked(scope: &str) -> u64 {
-    let path = memory_gen_path(scope);
-    fs::read_to_string(path)
+    let gen_file = read_file_nofollow(&memory_gen_path(scope))
         .ok()
+        .flatten()
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0)
+        .unwrap_or(0);
+    let json_gen = read_file_nofollow(&ai_memory_path(scope))
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("generation").and_then(Value::as_u64))
+        .unwrap_or(0);
+    gen_file.max(json_gen)
 }
 
-fn bump_memory_gen_unlocked(scope: &str) -> u64 {
+fn bump_memory_gen_unlocked(scope: &str) -> Result<u64, String> {
     let next = read_memory_gen_unlocked(scope).wrapping_add(1);
     let path = memory_gen_path(scope);
-    let Some(dir) = path.parent() else {
-        return next;
-    };
-    let _ = fs::create_dir_all(dir);
-    let tmp_path = dir.join(format!(
-        ".hakimi-ai-{scope}.gen.{}.{:08x}.tmp",
-        std::process::id(),
-        fastrand::u32(..)
-    ));
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    if let Ok(mut file) = opts.open(&tmp_path) {
-        if file.write_all(next.to_string().as_bytes()).is_ok() && file.sync_all().is_ok() {
-            if fs::rename(&tmp_path, &path).is_err() {
-                let _ = fs::remove_file(&tmp_path);
-            }
-        } else {
-            let _ = fs::remove_file(&tmp_path);
-        }
-    }
-    next
+    write_atomic_private_memory(&path, next.to_string().as_bytes())?;
+    Ok(next)
 }
 
 pub fn memory_generation(scope: &str) -> u64 {
-    let _guard = acquire_memory_lock(scope);
-    read_memory_gen_unlocked(scope)
+    match acquire_memory_lock(scope) {
+        Ok(_guard) => read_memory_gen_unlocked(scope),
+        Err(e) => {
+            eprintln!("[hakimi-pet] warning: {e}");
+            0
+        }
+    }
+}
+
+fn parse_memory_value(path: &Path, raw: &str) -> (AiMemoryStore, bool) {
+    let val: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!(
+                "[hakimi-pet] warning: corrupted AI memory file {} ({e}); quarantining and starting fresh",
+                path.display()
+            );
+            let corrupt = path.with_extension("json.corrupt");
+            if fs::rename(path, &corrupt).is_err() {
+                let _ = fs::remove_file(path);
+            }
+            return (AiMemoryStore::default(), false);
+        }
+    };
+    if let Some(ver) = val.get("schema_version").and_then(Value::as_u64) {
+        if ver > CURRENT_MEMORY_SCHEMA_VERSION as u64 {
+            eprintln!(
+                "[hakimi-pet] warning: AI memory file {} has unsupported schema_version {ver} (> {CURRENT_MEMORY_SCHEMA_VERSION}); preserving read-only",
+                path.display()
+            );
+            return (AiMemoryStore::default(), true);
+        }
+    }
+    match serde_json::from_value::<AiMemoryStore>(val) {
+        Ok(mut store) => {
+            store.schema_version = CURRENT_MEMORY_SCHEMA_VERSION;
+            (store, false)
+        }
+        Err(e) => {
+            eprintln!(
+                "[hakimi-pet] warning: invalid AI memory schema in {} ({e}); quarantining and starting fresh",
+                path.display()
+            );
+            let corrupt = path.with_extension("json.corrupt");
+            if fs::rename(path, &corrupt).is_err() {
+                let _ = fs::remove_file(path);
+            }
+            (AiMemoryStore::default(), false)
+        }
+    }
+}
+
+fn file_has_future_schema(path: &Path) -> bool {
+    read_file_nofollow(path)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("schema_version").and_then(Value::as_u64))
+        .is_some_and(|ver| ver > CURRENT_MEMORY_SCHEMA_VERSION as u64)
 }
 
 fn load_memory_store_unlocked(
@@ -630,12 +798,22 @@ fn load_memory_store_unlocked(
     compact_ratio: u8,
 ) -> AiMemoryStore {
     let path = ai_memory_path(scope);
-    let existed = path.exists();
     let now = unix_now_secs();
-    let mut store = fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<AiMemoryStore>(&raw).ok())
-        .unwrap_or_default();
+    let (raw_opt, existed) = match read_file_nofollow(&path) {
+        Ok(Some(raw)) => (Some(raw), true),
+        Ok(None) => (None, false),
+        Err(e) => {
+            eprintln!("[hakimi-pet] warning: {e}");
+            return AiMemoryStore::default();
+        }
+    };
+    let (mut store, is_future_schema) = match raw_opt {
+        Some(raw) => parse_memory_value(&path, &raw),
+        None => (AiMemoryStore::default(), false),
+    };
+    if is_future_schema {
+        return AiMemoryStore::default();
+    }
     compact_memory_store_with_ratio(
         &mut store,
         max_turns,
@@ -646,47 +824,41 @@ fn load_memory_store_unlocked(
         compact_ratio,
     );
     if existed && (max_turns == 0 || (store.messages.is_empty() && store.summary.is_empty())) {
-        let _ = fs::remove_file(&path);
+        if let Err(e) = fs::remove_file(&path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[hakimi-pet] warning: failed to remove {}: {e}",
+                    path.display()
+                );
+            }
+        }
     }
     store
 }
 
-fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore) {
+fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore, gen: u64) -> Result<(), String> {
     let path = ai_memory_path(scope);
+    check_not_symlink(&path)?;
+    if file_has_future_schema(&path) {
+        return Err(format!(
+            "refusing to overwrite AI memory file {} with newer schema_version",
+            path.display()
+        ));
+    }
     if store.messages.is_empty() && store.summary.is_empty() {
-        let _ = fs::remove_file(&path);
-        return;
-    }
-    let Some(dir) = path.parent() else {
-        return;
-    };
-    if fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    let tmp_path = dir.join(format!(
-        ".hakimi-ai-{scope}.{}.{:08x}.tmp",
-        std::process::id(),
-        fastrand::u32(..)
-    ));
-    let Ok(json) = serde_json::to_string(store) else {
-        return;
-    };
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    if let Ok(mut file) = opts.open(&tmp_path) {
-        if file.write_all(json.as_bytes()).is_ok() && file.sync_all().is_ok() {
-            if fs::rename(&tmp_path, &path).is_err() {
-                let _ = fs::remove_file(&tmp_path);
+        if let Err(e) = fs::remove_file(&path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("failed to remove {}: {e}", path.display()));
             }
-        } else {
-            let _ = fs::remove_file(&tmp_path);
         }
+        return Ok(());
     }
+    let mut persisted = store.clone();
+    persisted.schema_version = CURRENT_MEMORY_SCHEMA_VERSION;
+    persisted.generation = gen;
+    let json = serde_json::to_string(&persisted)
+        .map_err(|e| format!("failed to serialize AI memory: {e}"))?;
+    write_atomic_private_memory(&path, json.as_bytes())
 }
 
 #[cfg(test)]
@@ -710,8 +882,7 @@ pub fn load_memory_store_with_limits(
     max_summary_chars: usize,
     compact_ratio: u8,
 ) -> AiMemoryStore {
-    let _guard = acquire_memory_lock(scope);
-    load_memory_store_unlocked(
+    load_memory_store_with_gen(
         scope,
         max_turns,
         ttl_mins,
@@ -719,15 +890,84 @@ pub fn load_memory_store_with_limits(
         max_summary_chars,
         compact_ratio,
     )
+    .0
 }
 
-pub fn save_memory_store_if_gen(scope: &str, store: &AiMemoryStore, expected_gen: u64) -> bool {
-    let _guard = acquire_memory_lock(scope);
-    if read_memory_gen_unlocked(scope) != expected_gen {
-        return false;
+pub fn load_memory_store_with_gen(
+    scope: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+) -> (AiMemoryStore, u64) {
+    let Ok(_guard) = acquire_memory_lock(scope) else {
+        return (AiMemoryStore::default(), 0);
+    };
+    let gen = read_memory_gen_unlocked(scope);
+    let mut store = load_memory_store_unlocked(
+        scope,
+        max_turns,
+        ttl_mins,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+    );
+    store.generation = gen;
+    (store, gen)
+}
+
+pub fn cleanup_memory_scopes_if_disabled_or_expired(cfg: &AiConfig, scopes: &[&str]) {
+    if !cfg.persist_context || !cfg.memory_enabled() {
+        for &scope in scopes {
+            let Ok(_guard) = acquire_memory_lock(scope) else {
+                continue;
+            };
+            let path = ai_memory_path(scope);
+            if check_not_symlink(&path).is_err() || file_has_future_schema(&path) {
+                continue;
+            }
+            if let Err(e) = fs::remove_file(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!(
+                        "[hakimi-pet] warning: failed to remove {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        return;
     }
-    save_memory_store_unlocked(scope, store);
-    true
+    let max_turns = cfg.effective_memory_turns();
+    for &scope in scopes {
+        let (max_chars, max_summary, ratio) = cfg.effective_context_limits(scope);
+        let _ = load_memory_store_with_limits(
+            scope,
+            max_turns,
+            cfg.memory_ttl_mins,
+            max_chars,
+            max_summary,
+            ratio,
+        );
+    }
+}
+
+pub fn cleanup_memory_if_disabled_or_expired(cfg: &AiConfig) {
+    cleanup_memory_scopes_if_disabled_or_expired(cfg, &["ambient", "chat"]);
+}
+
+pub fn save_memory_store_if_gen(
+    scope: &str,
+    store: &AiMemoryStore,
+    expected_gen: u64,
+) -> Result<bool, String> {
+    let _guard = acquire_memory_lock(scope)?;
+    let cur_gen = read_memory_gen_unlocked(scope);
+    if cur_gen != expected_gen {
+        return Ok(false);
+    }
+    save_memory_store_unlocked(scope, store, cur_gen)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -799,7 +1039,10 @@ pub fn append_memory_turn_with_session(
     compact_ratio: u8,
     preferred_session_id: Option<&str>,
 ) -> AiMemoryStore {
-    let _guard = acquire_memory_lock(scope);
+    let Ok(_guard) = acquire_memory_lock(scope) else {
+        return AiMemoryStore::default();
+    };
+    let cur_gen = read_memory_gen_unlocked(scope);
     let mut store = load_memory_store_unlocked(
         scope,
         max_turns,
@@ -837,7 +1080,7 @@ pub fn append_memory_turn_with_session(
         max_summary_chars,
         compact_ratio,
     );
-    save_memory_store_unlocked(scope, &store);
+    let _ = save_memory_store_unlocked(scope, &store, cur_gen);
     store
 }
 
@@ -856,8 +1099,9 @@ pub fn append_memory_turn_if_gen(
     preferred_session_id: Option<&str>,
     expected_gen: u64,
 ) -> Option<AiMemoryStore> {
-    let _guard = acquire_memory_lock(scope);
-    if read_memory_gen_unlocked(scope) != expected_gen {
+    let _guard = acquire_memory_lock(scope).ok()?;
+    let cur_gen = read_memory_gen_unlocked(scope);
+    if cur_gen != expected_gen {
         return None;
     }
     let mut store = load_memory_store_unlocked(
@@ -897,15 +1141,34 @@ pub fn append_memory_turn_if_gen(
         max_summary_chars,
         compact_ratio,
     );
-    save_memory_store_unlocked(scope, &store);
+    if let Err(e) = save_memory_store_unlocked(scope, &store, cur_gen) {
+        eprintln!("[hakimi-pet] warning: failed to persist AI memory ({scope}): {e}");
+        return None;
+    }
+    store.generation = cur_gen;
     Some(store)
 }
 
 pub fn clear_memory(scope: &str) {
-    let _guard = acquire_memory_lock(scope);
-    bump_memory_gen_unlocked(scope);
+    let _guard = match acquire_memory_lock(scope) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("[hakimi-pet] warning: failed to lock AI memory ({scope}) for clear: {e}");
+            return;
+        }
+    };
+    if let Err(e) = bump_memory_gen_unlocked(scope) {
+        eprintln!("[hakimi-pet] warning: failed to bump AI memory generation ({scope}): {e}");
+    }
     let path = ai_memory_path(scope);
-    let _ = fs::remove_file(path);
+    if let Err(e) = fs::remove_file(&path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "[hakimi-pet] warning: failed to remove {}: {e}",
+                path.display()
+            );
+        }
+    }
 }
 
 pub fn clear_all_memory() {

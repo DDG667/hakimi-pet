@@ -293,6 +293,7 @@ fn compact_memory_store_enforces_budget_summary_and_sliding_ttl() {
                 ts: now - 30,
             },
         ],
+        ..Default::default()
     };
 
     // Budget forces evicting oldest turns into readable summary (no raw JSON)
@@ -321,6 +322,7 @@ fn compact_memory_store_enforces_budget_summary_and_sliding_ttl() {
                 ts: now - 9_000,
             },
         ],
+        ..Default::default()
     };
     compact_memory_store(&mut active, 8, 120, now, 2_000, 400);
     assert_eq!(active.messages.len(), 2);
@@ -355,6 +357,7 @@ fn unlimited_turns_compacts_when_reaching_context_ratio() {
                 ]
             })
             .collect(),
+        ..Default::default()
     };
     // 10 turns * ~200 chars = ~2000 chars. With max_chars=2400 and ratio=80% (trigger=1920),
     // unlimited turns (usize::MAX) should trigger compaction down to ~60% (1440 chars) and populate summary.
@@ -392,6 +395,7 @@ fn context_isolation_poke_dedup_and_role_merging_work() {
                 ts: now - 120,
             },
         ],
+        ..Default::default()
     };
     assert!(should_carry_chat_context(
         &store,
@@ -578,43 +582,51 @@ fn memory_gen_prevents_resurrection_and_path_boundary_is_strict() {
     let scope = format!("test_gen_{}_{:08x}", std::process::id(), fastrand::u32(..));
     clear_memory(&scope);
     let g0 = memory_generation(&scope);
-    assert!(save_memory_store_if_gen(
-        &scope,
-        &AiMemoryStore {
-            session_id: "s1".to_string(),
-            summary: String::new(),
-            updated_at: unix_now_secs(),
-            messages: vec![
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "cwd /tmp".to_string(),
-                    ts: unix_now_secs(),
-                },
-                ChatMessage {
-                    role: ChatRole::Assistant,
-                    content: "ok".to_string(),
-                    ts: unix_now_secs(),
-                },
-            ],
-        },
-        g0,
-    ));
+    assert_eq!(
+        save_memory_store_if_gen(
+            &scope,
+            &AiMemoryStore {
+                session_id: "s1".to_string(),
+                summary: String::new(),
+                updated_at: unix_now_secs(),
+                messages: vec![
+                    ChatMessage {
+                        role: ChatRole::User,
+                        content: "cwd /tmp".to_string(),
+                        ts: unix_now_secs(),
+                    },
+                    ChatMessage {
+                        role: ChatRole::Assistant,
+                        content: "ok".to_string(),
+                        ts: unix_now_secs(),
+                    },
+                ],
+                ..Default::default()
+            },
+            g0,
+        ),
+        Ok(true)
+    );
     clear_memory(&scope);
     // Stale generation write must fail without resurrecting file
-    assert!(!save_memory_store_if_gen(
-        &scope,
-        &AiMemoryStore {
-            session_id: "stale".to_string(),
-            summary: String::new(),
-            updated_at: unix_now_secs(),
-            messages: vec![ChatMessage {
-                role: ChatRole::User,
-                content: "resurrect".to_string(),
-                ts: unix_now_secs(),
-            }],
-        },
-        g0,
-    ));
+    assert_eq!(
+        save_memory_store_if_gen(
+            &scope,
+            &AiMemoryStore {
+                session_id: "stale".to_string(),
+                summary: String::new(),
+                updated_at: unix_now_secs(),
+                messages: vec![ChatMessage {
+                    role: ChatRole::User,
+                    content: "resurrect".to_string(),
+                    ts: unix_now_secs(),
+                }],
+                ..Default::default()
+            },
+            g0,
+        ),
+        Ok(false)
+    );
     assert!(load_memory_store(&scope, 10, 60).messages.is_empty());
 
     // Path boundary check: /tmp must NOT match /tmp/other
@@ -627,6 +639,7 @@ fn memory_gen_prevents_resurrection_and_path_boundary_is_strict() {
             content: "Error in /tmp/other/project".to_string(),
             ts: unix_now_secs(),
         }],
+        ..Default::default()
     };
     assert!(!should_carry_chat_context(
         &store,
@@ -673,4 +686,97 @@ fn bounded_err_body_truncates_large_html_and_handles_invalid_utf8() {
     assert!(!safe.contains("sk-secret123"));
     assert!(!safe.contains("abc"));
     assert!(!safe.contains("u:p@"));
+}
+
+#[test]
+fn persist_context_restart_corrupt_future_schema_clock_rollback_and_cleanup() {
+    use crate::core::config::{ai_memory_path, AiConfig};
+    let scope = format!(
+        "test_persist_{}_{:08x}",
+        std::process::id(),
+        fastrand::u32(..)
+    );
+    let path = ai_memory_path(&scope);
+    clear_memory(&scope);
+    let g0 = memory_generation(&scope);
+    let now = unix_now_secs();
+
+    // 1. Restart recovery: write turns, drop, reload
+    let saved = AiMemoryStore {
+        session_id: "ses_persist".to_string(),
+        summary: "prior summary".to_string(),
+        updated_at: now + 3600, // Also tests future timestamp (clock rollback) no-underflow
+        messages: vec![
+            ChatMessage {
+                role: ChatRole::User,
+                content: "remember alpha".to_string(),
+                ts: now + 3600,
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "got alpha".to_string(),
+                ts: now + 3600,
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(save_memory_store_if_gen(&scope, &saved, g0), Ok(true));
+    assert!(path.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "AI memory file must have mode 0600");
+    }
+    let (reloaded, g_reloaded) = load_memory_store_with_gen(&scope, 10, 60, 12_000, 1_600, 80);
+    assert_eq!(g_reloaded, g0);
+    assert_eq!(reloaded.schema_version, CURRENT_MEMORY_SCHEMA_VERSION);
+    assert_eq!(reloaded.session_id, "ses_persist");
+    assert_eq!(reloaded.messages.len(), 2);
+    assert_eq!(reloaded.messages[0].content, "remember alpha");
+    assert_eq!(reloaded.messages[1].content, "got alpha");
+
+    // 2. Disabled cleanup deletes file
+    let disabled_cfg = AiConfig {
+        persist_context: false,
+        ..Default::default()
+    };
+    cleanup_memory_scopes_if_disabled_or_expired(&disabled_cfg, &[&scope]);
+    assert!(!path.exists(), "disabled persist_context must delete file");
+
+    // 3. Corrupted JSON quarantines without panic
+    std::fs::write(&path, "{not valid json").unwrap();
+    let corrupt_loaded = load_memory_store(&scope, 10, 60);
+    assert!(corrupt_loaded.messages.is_empty());
+    assert!(!path.exists());
+    let _ = std::fs::remove_file(path.with_extension("json.corrupt"));
+
+    // 4. Future schema_version is preserved read-only and never overwritten
+    let future_json = r#"{"schema_version":99,"generation":7,"session_id":"future","messages":[]}"#;
+    std::fs::write(&path, future_json).unwrap();
+    let fut_loaded = load_memory_store(&scope, 10, 60);
+    assert!(fut_loaded.messages.is_empty());
+    assert!(path.exists(), "future schema file must NOT be deleted");
+    assert!(save_memory_store_if_gen(&scope, &saved, memory_generation(&scope)).is_err());
+    let _ = std::fs::remove_file(&path);
+
+    // 5. Unix symlink attack refused
+    #[cfg(unix)]
+    {
+        let victim = path.with_extension("victim");
+        std::fs::write(&victim, "keep-me").unwrap();
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        assert!(save_memory_store_if_gen(&scope, &saved, memory_generation(&scope)).is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep-me");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&victim);
+    }
+
+    // Cleanup test gen/lock files
+    let _ = std::fs::remove_file(&path);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_file(dir.join(format!(".hakimi-ai-{scope}.gen")));
+        let _ = std::fs::remove_file(dir.join(format!(".hakimi-ai-{scope}.lock")));
+    }
 }

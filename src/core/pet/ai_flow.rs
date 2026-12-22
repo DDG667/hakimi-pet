@@ -49,6 +49,7 @@ impl PetState {
             summary: self.ai_summary.clone(),
             updated_at: self.ai_updated_at,
             messages: self.ai_history.clone(),
+            ..Default::default()
         };
         let (max_chars, max_summary, ratio) = self.config.ai.effective_context_limits("ambient");
         compact_memory_store_with_ratio(
@@ -73,6 +74,7 @@ impl PetState {
             summary: self.ai_summary.clone(),
             updated_at: self.ai_updated_at,
             messages: std::mem::take(&mut self.ai_history),
+            ..Default::default()
         };
         let (max_chars, max_summary, ratio) = self.config.ai.effective_context_limits("ambient");
         compact_memory_store_with_ratio(
@@ -134,6 +136,7 @@ impl PetState {
             history,
             summary,
             session_id: self.ai_session_id.clone(),
+            memory_gen: self.ai_ambient_gen,
         })
     }
 
@@ -204,6 +207,7 @@ impl PetState {
                 history: dialog_history,
                 summary: dialog_summary,
                 session_id: dialog_sid,
+                memory_gen: 0,
             }),
             ..Default::default()
         }
@@ -385,6 +389,7 @@ impl PetState {
                     summary: std::mem::take(&mut dlg.dialog_summary),
                     updated_at: ts,
                     messages: std::mem::take(&mut dlg.dialog_history),
+                    ..Default::default()
                 };
                 let (chat_max_chars, chat_max_summary, chat_ratio) =
                     self.config.ai.effective_context_limits("chat");
@@ -525,7 +530,10 @@ impl PetState {
             }
             Ok(reply) => {
                 let mut save_mem = false;
-                if !res.is_test && self.config.ai.memory_enabled() {
+                if !res.is_test
+                    && self.config.ai.memory_enabled()
+                    && res.memory_gen == self.ai_ambient_gen
+                {
                     let ts = unix_now_secs();
                     if res.user_prompt.starts_with("[poke") {
                         dedup_consecutive_ambient_pokes(&mut self.ai_history);
@@ -542,7 +550,7 @@ impl PetState {
                     });
                     self.ai_updated_at = ts;
                     self.compact_ambient_state();
-                    save_mem = true;
+                    save_mem = self.config.ai.persist_context;
                 }
                 let mut out = if self.dragging {
                     let now = Instant::now();

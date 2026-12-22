@@ -925,6 +925,7 @@ impl PetState {
                     history: Vec::new(),
                     summary: String::new(),
                     session_id: generate_opencode_session_id(),
+                    memory_gen: 0,
                 });
                 return out;
             }

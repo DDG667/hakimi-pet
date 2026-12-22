@@ -400,7 +400,7 @@ pub(crate) fn cmd_ask(
     }
     warn_if_insecure_http_key(&cfg.ai);
     let context = read_piped_stdin_capped(16_384);
-    let use_memory = !no_memory && cfg.ai.memory_enabled();
+    let use_memory = !no_memory && cfg.ai.persist_context && cfg.ai.memory_enabled();
     let max_turns = cfg.ai.effective_memory_turns();
     let (max_chars, max_summary, compact_ratio) = cfg.ai.effective_context_limits("chat");
     if new && !no_memory {
@@ -506,7 +506,7 @@ pub(crate) fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let use_memory = !args.no_memory && cfg.ai.memory_enabled();
+    let use_memory = !args.no_memory && cfg.ai.persist_context && cfg.ai.memory_enabled();
     let max_turns = cfg.ai.effective_memory_turns();
     let (max_chars, max_summary, compact_ratio) = cfg.ai.effective_context_limits("chat");
     if args.new && !args.no_memory {

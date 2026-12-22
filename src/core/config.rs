@@ -415,6 +415,10 @@ pub fn normalize_api_format(raw: &str) -> &'static str {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AiConfig {
@@ -429,6 +433,8 @@ pub struct AiConfig {
     pub cooldown_sec: u64,
     #[serde(serialize_with = "serialize_f32_2dp")]
     pub poke_chance: f32,
+    #[serde(default = "default_true")]
+    pub persist_context: bool,
     pub memory_turns: usize,
     pub memory_unlimited: bool,
     pub memory_context_chars: usize,
@@ -455,6 +461,7 @@ impl Default for AiConfig {
             timeout_ms: 12_000,
             cooldown_sec: 45,
             poke_chance: 0.35,
+            persist_context: true,
             memory_turns: 8,
             memory_unlimited: false,
             memory_context_chars: 48_000,
