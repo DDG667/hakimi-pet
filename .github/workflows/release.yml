@@ -97,7 +97,7 @@ jobs:
         run: |
           cat checksums/sha256-linux/hakimi-pet-linux-x86_64.tar.gz.sha256 checksums/sha256-windows/hakimi-pet-windows-x86_64.zip.sha256 > SHA256SUMS
           for i in 1 2 3 4 5; do
-            if gh release upload "${GITHUB_REF_NAME}" SHA256SUMS --clobber; then
+            if gh release upload "${GITHUB_REF_NAME}" SHA256SUMS --repo "${GITHUB_REPOSITORY}" --clobber; then
               exit 0
             fi
             sleep 5
