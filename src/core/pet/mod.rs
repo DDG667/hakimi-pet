@@ -121,6 +121,7 @@ pub enum MenuAction {
     OpenRepoUrl,
     OpenReleaseUrl,
     CheckUpdate,
+    InstallUpdate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +223,7 @@ pub struct StateOutcome {
     pub open_config_file: bool,
     pub copy_to_clipboard: Option<String>,
     pub check_update: bool,
+    pub install_update: bool,
     pub open_url: Option<String>,
 }
 

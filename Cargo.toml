@@ -16,6 +16,7 @@ cosmic-text = "0.19"
 image = { version = "0.25", default-features = false, features = ["png"] }
 libloading = "0.8"
 fastrand = "2"
+flate2 = "1"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip", "json", "proxy-from-env", "socks-proxy"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

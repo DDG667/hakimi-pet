@@ -9,7 +9,10 @@ use crate::core::config::load_config;
 use crate::core::i18n::Language;
 use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
 use crate::core::mood::Mood;
-use crate::core::update::{check_latest_release, UpdateStatus, APP_VERSION};
+use crate::core::update::{
+    check_latest_release, perform_self_update, run_windows_update_helper, UpdateOutcome,
+    UpdateStage, UpdateStatus, APP_VERSION,
+};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -136,8 +139,24 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         note: Vec<String>,
     },
-    /// Check GitHub Releases for a newer version
-    Update,
+    /// Check GitHub Releases for a newer version (or download & install with SHA-256 verification)
+    Update {
+        /// Only check for updates without downloading or installing
+        #[arg(long)]
+        check: bool,
+    },
+    /// Internal Windows deferred binary replacement helper
+    #[command(hide = true)]
+    ApplyUpdateHelper {
+        #[arg(long)]
+        wait_pid: u32,
+        #[arg(long)]
+        src: std::path::PathBuf,
+        #[arg(long)]
+        dst: std::path::PathBuf,
+        #[arg(long)]
+        relaunch: bool,
+    },
     /// Run desktop pet daemon in foreground
     Run,
 }
@@ -345,26 +364,87 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Cmd::Update => match check_latest_release() {
-            UpdateStatus::UpToDate { latest } => {
-                println!(
-                    "{}",
-                    crate::core::i18n::msg_update_up_to_date(lang, &latest)
-                );
-                println!("  current: v{APP_VERSION}");
-                ExitCode::SUCCESS
+        Cmd::Update { check } => {
+            if check {
+                return match check_latest_release() {
+                    UpdateStatus::UpToDate { latest } => {
+                        println!(
+                            "{}",
+                            crate::core::i18n::msg_update_up_to_date(lang, &latest)
+                        );
+                        println!("  current: v{APP_VERSION}");
+                        ExitCode::SUCCESS
+                    }
+                    UpdateStatus::Available { latest, url } => {
+                        println!("{}", crate::core::i18n::msg_update_available(lang, &latest));
+                        println!("  current: v{APP_VERSION} -> latest: {latest}");
+                        println!("  release: {url}");
+                        ExitCode::SUCCESS
+                    }
+                    UpdateStatus::Error(e) => {
+                        eprintln!("hakimi-pet update check failed: {e}");
+                        ExitCode::FAILURE
+                    }
+                    _ => ExitCode::SUCCESS,
+                };
             }
-            UpdateStatus::Available { latest, url } => {
-                println!("{}", crate::core::i18n::msg_update_available(lang, &latest));
-                println!("  current: v{APP_VERSION} -> latest: {latest}");
-                println!("  release: {url}");
-                ExitCode::SUCCESS
+            let was_running = platform::is_daemon_running().is_some();
+            match perform_self_update(
+                |st| match st {
+                    UpdateStatus::Updating { latest, stage } => {
+                        let s = match stage {
+                            UpdateStage::Downloading => "downloading",
+                            UpdateStage::Verifying => "verifying SHA-256",
+                            UpdateStage::Installing => "installing",
+                        };
+                        println!("🐾 Updating to {latest}: {s}...");
+                    }
+                    UpdateStatus::Restarting { latest } => {
+                        println!("🐾 Updated to {latest}, restarting...");
+                    }
+                    _ => {}
+                },
+                false,
+            ) {
+                Ok(UpdateOutcome::AlreadyUpToDate { latest }) => {
+                    println!(
+                        "{}",
+                        crate::core::i18n::msg_update_up_to_date(lang, &latest)
+                    );
+                    println!("  current: v{APP_VERSION}");
+                    ExitCode::SUCCESS
+                }
+                Ok(UpdateOutcome::UpdatedAndRestarting { latest, .. }) => {
+                    println!("🐾 Updated hakimi-pet to {latest} (SHA-256 verified)!");
+                    if was_running {
+                        if let Err(e) = platform::stop_daemon() {
+                            eprintln!("warning: failed to stop old daemon: {e}");
+                        }
+                        if let Ok(exe) = std::env::current_exe() {
+                            if let Err(e) = std::process::Command::new(exe).arg("start").status() {
+                                eprintln!("warning: failed to restart daemon: {e}");
+                            }
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("hakimi-pet update failed: {e}");
+                    ExitCode::FAILURE
+                }
             }
-            UpdateStatus::Error(e) => {
-                eprintln!("hakimi-pet update check failed: {e}");
+        }
+        Cmd::ApplyUpdateHelper {
+            wait_pid,
+            src,
+            dst,
+            relaunch,
+        } => match run_windows_update_helper(wait_pid, &src, &dst, relaunch) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("apply-update-helper failed: {e}");
                 ExitCode::FAILURE
             }
-            _ => ExitCode::SUCCESS,
         },
         Cmd::Start => cmd_start(lang),
         Cmd::Stop => cmd_stop(lang),

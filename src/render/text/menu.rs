@@ -1550,15 +1550,25 @@ impl TextRenderer {
 
         // 2. Update status banner
         let is_avail = matches!(input.update_status, UpdateStatus::Available { .. });
-        let status_action = if is_avail {
-            MenuAction::OpenReleaseUrl
+        let is_busy = matches!(
+            input.update_status,
+            UpdateStatus::Checking
+                | UpdateStatus::Updating { .. }
+                | UpdateStatus::Restarting { .. }
+        );
+        let status_action = if is_avail || is_busy {
+            MenuAction::InstallUpdate
         } else {
             MenuAction::CheckUpdate
         };
         let (st_bg, st_fg) = match input.update_status {
-            UpdateStatus::UpToDate { .. } => (col([40, 62, 54, 235]), [158, 206, 106]),
+            UpdateStatus::UpToDate { .. } | UpdateStatus::Restarting { .. } => {
+                (col([40, 62, 54, 235]), [158, 206, 106])
+            }
             UpdateStatus::Available { .. } => (col([76, 42, 58, 235]), [255, 168, 184]),
-            UpdateStatus::Checking => (col(theme::PRIMARY_CONTAINER), [125, 207, 255]),
+            UpdateStatus::Checking | UpdateStatus::Updating { .. } => {
+                (col(theme::PRIMARY_CONTAINER), [125, 207, 255])
+            }
             UpdateStatus::Idle | UpdateStatus::Error(_) => {
                 (col(theme::SURFACE_TONAL), theme::TEXT_SECONDARY)
             }
@@ -1601,10 +1611,15 @@ impl TextRenderer {
         idx_counter += 1;
         cur_y += status_h + gap;
 
-        // 3 & 4. Bottom buttons: Check Update | Releases
+        // 3 & 4. Bottom buttons: Check/Install Update | Releases
         let half_w = (inner_w - gap) * 0.5;
+        let primary_btn = if is_avail {
+            (ui.btn_install_update, MenuAction::InstallUpdate, true)
+        } else {
+            (ui.btn_check_update, MenuAction::CheckUpdate, true)
+        };
         let buttons: [(&str, MenuAction, bool); 2] = [
-            (ui.btn_check_update, MenuAction::CheckUpdate, true),
+            primary_btn,
             (ui.btn_open_releases, MenuAction::OpenReleaseUrl, false),
         ];
         for (i, (label, act, primary)) in buttons.iter().enumerate() {

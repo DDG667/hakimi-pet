@@ -507,13 +507,45 @@ impl PetState {
                 };
             }
             MenuAction::CheckUpdate => {
-                if matches!(self.update_status, UpdateStatus::Checking) {
+                if matches!(
+                    self.update_status,
+                    UpdateStatus::Checking
+                        | UpdateStatus::Updating { .. }
+                        | UpdateStatus::Restarting { .. }
+                ) {
                     return StateOutcome::default();
                 }
                 self.update_status = UpdateStatus::Checking;
                 return StateOutcome {
                     needs_redraw: true,
                     check_update: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::InstallUpdate => {
+                let latest = match &self.update_status {
+                    UpdateStatus::Available { latest, .. } => latest.clone(),
+                    UpdateStatus::Checking
+                    | UpdateStatus::Updating { .. }
+                    | UpdateStatus::Restarting { .. } => {
+                        return StateOutcome::default();
+                    }
+                    _ => {
+                        self.update_status = UpdateStatus::Checking;
+                        return StateOutcome {
+                            needs_redraw: true,
+                            check_update: true,
+                            ..Default::default()
+                        };
+                    }
+                };
+                self.update_status = UpdateStatus::Updating {
+                    latest,
+                    stage: crate::core::update::UpdateStage::Downloading,
+                };
+                return StateOutcome {
+                    needs_redraw: true,
+                    install_update: true,
                     ..Default::default()
                 };
             }
@@ -1023,6 +1055,31 @@ impl PetState {
         }
     }
 
+    pub fn on_update_progress(&mut self, status: UpdateStatus) -> StateOutcome {
+        self.update_status = status.clone();
+        if self.stealth || self.is_hidden() {
+            return StateOutcome {
+                needs_redraw: self.menu_open,
+                ..Default::default()
+            };
+        }
+        match status {
+            UpdateStatus::Error(err) => {
+                let msg = crate::core::i18n::msg_update_error_detail(self.lang(), &err);
+                self.show_message(msg, Mood::Sweat, 7)
+            }
+            UpdateStatus::Restarting { latest } => self.show_message(
+                format_about_update_status_restart(self.lang(), &latest),
+                Mood::Sparkle,
+                5,
+            ),
+            _ => StateOutcome {
+                needs_redraw: true,
+                ..Default::default()
+            },
+        }
+    }
+
     pub fn on_update_checked(&mut self, status: UpdateStatus) -> StateOutcome {
         self.update_status = status.clone();
         if self.stealth || self.is_hidden() {
@@ -1050,4 +1107,14 @@ impl PetState {
             },
         }
     }
+}
+
+fn format_about_update_status_restart(lang: crate::core::i18n::Language, latest: &str) -> String {
+    crate::core::i18n::format_about_update_status(
+        lang,
+        &UpdateStatus::Restarting {
+            latest: latest.to_string(),
+        },
+        crate::core::update::APP_VERSION,
+    )
 }

@@ -10,7 +10,10 @@ use crate::core::config::{
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_tray_tip, msg_welcome};
 use crate::core::mood::Mood;
 use crate::core::pet::{AiDialogAction, MenuAction, PetState, Rect, SliderKind, StateOutcome};
-use crate::core::update::{check_latest_release, UpdateStatus};
+use crate::core::update::{
+    check_latest_release, cleanup_stale_update_artifacts, perform_self_update, UpdateOutcome,
+    UpdateStatus,
+};
 use crate::platform::windows::ipc::{spawn_ipc_server, IpcEvent, SingleInstanceGuard};
 use crate::platform::windows::media::spawn_media_listener;
 use crate::platform::windows::sysmon::query_hw_status;
@@ -76,6 +79,8 @@ enum WinMsg {
     HwUpdated(HwStatus),
     AiCompleted(AiResult),
     UpdateChecked(UpdateStatus),
+    UpdateProgress(UpdateStatus),
+    UpdateDeferredExit,
 }
 
 struct WinApp {
@@ -202,6 +207,7 @@ fn remove_tray_icon(hwnd: HWND) {
 
 pub fn run_daemon() -> Result<(), String> {
     let _guard = SingleInstanceGuard::acquire()?;
+    cleanup_stale_update_artifacts();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -532,6 +538,38 @@ impl WinApp {
                     }
                 });
         }
+        if out.install_update {
+            let upd_tx = self.tx.clone();
+            let upd_hwnd = self.hwnd_slot.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-updater".to_string())
+                .spawn(move || {
+                    let tx_stage = upd_tx.clone();
+                    let hwnd_stage = upd_hwnd.clone();
+                    let send_msg = |msg: WinMsg| {
+                        let _ = tx_stage.send(msg);
+                        let h = hwnd_stage.load(Ordering::Relaxed);
+                        if h != 0 {
+                            unsafe {
+                                PostMessageW(h as HWND, WM_APP_IPC, 0, 0);
+                            }
+                        }
+                    };
+                    match perform_self_update(|st| send_msg(WinMsg::UpdateProgress(st)), true) {
+                        Ok(UpdateOutcome::AlreadyUpToDate { latest }) => {
+                            send_msg(WinMsg::UpdateChecked(UpdateStatus::UpToDate { latest }));
+                        }
+                        Ok(UpdateOutcome::UpdatedAndRestarting { mode, .. }) => {
+                            if mode == crate::core::update::ReplaceMode::DeferredHelperExit {
+                                send_msg(WinMsg::UpdateDeferredExit);
+                            }
+                        }
+                        Err(e) => {
+                            send_msg(WinMsg::UpdateProgress(UpdateStatus::Error(e)));
+                        }
+                    }
+                });
+        }
         if out.refresh_autostart {
             let actual = crate::platform::is_autostart_enabled();
             if self.pet.autostart_enabled != actual {
@@ -788,6 +826,13 @@ impl WinApp {
                 WinMsg::UpdateChecked(status) => {
                     let out = self.pet.on_update_checked(status);
                     self.apply_outcome(out);
+                }
+                WinMsg::UpdateProgress(status) => {
+                    let out = self.pet.on_update_progress(status);
+                    self.apply_outcome(out);
+                }
+                WinMsg::UpdateDeferredExit => {
+                    unsafe { PostMessageW(self.hwnd, WM_APP_QUIT, 0, 0) };
                 }
             }
         }

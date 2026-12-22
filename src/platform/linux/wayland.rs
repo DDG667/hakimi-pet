@@ -12,7 +12,9 @@ use crate::core::mood::Mood;
 use crate::core::pet::{
     AiDialogAction, MenuAction, PetState, Rect, SliderKind, StateOutcome, SurfaceLayout,
 };
-use crate::core::update::{check_latest_release, UpdateStatus};
+use crate::core::update::{
+    check_latest_release, cleanup_stale_update_artifacts, perform_self_update, UpdateStatus,
+};
 use crate::platform::linux::ipc::{spawn_ipc_server, IpcEvent, PidLock};
 use crate::platform::linux::media::spawn_mpris_listener;
 use crate::platform::linux::sysmon::{read_ram_pct, LinuxSysMon};
@@ -91,6 +93,7 @@ enum LoopMsg {
     HwUpdated(HwStatus),
     AiCompleted(AiResult),
     UpdateChecked(UpdateStatus),
+    UpdateProgress(UpdateStatus),
     ClipboardRead {
         kind: ClipboardReadKind,
         result: Result<String, String>,
@@ -180,6 +183,7 @@ struct App {
 
 pub fn run_daemon() -> Result<(), String> {
     let _pid_lock = PidLock::acquire()?;
+    cleanup_stale_update_artifacts();
 
     let conn = Connection::connect_to_env()
         .map_err(|e| format!("failed to connect to Wayland display: {e}"))?;
@@ -467,6 +471,10 @@ impl App {
                 let out = self.pet.on_update_checked(status);
                 self.apply_outcome(out);
             }
+            LoopMsg::UpdateProgress(status) => {
+                let out = self.pet.on_update_progress(status);
+                self.apply_outcome(out);
+            }
             LoopMsg::ClipboardRead { kind, result } => {
                 let out = match kind {
                     ClipboardReadKind::KeyOrUrl => self.pet.apply_clipboard_ai_text(result),
@@ -616,6 +624,29 @@ impl App {
                 .spawn(move || {
                     let status = check_latest_release();
                     let _ = upd_tx.send(LoopMsg::UpdateChecked(status));
+                });
+        }
+        if out.install_update {
+            let upd_tx = self.msg_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-updater".to_string())
+                .spawn(move || {
+                    let tx_stage = upd_tx.clone();
+                    match perform_self_update(
+                        |st| {
+                            let _ = tx_stage.send(LoopMsg::UpdateProgress(st));
+                        },
+                        true,
+                    ) {
+                        Ok(crate::core::update::UpdateOutcome::AlreadyUpToDate { latest }) => {
+                            let _ = upd_tx
+                                .send(LoopMsg::UpdateChecked(UpdateStatus::UpToDate { latest }));
+                        }
+                        Ok(crate::core::update::UpdateOutcome::UpdatedAndRestarting { .. }) => {}
+                        Err(e) => {
+                            let _ = upd_tx.send(LoopMsg::UpdateProgress(UpdateStatus::Error(e)));
+                        }
+                    }
                 });
         }
         if out.refresh_autostart {

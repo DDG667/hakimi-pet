@@ -1287,3 +1287,42 @@ fn autostart_toggle_refreshes_and_rolls_back_on_error() {
         .as_ref()
         .is_some_and(|b| b.text.contains("permission denied")));
 }
+
+#[test]
+fn install_update_state_machine_and_duplicate_guard() {
+    use crate::core::update::UpdateStage;
+
+    let mut pet = PetState::new(16, 12, false, AppConfig::default());
+    pet.menu_open = true;
+    pet.menu_page = MenuPage::About;
+    pet.update_status = UpdateStatus::Available {
+        latest: "v9.9.9".to_string(),
+        url: "https://github.com/DDG667/hakimi-pet/releases/tag/v9.9.9".to_string(),
+    };
+
+    let inst = pet.execute_menu_action(MenuAction::InstallUpdate);
+    assert!(inst.install_update);
+    assert!(matches!(
+        pet.update_status,
+        UpdateStatus::Updating {
+            stage: UpdateStage::Downloading,
+            ..
+        }
+    ));
+    // Duplicate clicks while updating are ignored
+    assert!(
+        !pet.execute_menu_action(MenuAction::InstallUpdate)
+            .install_update
+    );
+    assert!(
+        !pet.execute_menu_action(MenuAction::CheckUpdate)
+            .check_update
+    );
+
+    let err = pet.on_update_progress(UpdateStatus::Error("SHA-256 mismatch".to_string()));
+    assert!(err.needs_redraw);
+    assert!(pet
+        .bubble
+        .as_ref()
+        .is_some_and(|b| b.text.contains("SHA-256")));
+}

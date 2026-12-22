@@ -682,6 +682,7 @@ dependencies = [
  "clap",
  "cosmic-text",
  "fastrand",
+ "flate2",
  "image",
  "libc",
  "libloading",
