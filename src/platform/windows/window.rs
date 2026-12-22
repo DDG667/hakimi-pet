@@ -984,7 +984,6 @@ unsafe extern "system" fn wnd_proc(
                 KillTimer(hwnd, TIMER_LONG_PRESS);
                 if PetState::can_enter_long_press_drag(
                     app.left_pressed,
-                    app.moved_too_far,
                     app.pet.dragging,
                     app.pet.is_hidden(),
                 ) {
@@ -1128,8 +1127,26 @@ unsafe extern "system" fn wnd_proc(
                 let dist = (((cur.x - app.press_screen.x) as f64 / app.scale).powi(2)
                     + ((cur.y - app.press_screen.y) as f64 / app.scale).powi(2))
                 .sqrt();
-                if dist > DRAG_CANCEL_DIST_PX {
+                if PetState::can_start_motion_drag(
+                    app.left_pressed,
+                    app.pet.dragging,
+                    app.pet.is_hidden(),
+                    dist,
+                    DRAG_CANCEL_DIST_PX,
+                ) {
+                    KillTimer(hwnd, TIMER_LONG_PRESS);
                     app.moved_too_far = true;
+                    let out = app.pet.enter_drag();
+                    app.apply_outcome(out);
+                    let total_dx = ((cur.x - app.press_screen.x) as f64 / app.scale).round() as i32;
+                    let total_dy = ((cur.y - app.press_screen.y) as f64 / app.scale).round() as i32;
+                    let step_dx = (cur.x - app.prev_drag_screen.x) as f64 / app.scale;
+                    app.prev_drag_screen = cur;
+                    app.pet.margin_right = app.drag_start_margins.0 - total_dx;
+                    app.pet.margin_bottom = app.drag_start_margins.1 - total_dy;
+                    app.pet.clamp_margins();
+                    app.pet.update_drag_tilt(step_dx);
+                    app.render_layered();
                 }
             } else if app.pet.menu_open {
                 let hit = app.hit_menu_target(lx, ly).map(|(i, _, _)| i);

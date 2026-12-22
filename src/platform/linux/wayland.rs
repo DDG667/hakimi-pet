@@ -972,6 +972,30 @@ impl App {
         None
     }
 
+    fn start_drag_now(&mut self, initial_delta: Option<(f64, f64)>) {
+        self.cancel_long_press_timer();
+        if initial_delta.is_none() {
+            if let Some(lay) = self.last_layout.as_ref() {
+                self.grab_avatar_rel = (
+                    self.pointer_pos.0 - lay.avatar_rect.x as f64,
+                    self.pointer_pos.1 - lay.avatar_rect.y as f64,
+                );
+            }
+        }
+        let (dx, dy) = initial_delta.unwrap_or((0.0, 0.0));
+        self.drag_acc_x = dx;
+        self.drag_acc_y = dy;
+        self.seen_relative_motion = false;
+        self.drag_pending_commit = false;
+        self.drag_frame_pending = false;
+        let out = self.pet.enter_drag();
+        self.apply_outcome(out);
+        self.set_cursor(Shape::Grabbing);
+        if dx != 0.0 || dy != 0.0 {
+            self.flush_drag_frame();
+        }
+    }
+
     fn flush_drag_frame(&mut self) {
         self.drag_pending_commit = false;
         let step_x = self.drag_acc_x.trunc() as i32;
@@ -1418,12 +1442,23 @@ impl PointerHandler for App {
                         continue;
                     }
 
-                    if self.left_pressed && !self.moved_too_far {
+                    if self.left_pressed {
                         let dist = ((mx - self.press_pos.0).powi(2)
                             + (my - self.press_pos.1).powi(2))
                         .sqrt();
-                        if dist > DRAG_CANCEL_DIST_PX {
+                        if PetState::can_start_motion_drag(
+                            self.left_pressed,
+                            self.pet.dragging,
+                            self.pet.is_hidden(),
+                            dist,
+                            DRAG_CANCEL_DIST_PX,
+                        ) {
                             self.moved_too_far = true;
+                            self.start_drag_now(Some((
+                                mx - self.press_pos.0,
+                                my - self.press_pos.1,
+                            )));
+                            continue;
                         }
                     }
 
@@ -1550,24 +1585,11 @@ impl PointerHandler for App {
                                         app.long_press_token = None;
                                         if PetState::can_enter_long_press_drag(
                                             app.left_pressed,
-                                            app.moved_too_far,
                                             app.pet.dragging,
                                             app.pet.is_hidden(),
                                         ) {
-                                            if let Some(lay) = app.last_layout.as_ref() {
-                                                app.grab_avatar_rel = (
-                                                    app.pointer_pos.0 - lay.avatar_rect.x as f64,
-                                                    app.pointer_pos.1 - lay.avatar_rect.y as f64,
-                                                );
-                                            }
-                                            app.drag_acc_x = 0.0;
-                                            app.drag_acc_y = 0.0;
-                                            app.seen_relative_motion = false;
-                                            app.drag_pending_commit = false;
-                                            app.drag_frame_pending = false;
-                                            let out = app.pet.enter_drag();
-                                            app.apply_outcome(out);
-                                            app.set_cursor(Shape::Grabbing);
+                                            app.moved_too_far = true;
+                                            app.start_drag_now(None);
                                         }
                                         TimeoutAction::Drop
                                     },

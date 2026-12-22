@@ -1029,21 +1029,26 @@ fn hw_settings_page_sliders_toggles_and_reset_work() {
 }
 
 #[test]
-fn long_press_drag_guard_blocks_moved_and_hidden_states() {
-    assert!(PetState::can_enter_long_press_drag(
-        true, false, false, false
+fn drag_entry_guards_allow_motion_and_block_hidden_states() {
+    assert!(PetState::can_enter_long_press_drag(true, false, false));
+    assert!(!PetState::can_enter_long_press_drag(false, false, false));
+    assert!(!PetState::can_enter_long_press_drag(true, true, false));
+    assert!(!PetState::can_enter_long_press_drag(true, false, true));
+
+    assert!(PetState::can_start_motion_drag(
+        true, false, false, 10.5, 10.0
     ));
-    assert!(!PetState::can_enter_long_press_drag(
-        false, false, false, false
+    assert!(!PetState::can_start_motion_drag(
+        true, false, false, 10.0, 10.0
     ));
-    assert!(!PetState::can_enter_long_press_drag(
-        true, true, false, false
+    assert!(!PetState::can_start_motion_drag(
+        false, false, false, 10.5, 10.0
     ));
-    assert!(!PetState::can_enter_long_press_drag(
-        true, false, true, false
+    assert!(!PetState::can_start_motion_drag(
+        true, true, false, 10.5, 10.0
     ));
-    assert!(!PetState::can_enter_long_press_drag(
-        true, false, false, true
+    assert!(!PetState::can_start_motion_drag(
+        true, false, true, 10.5, 10.0
     ));
 }
 

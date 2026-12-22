@@ -53,11 +53,20 @@ impl PetState {
 
     pub const fn can_enter_long_press_drag(
         left_pressed: bool,
-        moved_too_far: bool,
         dragging: bool,
         hidden: bool,
     ) -> bool {
-        left_pressed && !moved_too_far && !dragging && !hidden
+        left_pressed && !dragging && !hidden
+    }
+
+    pub fn can_start_motion_drag(
+        left_pressed: bool,
+        dragging: bool,
+        hidden: bool,
+        dist_px: f64,
+        threshold_px: f64,
+    ) -> bool {
+        left_pressed && !dragging && !hidden && dist_px > threshold_px
     }
 
     pub fn enter_drag(&mut self) -> StateOutcome {
