@@ -5,7 +5,7 @@ Project brief and context for AI agents working on `hakimi-pet` (`~/code/hakimi-
 ## 1. Project Goals & UX Expectations
 
 - **Transparent Desktop Pet (Linux Wayland/Niri & Windows Win32)**: Floating, borderless, truly transparent character overlay that never steals keyboard focus from active windows or fullscreen apps, with click-through outside visible elements.
-- **18 Moods / 20 Unified-Style Poses (`sprites/`)**: `wink`, `stare`, `angry`, `sweat` (`sweat` + `sweat_2`), `sparkle` (`sparkle` + `sparkle_2`), `sleepy`, `peace`, `shock`, `paw`, `drag`, `laugh`, `music`, `think`, `shy`, `cry`, `yawn`, `love`, `coffee` (embedded into binary via `include_bytes!`, with runtime override and auto-discovery of external `<mood>_2.png`..`<mood>_8.png` random variants next to the executable/repo).
+- **19 Moods / 21 Unified-Style Poses (`sprites/`)**: `wink`, `stare`, `angry`, `sweat` (`sweat` + `sweat_2`), `sparkle` (`sparkle` + `sparkle_2`), `sleepy`, `peace`, `shock`, `paw`, `drag`, `laugh`, `music`, `think`, `shy`, `cry`, `yawn`, `love`, `coffee`, `thinking_drag` (embedded into binary via `include_bytes!`, with runtime override and auto-discovery of external `<mood>_2.png`..`<mood>_8.png` random variants next to the executable/repo).
 - **Interactions & Material 3 Settings UI**:
   - **Left short-click**: Escalating poke combo + live GPU/CPU temp, RAM summary, or active track/custom quips.
   - **Left long-press drag (`>= 220ms`)**: Relative-pointer (`zwp_relative_pointer_v1`) frame-synced smooth drag with velocity tilt (`drag` pose in normal mode) and atomic persisted position.
@@ -18,10 +18,10 @@ Project brief and context for AI agents working on `hakimi-pet` (`~/code/hakimi-
 
 ## 2. Current Layout & Integration Points
 
-- `src/main.rs`: Unified Rust binary serving daemon (`run`) and CLI (`start|stop|restart|toggle|status|reset|mood|say|stealth|pomodoro|autostart|config|ask|diagnose`).
+- `src/main.rs`: Unified Rust binary serving daemon (`run`) and CLI (`start|stop|restart|toggle|status|reset|mood|say|stealth|pomodoro|autostart|config|ask|diagnose|update`).
 - `src/core/`: OS-independent state machine & layout (`pet/`), OpenAI-compatible AI client & memory (`ai/`), `i18n.rs` (`zh-CN`/`zh-TW`/`en`/`ja`/`auto`), `mood.rs`, `config.rs` (`config.toml` + `[ai]`), `ipc.rs`, `quips.rs`.
 - `src/render/`: Cross-platform 2D software renderer (`tiny-skia` + minimal-fontdb `cosmic-text`) with `theme.rs` (Tokyo Night Storm / Material 3), `sprites.rs`, `text/` (`bubble`, `menu`, `ai_settings`, `dialog`, `markdown`, `primitives`).
-- `src/platform/linux/`: Wayland Layer-Shell (`smithay-client-toolkit` + `calloop` + `wp_fractional_scale_v1` + `wp_viewporter` + `zwp_relative_pointer_v1` + `zwlr_foreign_toplevel_manager_v1`), event-driven MPRIS + metadata (`zbus`), NVML/hwmon/procfs (`libloading`), Unix socket + `flock` IPC + systemd user unit autostart.
+- `src/platform/linux/`: Wayland Layer-Shell (`smithay-client-toolkit` + `calloop` + `wp_fractional_scale_v1` + `wp_viewporter` + `zwp_relative_pointer_v1` + `zwlr_foreign_toplevel_manager_v1`), event-driven MPRIS + metadata (`zbus`), NVML/hwmon/procfs (`libloading`), Unix socket + `flock` IPC + XDG `.desktop` autostart (with legacy systemd cleanup).
 - `src/platform/windows/`: Win32 `UpdateLayeredWindow` (`WS_EX_NOACTIVATE`), tray icon, Named Pipe IPC, `GlobalMemoryStatusEx` + `nvml.dll`, WinRT SMTC (`windows::Media::Control`), Registry autostart.
 - `.github/workflows/ci.yml`: Linux + Windows CI checks.
 
