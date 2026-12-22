@@ -189,7 +189,7 @@ impl Renderer {
         // 2. Avatar sprite with squash-and-stretch + drag/music tilt
         if let Some(sprite) = self
             .sprites
-            .get_or_load(pet.current_mood, pet.mood_variant_seed)
+            .get_or_load(pet.effective_sprite_mood(), pet.mood_variant_seed)
         {
             let av = pet.avatar_size();
             let float_headroom = frame.layout.avatar_rect.h - av;

@@ -66,20 +66,22 @@ impl PetState {
             return out;
         }
         self.dragging = true;
-        if self.ai_dialog.is_none() {
-            self.cancel_pending_ai();
-        }
+        self.ai_result_during_drag = None;
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
         self.confirm_clear_memory = false;
-        self.bubble = None;
         self.ai_dialog_hover = None;
         self.drag_tilt_rad = 0.0;
-        out.cancel_bubble_timer = true;
         if self.stealth {
+            self.bubble = None;
+            out.cancel_bubble_timer = true;
             self.set_mood(Mood::Sleepy);
+        } else if self.is_ai_thinking() {
+            // Keep active AI request, thinking bubble, and bubble timer alive during drag.
         } else {
+            self.bubble = None;
+            out.cancel_bubble_timer = true;
             self.set_mood(Mood::Drag);
         }
         out.needs_redraw = true;
@@ -119,15 +121,20 @@ impl PetState {
             self.drag_tilt_rad = 0.0;
             self.set_mood(Mood::Sleepy);
             out.needs_redraw = true;
-        } else if let Some(dlg) = self.ai_dialog.as_ref() {
+        } else if self.is_ai_thinking() {
             self.last_interaction = Instant::now();
             self.drag_tilt_rad = 0.0;
-            let mood = if dlg.loading {
-                Mood::Think
-            } else {
-                self.resting_mood()
-            };
-            self.set_mood(mood);
+            self.current_mood = Mood::Think;
+            out.needs_redraw = true;
+        } else if let Some(result_mood) = self.ai_result_during_drag.take() {
+            self.last_interaction = Instant::now();
+            self.drag_tilt_rad = 0.0;
+            self.set_mood(result_mood);
+            out.needs_redraw = true;
+        } else if self.ai_dialog.is_some() {
+            self.last_interaction = Instant::now();
+            self.drag_tilt_rad = 0.0;
+            self.set_mood(self.resting_mood());
             out.needs_redraw = true;
         } else {
             self.last_interaction = Instant::now();
@@ -319,7 +326,12 @@ impl PetState {
         let choices: Vec<Mood> = ALL_MOODS
             .iter()
             .copied()
-            .filter(|&m| m != self.current_mood && m != Mood::Sleepy && m != Mood::Drag)
+            .filter(|&m| {
+                m != self.current_mood
+                    && m != Mood::Sleepy
+                    && m != Mood::Drag
+                    && m != Mood::ThinkingDrag
+            })
             .collect();
         let chosen = choices[fastrand::usize(..choices.len())];
         self.set_mood(chosen);
@@ -892,6 +904,7 @@ impl PetState {
                 self.cancel_pending_ai();
                 let id = self.ai_seq;
                 self.ai_in_flight_id = Some(id);
+                self.ai_in_flight_thinking = true;
                 let think_dur = (self.config.ai.timeout_ms / 1000 + 2).clamp(5, 60);
                 let label = self.config.ai.provider_label(lang);
                 let mut out = self.show_message_inner(

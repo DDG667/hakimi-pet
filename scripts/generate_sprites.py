@@ -51,6 +51,7 @@ SRC_CRY = os.path.join(RAW_DIR, "cry.jpg")
 SRC_YAWN = os.path.join(RAW_DIR, "yawn.jpg")
 SRC_LOVE = os.path.join(RAW_DIR, "love.jpg")
 SRC_COFFEE = os.path.join(RAW_DIR, "coffee.jpg")
+SRC_THINKING_DRAG = os.path.join(RAW_DIR, "Gemini_Generated_Image_daa7a980f9af4c26.jpeg")
 
 FONT_BOLD = "/usr/share/fonts/gsfonts/NimbusSansNarrow-Bold.otf"
 if not os.path.exists(FONT_BOLD):
@@ -248,7 +249,132 @@ def remove_black_bg(im: Image.Image) -> Image.Image:
     return Image.fromarray(arr, mode="RGBA")
 
 
-def load_cropped(path, target_h=445, clean_bg=False, strip_white=False, strip_black=False, crop_bottom_ratio=1.0):
+def remove_white_bg(im: Image.Image) -> Image.Image:
+    """Remove solid white JPG background, enclosed white hair/arm cavities, and white edge halos.
+
+    Preserves inner cat-ear fluff, white eye sclera, skin highlights, and white sleeve cuffs.
+    """
+    arr = np.array(im.convert("RGBA"))
+    h, w = arr.shape[:2]
+    r = arr[:, :, 0].astype(np.int32)
+    g = arr[:, :, 1].astype(np.int32)
+    b = arr[:, :, 2].astype(np.int32)
+    minc = np.minimum(np.minimum(r, g), b)
+    maxc = np.maximum(np.maximum(r, g), b)
+    chroma = maxc - minc
+    luma = (0.299 * r + 0.587 * g + 0.114 * b)
+
+    # 1) Exterior flood-fill from image borders through near-white low-chroma pixels
+    is_ext_bg = (minc >= 225) & (chroma <= 24)
+    bg_mask = np.zeros((h, w), dtype=bool)
+    q = deque()
+    for x in range(w):
+        for y in (0, h - 1):
+            if is_ext_bg[y, x] and not bg_mask[y, x]:
+                bg_mask[y, x] = True
+                q.append((y, x))
+    for y in range(h):
+        for x in (0, w - 1):
+            if is_ext_bg[y, x] and not bg_mask[y, x]:
+                bg_mask[y, x] = True
+                q.append((y, x))
+    while q:
+        cy, cx = q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not bg_mask[ny, nx] and is_ext_bg[ny, nx]:
+                bg_mask[ny, nx] = True
+                q.append((ny, nx))
+
+    # 2) Enclosed pure-white background cavities (between hair curls, arms/torso, earring loops)
+    # Protect cat-ear fluff, face/eyes/chest center, and white sleeve cuffs.
+    xs = np.arange(w)[None, :]
+    ys = np.arange(h)[:, None]
+    in_ear_fluff = (ys > int(h * 0.20)) & (ys < int(h * 0.36)) & (
+        ((xs > int(w * 0.20)) & (xs < int(w * 0.34)))
+        | ((xs > int(w * 0.62)) & (xs < int(w * 0.74)))
+    )
+    in_eyes_face = (ys > int(h * 0.38)) & (ys < int(h * 0.60)) & (xs > int(w * 0.30)) & (xs < int(w * 0.68))
+    in_cuffs = (ys > int(h * 0.64)) & (ys < int(h * 0.85)) & (
+        ((xs > int(w * 0.24)) & (xs < int(w * 0.38)))
+        | ((xs > int(w * 0.60)) & (xs < int(w * 0.79)))
+    )
+    protected = in_ear_fluff | in_eyes_face | in_cuffs
+
+    cav_cand = (minc >= 244) & (chroma <= 10) & (~bg_mask) & (~protected)
+    visited_cav = np.zeros((h, w), dtype=bool)
+    expand_q = deque()
+    ys_c, xs_c = np.where(cav_cand)
+    for sy, sx in zip(ys_c.tolist(), xs_c.tolist()):
+        if visited_cav[sy, sx]:
+            continue
+        comp = []
+        has_pure_white = False
+        cq = deque([(sy, sx)])
+        visited_cav[sy, sx] = True
+        while cq:
+            cy, cx = cq.popleft()
+            comp.append((cy, cx))
+            if minc[cy, cx] >= 252 and chroma[cy, cx] <= 4:
+                has_pure_white = True
+            for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                if 0 <= ny < h and 0 <= nx < w and not visited_cav[ny, nx] and cav_cand[ny, nx]:
+                    visited_cav[ny, nx] = True
+                    cq.append((ny, nx))
+        if len(comp) >= 80 and has_pure_white:
+            for cy, cx in comp:
+                bg_mask[cy, cx] = True
+                expand_q.append((cy, cx))
+
+    # Expand interior cavities slightly into matching near-white boundary
+    while expand_q:
+        cy, cx = expand_q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not bg_mask[ny, nx] and is_ext_bg[ny, nx] and not protected[ny, nx]:
+                bg_mask[ny, nx] = True
+                expand_q.append((ny, nx))
+
+    # 3) Anti-aliased white-fringe cleanup: smooth alpha ramp + un-mix white background RGB
+    dilated = bg_mask.copy()
+    for _ in range(3):
+        up = np.pad(dilated[1:, :], ((0, 1), (0, 0)), constant_values=False)
+        dn = np.pad(dilated[:-1, :], ((1, 0), (0, 0)), constant_values=False)
+        lt = np.pad(dilated[:, 1:], ((0, 0), (0, 1)), constant_values=False)
+        rt = np.pad(dilated[:, :-1], ((0, 0), (1, 0)), constant_values=False)
+        dilated = dilated | up | dn | lt | rt
+
+    edge_band = dilated & (~bg_mask) & (luma > 185) & (chroma < 48)
+    ey, ex = np.where(edge_band)
+    if len(ey) > 0:
+        # Higher luminance + lower chroma near bg means more white background blend
+        blend_w = np.clip((luma[ey, ex] - 185.0) / 68.0, 0.0, 1.0)
+        chroma_keep = np.clip(chroma[ey, ex].astype(np.float32) / 48.0, 0.0, 1.0)
+        a = np.clip(1.0 - blend_w * (1.0 - 0.65 * chroma_keep), 0.0, 1.0)
+        zero_mask = a <= 0.12
+        bg_mask[ey[zero_mask], ex[zero_mask]] = True
+
+        keep = ~zero_mask
+        ky, kx, ka = ey[keep], ex[keep], a[keep]
+        arr[ky, kx, 3] = np.round(ka * 255.0).astype(np.uint8)
+        # Un-blend against white: fg = (obs - (1 - a) * 255) / a
+        denom = np.maximum(ka, 0.35)[:, None]
+        obs = arr[ky, kx, :3].astype(np.float32)
+        fg = (obs - (1.0 - ka[:, None]) * 255.0) / denom
+        arr[ky, kx, :3] = np.clip(fg, 0.0, 255.0).astype(np.uint8)
+
+    # 4) Remove any stray 1px neutral white speck directly touching transparency
+    up = np.pad(bg_mask[1:, :], ((0, 1), (0, 0)), constant_values=False)
+    dn = np.pad(bg_mask[:-1, :], ((1, 0), (0, 0)), constant_values=False)
+    lt = np.pad(bg_mask[:, 1:], ((0, 0), (0, 1)), constant_values=False)
+    rt = np.pad(bg_mask[:, :-1], ((0, 0), (1, 0)), constant_values=False)
+    touch = up | dn | lt | rt
+    stray = (~bg_mask) & touch & (minc >= 218) & (chroma <= 18) & (~in_cuffs)
+    arr[stray, 3] = 0
+
+    arr[bg_mask, 3] = 0
+    return Image.fromarray(arr, mode="RGBA")
+
+
+def load_cropped(path, target_h=445, clean_bg=False, strip_white=False, strip_black=False, strip_white_bg=False, crop_bottom_ratio=1.0):
     im = Image.open(path).convert("RGBA")
     if clean_bg:
         im = clean_stare_bg(im)
@@ -256,6 +382,8 @@ def load_cropped(path, target_h=445, clean_bg=False, strip_white=False, strip_bl
         im = strip_white_sticker_border(im)
     if strip_black:
         im = remove_black_bg(im)
+    if strip_white_bg:
+        im = remove_white_bg(im)
     bbox = im.getbbox()
     if bbox:
         im = im.crop(bbox)
@@ -430,6 +558,20 @@ def main():
     im_yawn = save_out(base_yawn, "yawn.png")
     im_love = save_out(base_love, "love.png")
     im_coffee = save_out(base_coffee, "coffee.png")
+    if os.path.exists(SRC_THINKING_DRAG):
+        base_thinking_drag = apply_sleepy_palette(
+            load_cropped(SRC_THINKING_DRAG, 476, strip_white_bg=True, crop_bottom_ratio=0.90)
+        )
+        im_thinking_drag = save_out(base_thinking_drag, "thinking_drag.png")
+        td_qc = [im_drag, im_thinking_drag, im_think]
+        qc_sheet = Image.new("RGBA", (OUT_H * len(td_qc), OUT_H * 2), (26, 29, 44, 255))
+        light_strip = Image.new("RGBA", (OUT_H * len(td_qc), OUT_H), (232, 236, 244, 255))
+        qc_sheet.paste(light_strip, (0, OUT_H))
+        for i, im in enumerate(td_qc):
+            qc_sheet.alpha_composite(im, (i * OUT_H, 0))
+            qc_sheet.alpha_composite(im, (i * OUT_H, OUT_H))
+        qc_sheet.save("/tmp/hakimi_thinking_drag_qc.png")
+        print("Saved thinking_drag QC sheet to /tmp/hakimi_thinking_drag_qc.png")
 
     # 5x4 QC contact sheet covering all 20 sprites (18 moods)
     sheet = Image.new("RGBA", (OUT_H * 5, OUT_H * 4), (24, 20, 42, 255))

@@ -23,6 +23,8 @@ pub enum Mood {
     Yawn,
     Love,
     Coffee,
+    #[serde(rename = "thinking_drag")]
+    ThinkingDrag,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,7 +34,7 @@ pub enum BubbleStyle {
     Angry,
 }
 
-pub const ALL_MOODS: [Mood; 18] = [
+pub const ALL_MOODS: [Mood; 19] = [
     Mood::Wink,
     Mood::Stare,
     Mood::Angry,
@@ -51,6 +53,7 @@ pub const ALL_MOODS: [Mood; 18] = [
     Mood::Yawn,
     Mood::Love,
     Mood::Coffee,
+    Mood::ThinkingDrag,
 ];
 
 pub const AWAKE_IDLE_MOODS: [Mood; 10] = [
@@ -87,6 +90,7 @@ impl Mood {
             Mood::Yawn => "yawn",
             Mood::Love => "love",
             Mood::Coffee => "coffee",
+            Mood::ThinkingDrag => "thinking_drag",
         }
     }
 
@@ -128,6 +132,7 @@ impl FromStr for Mood {
             "yawn" => Ok(Mood::Yawn),
             "love" => Ok(Mood::Love),
             "coffee" => Ok(Mood::Coffee),
+            "thinking_drag" | "think_drag" => Ok(Mood::ThinkingDrag),
             other => Err(format!("unknown mood: {other}")),
         }
     }

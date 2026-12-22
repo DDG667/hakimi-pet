@@ -268,6 +268,8 @@ pub struct PetState {
 
     pub ai_seq: u64,
     pub ai_in_flight_id: Option<u64>,
+    pub ai_in_flight_thinking: bool,
+    pub ai_result_during_drag: Option<Mood>,
     pub last_ai_call: Option<Instant>,
     pub ai_history: Vec<ChatMessage>,
     pub ai_summary: String,
@@ -333,6 +335,8 @@ impl PetState {
             drag_tilt_rad: 0.0,
             ai_seq: 0,
             ai_in_flight_id: None,
+            ai_in_flight_thinking: false,
+            ai_result_during_drag: None,
             last_ai_call: None,
             ai_history: Vec::new(),
             ai_summary: String::new(),
@@ -399,6 +403,37 @@ impl PetState {
         self.margin_bottom = self.margin_bottom.clamp(0, max_b);
     }
 
+    pub fn is_ai_thinking(&self) -> bool {
+        (self.ai_in_flight_id.is_some() && self.ai_in_flight_thinking)
+            || self.ai_dialog.as_ref().is_some_and(|dlg| dlg.loading)
+    }
+
+    pub const fn select_sprite_mood(
+        stealth: bool,
+        is_dragging: bool,
+        is_thinking: bool,
+        current_mood: Mood,
+    ) -> Mood {
+        if stealth {
+            return Mood::Sleepy;
+        }
+        match (is_dragging, is_thinking) {
+            (true, true) => Mood::ThinkingDrag,
+            (false, true) => Mood::Think,
+            (true, false) => Mood::Drag,
+            (false, false) => current_mood,
+        }
+    }
+
+    pub fn effective_sprite_mood(&self) -> Mood {
+        Self::select_sprite_mood(
+            self.stealth,
+            self.dragging,
+            self.is_ai_thinking(),
+            self.current_mood,
+        )
+    }
+
     pub fn set_mood(&mut self, mood: Mood) {
         if self.stealth {
             self.current_mood = Mood::Sleepy;
@@ -461,6 +496,7 @@ impl PetState {
                 self.cancel_pending_ai();
                 let id = self.ai_seq;
                 self.ai_in_flight_id = Some(id);
+                self.ai_in_flight_thinking = true;
                 let think_dur = (self.config.ai.timeout_ms / 1000 + 2).clamp(5, 60);
                 let mut out =
                     self.show_message_inner(msg_ai_diagnosing(lang), Mood::Think, think_dur, false);

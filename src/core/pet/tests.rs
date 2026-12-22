@@ -1038,3 +1038,209 @@ fn long_press_drag_guard_blocks_moved_and_hidden_states() {
         true, false, false, true
     ));
 }
+
+#[test]
+fn sprite_mood_matrix_and_non_cancelling_thinking_drag() {
+    use crate::core::ai::AiReply;
+
+    // 1. All 8 (stealth, dragging, thinking) combinations
+    for (stealth, dragging, thinking, expected) in [
+        (true, false, false, Mood::Sleepy),
+        (true, false, true, Mood::Sleepy),
+        (true, true, false, Mood::Sleepy),
+        (true, true, true, Mood::Sleepy),
+        (false, false, false, Mood::Sparkle),
+        (false, false, true, Mood::Think),
+        (false, true, false, Mood::Drag),
+        (false, true, true, Mood::ThinkingDrag),
+    ] {
+        assert_eq!(
+            PetState::select_sprite_mood(stealth, dragging, thinking, Mood::Sparkle),
+            expected,
+            "mismatch for ({stealth}, {dragging}, {thinking})"
+        );
+    }
+
+    // 2. Poke AI thinking -> enter_drag -> end_drag -> reply arrives
+    let mut cfg = AppConfig::default();
+    cfg.ai.enabled = true;
+    cfg.ai.base_url = "http://127.0.0.1:11434/v1".to_string();
+    cfg.ai.model = "qwen2.5:7b".to_string();
+    cfg.ai.poke_chance = 1.0;
+    cfg.ai.cooldown_sec = 10;
+
+    let mut pet = PetState::new(16, 12, false, cfg.clone());
+    let req = pet.short_click().ai_request.expect("expected poke AI req");
+    assert_eq!(pet.effective_sprite_mood(), Mood::Think);
+
+    let drag_out = pet.enter_drag();
+    assert!(!drag_out.cancel_bubble_timer);
+    assert!(pet.bubble.is_some());
+    assert_eq!(pet.ai_in_flight_id, Some(req.id));
+    assert_eq!(pet.effective_sprite_mood(), Mood::ThinkingDrag);
+
+    let end_out = pet.end_drag();
+    assert!(end_out.save_pos.is_some());
+    assert_eq!(pet.ai_in_flight_id, Some(req.id));
+    assert_eq!(pet.effective_sprite_mood(), Mood::Think);
+    assert!(pet.bubble.is_some());
+
+    let res_out = pet.on_ai_result(AiResult {
+        id: req.id,
+        reply: Ok(AiReply {
+            mood: Mood::Love,
+            bubble: "拖完还记得回复喵~".to_string(),
+            detail: None,
+        }),
+        fallback_text: "fb".to_string(),
+        fallback_mood: Mood::Sweat,
+        duration_secs: 6,
+        showed_thinking: true,
+        is_test: false,
+        is_diagnose_bubble: false,
+        is_dialog_followup: false,
+        user_prompt: "[poke x1]".to_string(),
+        session_id: String::new(),
+        dialog_summary: String::new(),
+    });
+    assert!(res_out.needs_redraw);
+    assert_eq!(pet.effective_sprite_mood(), Mood::Love);
+    assert_eq!(
+        pet.bubble.as_ref().map(|b| b.text.as_str()),
+        Some("拖完还记得回复喵~")
+    );
+
+    // 3. Mid-drag reply arrival: ThinkingDrag -> Drag while held -> result mood on release
+    pet.last_ai_call = None;
+    let req2 = pet.short_click().ai_request.expect("expected second req");
+    pet.enter_drag();
+    assert_eq!(pet.effective_sprite_mood(), Mood::ThinkingDrag);
+    let mid_out = pet.on_ai_result(AiResult {
+        id: req2.id,
+        reply: Ok(AiReply {
+            mood: Mood::Peace,
+            bubble: "半空中回复到啦".to_string(),
+            detail: None,
+        }),
+        fallback_text: "fb".to_string(),
+        fallback_mood: Mood::Sweat,
+        duration_secs: 6,
+        showed_thinking: true,
+        is_test: false,
+        is_diagnose_bubble: false,
+        is_dialog_followup: false,
+        user_prompt: "[poke x2]".to_string(),
+        session_id: String::new(),
+        dialog_summary: String::new(),
+    });
+    assert!(mid_out.needs_redraw);
+    assert_eq!(pet.effective_sprite_mood(), Mood::Drag);
+    assert_eq!(
+        pet.bubble.as_ref().map(|b| b.text.as_str()),
+        Some("半空中回复到啦")
+    );
+    pet.end_drag();
+    assert_eq!(pet.effective_sprite_mood(), Mood::Peace);
+    assert_eq!(
+        pet.bubble.as_ref().map(|b| b.text.as_str()),
+        Some("半空中回复到啦")
+    );
+
+    // 4. Diagnose bubble & dialog follow-up stay loading across drag
+    pet.handle_ipc(IpcRequest::Say {
+        text: "cmd failed".to_string(),
+        mood: Mood::Sweat,
+        duration: 10,
+        err_ctx: Some(crate::core::ipc::FailedCmdContext {
+            cmd: "cargo build".to_string(),
+            exit_code: 101,
+            cwd: "/tmp".to_string(),
+            local_hint: None,
+        }),
+    });
+    let diag_req = pet
+        .on_bubble_click()
+        .ai_request
+        .expect("expected diagnose req");
+    pet.enter_drag();
+    assert_eq!(pet.effective_sprite_mood(), Mood::ThinkingDrag);
+    pet.end_drag();
+    assert_eq!(pet.ai_in_flight_id, Some(diag_req.id));
+    assert_eq!(pet.effective_sprite_mood(), Mood::Think);
+    pet.on_ai_result(AiResult {
+        id: diag_req.id,
+        reply: Ok(AiReply {
+            mood: Mood::Sparkle,
+            bubble: "修好啦".to_string(),
+            detail: Some("## 原因\n缺少依赖".to_string()),
+        }),
+        fallback_text: "fb".to_string(),
+        fallback_mood: Mood::Sweat,
+        duration_secs: 12,
+        showed_thinking: true,
+        is_test: false,
+        is_diagnose_bubble: true,
+        is_dialog_followup: false,
+        user_prompt: "cmd".to_string(),
+        session_id: "ses_test".to_string(),
+        dialog_summary: String::new(),
+    });
+    assert!(pet.ai_dialog.is_some());
+
+    let fu_req = pet
+        .execute_ai_dialog_action(AiDialogAction::FollowUpExplain)
+        .ai_request
+        .expect("expected followup req");
+    assert!(pet.ai_dialog.as_ref().unwrap().loading);
+    pet.enter_drag();
+    assert_eq!(pet.effective_sprite_mood(), Mood::ThinkingDrag);
+    assert!(pet.ai_dialog.as_ref().unwrap().loading);
+    pet.end_drag();
+    assert_eq!(pet.effective_sprite_mood(), Mood::Think);
+    assert!(pet.ai_dialog.as_ref().unwrap().loading);
+    pet.on_ai_result(AiResult {
+        id: fu_req.id,
+        reply: Ok(AiReply {
+            mood: Mood::Peace,
+            bubble: "解释完毕".to_string(),
+            detail: Some("详细说明".to_string()),
+        }),
+        fallback_text: "fb".to_string(),
+        fallback_mood: Mood::Sweat,
+        duration_secs: 12,
+        showed_thinking: true,
+        is_test: false,
+        is_diagnose_bubble: true,
+        is_dialog_followup: true,
+        user_prompt: "explain".to_string(),
+        session_id: "ses_test".to_string(),
+        dialog_summary: String::new(),
+    });
+    assert!(!pet.ai_dialog.as_ref().unwrap().loading);
+    assert_eq!(pet.effective_sprite_mood(), Mood::Peace);
+
+    // 5. Stealth ignores late in-flight result and stays Sleepy
+    pet.enter_stealth();
+    pet.ai_in_flight_id = Some(999);
+    pet.ai_in_flight_thinking = true;
+    pet.on_ai_result(AiResult {
+        id: 999,
+        reply: Ok(AiReply {
+            mood: Mood::Sparkle,
+            bubble: "should stay hidden".to_string(),
+            detail: None,
+        }),
+        fallback_text: "fb".to_string(),
+        fallback_mood: Mood::Sweat,
+        duration_secs: 6,
+        showed_thinking: true,
+        is_test: false,
+        is_diagnose_bubble: false,
+        is_dialog_followup: false,
+        user_prompt: "x".to_string(),
+        session_id: String::new(),
+        dialog_summary: String::new(),
+    });
+    assert_eq!(pet.effective_sprite_mood(), Mood::Sleepy);
+    assert!(pet.bubble.is_none());
+}
