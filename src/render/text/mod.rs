@@ -18,16 +18,18 @@ use crate::platform::HwStatus;
 use crate::render::theme;
 use ai_settings::{ai_react_mask, key_src_code};
 use bubble::clip_bubble_text;
+#[cfg(target_os = "android")]
+use cosmic_text::Fallback;
 use cosmic_text::{
-    fontdb, Attrs, Buffer, Color as CtColor, Fallback, Family, FontSystem, Metrics, Shaping,
+    fontdb, Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping,
     Style as CtStyle, SwashCache, Weight, Wrap,
 };
-#[cfg(target_os = "android")]
-use unicode_script::Script;
 use markdown::{parse_inline_markdown, MdSpanKind};
 use menu::format_status_pill;
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
+#[cfg(target_os = "android")]
+use unicode_script::Script;
 
 const SHADOW_PAD: f32 = 8.0;
 const BUBBLE_TAIL_H: f32 = 7.0;
@@ -111,6 +113,7 @@ struct MenuKey {
     media_toast: bool,
     late_night: bool,
     animations: bool,
+    autostart_enabled: bool,
     hw_monitor: bool,
     gpu_alert_temp: i32,
     ram_alert_pct: u8,
@@ -146,6 +149,7 @@ pub struct MenuRenderInput<'a> {
     pub lang: Language,
     pub page: MenuPage,
     pub roast_disabled: bool,
+    pub autostart_enabled: bool,
     pub config: &'a AppConfig,
     pub hw: &'a HwStatus,
     pub media_playing: bool,
@@ -168,7 +172,10 @@ fn sanitize_android_text(text: &str) -> std::borrow::Cow<'_, str> {
         if (0x1F000..=0x1FAFF).contains(&cp) {
             return false;
         }
-        !matches!(cp, 0x2615 | 0x2699 | 0x26A0 | 0x26A1 | 0x2705 | 0x2728 | 0x274C | 0x23F1)
+        !matches!(
+            cp,
+            0x2615 | 0x2699 | 0x26A0 | 0x26A1 | 0x2705 | 0x2728 | 0x274C | 0x23F1
+        )
     }
     if text.chars().all(keep) {
         return std::borrow::Cow::Borrowed(text);
@@ -523,6 +530,7 @@ impl TextRenderer {
             media_toast: input.config.media_toast,
             late_night: input.config.late_night_care,
             animations: input.config.animations,
+            autostart_enabled: input.autostart_enabled,
             hw_monitor: input.config.hw_monitor,
             gpu_alert_temp: input.config.gpu_alert_temp,
             ram_alert_pct: input.config.ram_alert_pct,

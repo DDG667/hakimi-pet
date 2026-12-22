@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "!v*-android-beta*"
 
 permissions:
   contents: write
@@ -37,13 +38,18 @@ jobs:
           cp target/release/hakimi-pet dist-linux/
           cp zsh/hakimi-roast.zsh README.md LICENSE dist-linux/
           tar -C dist-linux -czf hakimi-pet-linux-x86_64.tar.gz .
+          sha256sum hakimi-pet-linux-x86_64.tar.gz > hakimi-pet-linux-x86_64.tar.gz.sha256
           for i in 1 2 3 4 5; do
-            if gh release upload "${GITHUB_REF_NAME}" hakimi-pet-linux-x86_64.tar.gz --clobber; then
+            if gh release upload "${GITHUB_REF_NAME}" hakimi-pet-linux-x86_64.tar.gz hakimi-pet-linux-x86_64.tar.gz.sha256 --clobber; then
               exit 0
             fi
             sleep 5
           done
           exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sha256-linux
+          path: hakimi-pet-linux-x86_64.tar.gz.sha256
 
   windows:
     needs: ensure-release
@@ -62,9 +68,39 @@ jobs:
           Copy-Item target\release\hakimi-pet.exe dist-win\
           Copy-Item powershell\hakimi-roast.ps1, README.md, LICENSE dist-win\
           Compress-Archive -Path dist-win\* -DestinationPath hakimi-pet-windows-x86_64.zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 hakimi-pet-windows-x86_64.zip).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText(
+            (Join-Path $PWD "hakimi-pet-windows-x86_64.zip.sha256"),
+            "$hash  hakimi-pet-windows-x86_64.zip`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
           for ($i = 0; $i -lt 5; $i++) {
-            gh release upload "$env:GITHUB_REF_NAME" hakimi-pet-windows-x86_64.zip --clobber
+            gh release upload "$env:GITHUB_REF_NAME" hakimi-pet-windows-x86_64.zip hakimi-pet-windows-x86_64.zip.sha256 --clobber
             if ($LASTEXITCODE -eq 0) { exit 0 }
             Start-Sleep -Seconds 5
           }
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sha256-windows
+          path: hakimi-pet-windows-x86_64.zip.sha256
+
+  checksums:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: checksums
+      - name: Publish combined SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat checksums/sha256-linux/hakimi-pet-linux-x86_64.tar.gz.sha256 checksums/sha256-windows/hakimi-pet-windows-x86_64.zip.sha256 > SHA256SUMS
+          for i in 1 2 3 4 5; do
+            if gh release upload "${GITHUB_REF_NAME}" SHA256SUMS --repo "${GITHUB_REPOSITORY}" --clobber; then
+              exit 0
+            fi
+            sleep 5
+          done
           exit 1

@@ -1,6 +1,6 @@
 [package]
 name = "hakimi-pet"
-version = "0.5.9"
+version = "0.5.10"
 edition = "2021"
 rust-version = "1.88"
 license = "LGPL-3.0-or-later"
@@ -25,6 +25,7 @@ cosmic-text = "0.19"
 image = { version = "0.25", default-features = false, features = ["png"] }
 libloading = "0.8"
 fastrand = "2"
+flate2 = "1"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip", "json", "proxy-from-env", "socks-proxy"] }
 unicode-script = "0.5"
 

@@ -1,6 +1,6 @@
 use crate::core::ai::{
-    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, memory_generation,
-    save_memory_store_if_gen, AiResult,
+    cleanup_memory_if_disabled_or_expired, clear_all_memory, execute_ambient_request,
+    load_memory_store_with_gen, memory_generation, save_memory_store_if_gen, AiResult,
 };
 use crate::core::config::{
     config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
@@ -12,7 +12,9 @@ use crate::core::mood::Mood;
 use crate::core::pet::{
     AiDialogAction, MenuAction, PetState, Rect, SliderKind, StateOutcome, SurfaceLayout,
 };
-use crate::core::update::{check_latest_release, UpdateStatus};
+use crate::core::update::{
+    check_latest_release, cleanup_stale_update_artifacts, perform_self_update, UpdateStatus,
+};
 use crate::platform::linux::ipc::{spawn_ipc_server, IpcEvent, PidLock};
 use crate::platform::linux::media::spawn_mpris_listener;
 use crate::platform::linux::sysmon::{read_ram_pct, LinuxSysMon};
@@ -91,6 +93,7 @@ enum LoopMsg {
     HwUpdated(HwStatus),
     AiCompleted(AiResult),
     UpdateChecked(UpdateStatus),
+    UpdateProgress(UpdateStatus),
     ClipboardRead {
         kind: ClipboardReadKind,
         result: Result<String, String>,
@@ -180,6 +183,7 @@ struct App {
 
 pub fn run_daemon() -> Result<(), String> {
     let _pid_lock = PidLock::acquire()?;
+    cleanup_stale_update_artifacts();
 
     let conn = Connection::connect_to_env()
         .map_err(|e| format!("failed to connect to Wayland display: {e}"))?;
@@ -208,6 +212,7 @@ pub fn run_daemon() -> Result<(), String> {
 
     let saved = load_saved_pos();
     let config = load_config();
+    crate::core::config::warn_once_if_insecure_http_key(&config.ai);
     let initial_layer = if config.auto_hide_fullscreen {
         Layer::Top
     } else {
@@ -222,21 +227,24 @@ pub fn run_daemon() -> Result<(), String> {
     layer.set_exclusive_zone(0);
 
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
+    pet.autostart_enabled = crate::platform::is_autostart_enabled();
     pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
-    let (amb_max_chars, amb_max_summary, amb_ratio) =
-        pet.config.ai.effective_context_limits("ambient");
-    let amb_gen = memory_generation("ambient");
-    pet.load_ai_memory_store_with_gen(
-        load_memory_store_with_limits(
+    cleanup_memory_if_disabled_or_expired(&pet.config.ai);
+    if pet.config.ai.persist_context && pet.config.ai.memory_enabled() {
+        let (amb_max_chars, amb_max_summary, amb_ratio) =
+            pet.config.ai.effective_context_limits("ambient");
+        let (store, amb_gen) = load_memory_store_with_gen(
             "ambient",
             pet.config.ai.effective_memory_turns(),
             pet.config.ai.memory_ttl_mins,
             amb_max_chars,
             amb_max_summary,
             amb_ratio,
-        ),
-        amb_gen,
-    );
+        );
+        pet.load_ai_memory_store_with_gen(store, amb_gen);
+    } else {
+        pet.ai_ambient_gen = memory_generation("ambient");
+    }
     if pet.config.hw_monitor {
         pet.hw_status.ram_pct = read_ram_pct();
     }
@@ -463,6 +471,10 @@ impl App {
                 let out = self.pet.on_update_checked(status);
                 self.apply_outcome(out);
             }
+            LoopMsg::UpdateProgress(status) => {
+                let out = self.pet.on_update_progress(status);
+                self.apply_outcome(out);
+            }
             LoopMsg::ClipboardRead { kind, result } => {
                 let out = match kind {
                     ClipboardReadKind::KeyOrUrl => self.pet.apply_clipboard_ai_text(result),
@@ -489,9 +501,14 @@ impl App {
         if self.pet.is_hidden() {
             self.left_pressed = false;
             self.moved_too_far = false;
+            self.drag_acc_x = 0.0;
+            self.drag_acc_y = 0.0;
+            self.seen_relative_motion = false;
             self.drag_pending_commit = false;
             self.drag_frame_pending = false;
             self.cancel_long_press_timer();
+            self.cancel_menu_leave_timer();
+            self.set_cursor(Shape::Default);
         }
     }
 
@@ -521,24 +538,53 @@ impl App {
             self.save_config_checked();
         }
         if out.reload_ai_memory {
-            let (amb_max_chars, amb_max_summary, amb_ratio) =
-                self.pet.config.ai.effective_context_limits("ambient");
-            let gen = memory_generation("ambient");
-            let store = load_memory_store_with_limits(
-                "ambient",
-                self.pet.config.ai.effective_memory_turns(),
-                self.pet.config.ai.memory_ttl_mins,
-                amb_max_chars,
-                amb_max_summary,
-                amb_ratio,
-            );
-            self.pet.load_ai_memory_store_with_gen(store, gen);
+            crate::core::config::warn_once_if_insecure_http_key(&self.pet.config.ai);
+            cleanup_memory_if_disabled_or_expired(&self.pet.config.ai);
+            if self.pet.config.ai.persist_context && self.pet.config.ai.memory_enabled() {
+                let (amb_max_chars, amb_max_summary, amb_ratio) =
+                    self.pet.config.ai.effective_context_limits("ambient");
+                let (store, gen) = load_memory_store_with_gen(
+                    "ambient",
+                    self.pet.config.ai.effective_memory_turns(),
+                    self.pet.config.ai.memory_ttl_mins,
+                    amb_max_chars,
+                    amb_max_summary,
+                    amb_ratio,
+                );
+                self.pet.load_ai_memory_store_with_gen(store, gen);
+            } else {
+                let gen = memory_generation("ambient");
+                self.pet
+                    .load_ai_memory_store_with_gen(crate::core::ai::AiMemoryStore::default(), gen);
+            }
         } else if out.save_ai_memory {
-            let _ = save_memory_store_if_gen(
-                "ambient",
-                &self.pet.ai_memory_store(),
-                self.pet.ai_ambient_gen,
-            );
+            if !self.pet.config.ai.persist_context || !self.pet.config.ai.memory_enabled() {
+                cleanup_memory_if_disabled_or_expired(&self.pet.config.ai);
+            } else {
+                match save_memory_store_if_gen(
+                    "ambient",
+                    &self.pet.ai_memory_store(),
+                    self.pet.ai_ambient_gen,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let (amb_max_chars, amb_max_summary, amb_ratio) =
+                            self.pet.config.ai.effective_context_limits("ambient");
+                        let (store, gen) = load_memory_store_with_gen(
+                            "ambient",
+                            self.pet.config.ai.effective_memory_turns(),
+                            self.pet.config.ai.memory_ttl_mins,
+                            amb_max_chars,
+                            amb_max_summary,
+                            amb_ratio,
+                        );
+                        self.pet.load_ai_memory_store_with_gen(store, gen);
+                    }
+                    Err(e) => {
+                        eprintln!("[hakimi-pet] warning: failed to save AI memory: {e}");
+                    }
+                }
+            }
         }
         if let Some(scope) = out.clear_ai_memory {
             match scope {
@@ -579,6 +625,42 @@ impl App {
                     let status = check_latest_release();
                     let _ = upd_tx.send(LoopMsg::UpdateChecked(status));
                 });
+        }
+        if out.install_update {
+            let upd_tx = self.msg_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-updater".to_string())
+                .spawn(move || {
+                    let tx_stage = upd_tx.clone();
+                    match perform_self_update(
+                        |st| {
+                            let _ = tx_stage.send(LoopMsg::UpdateProgress(st));
+                        },
+                        true,
+                    ) {
+                        Ok(crate::core::update::UpdateOutcome::AlreadyUpToDate { latest }) => {
+                            let _ = upd_tx
+                                .send(LoopMsg::UpdateChecked(UpdateStatus::UpToDate { latest }));
+                        }
+                        Ok(crate::core::update::UpdateOutcome::UpdatedAndRestarting { .. }) => {}
+                        Err(e) => {
+                            let _ = upd_tx.send(LoopMsg::UpdateProgress(UpdateStatus::Error(e)));
+                        }
+                    }
+                });
+        }
+        if out.refresh_autostart {
+            let actual = crate::platform::is_autostart_enabled();
+            if self.pet.autostart_enabled != actual {
+                self.pet.autostart_enabled = actual;
+                self.dirty = true;
+            }
+        }
+        if let Some(target) = out.set_autostart {
+            let res = crate::platform::set_autostart_enabled(target);
+            let actual = crate::platform::is_autostart_enabled();
+            let r_out = self.pet.on_autostart_result(actual, res);
+            self.apply_outcome(r_out);
         }
         if out.toggle_roast {
             self.pet.roast_disabled = toggle_roast_disabled();
@@ -660,6 +742,7 @@ impl App {
         if self.pet.pomodoro_end.is_some() && !self.pomodoro_fast {
             self.schedule_pomodoro_timer(Duration::from_secs(1));
         }
+        self.sync_hidden_pointer_state();
         if out.needs_redraw {
             self.dirty = true;
             self.schedule_anim_timer();
@@ -887,6 +970,30 @@ impl App {
             }
         }
         None
+    }
+
+    fn start_drag_now(&mut self, initial_delta: Option<(f64, f64)>) {
+        self.cancel_long_press_timer();
+        if initial_delta.is_none() {
+            if let Some(lay) = self.last_layout.as_ref() {
+                self.grab_avatar_rel = (
+                    self.pointer_pos.0 - lay.avatar_rect.x as f64,
+                    self.pointer_pos.1 - lay.avatar_rect.y as f64,
+                );
+            }
+        }
+        let (dx, dy) = initial_delta.unwrap_or((0.0, 0.0));
+        self.drag_acc_x = dx;
+        self.drag_acc_y = dy;
+        self.seen_relative_motion = false;
+        self.drag_pending_commit = false;
+        self.drag_frame_pending = false;
+        let out = self.pet.enter_drag();
+        self.apply_outcome(out);
+        self.set_cursor(Shape::Grabbing);
+        if dx != 0.0 || dy != 0.0 {
+            self.flush_drag_frame();
+        }
     }
 
     fn flush_drag_frame(&mut self) {
@@ -1225,7 +1332,7 @@ impl RelativePointerHandler for App {
         _pointer: &wl_pointer::WlPointer,
         event: RelativeMotionEvent,
     ) {
-        if !self.pet.dragging {
+        if !self.pet.dragging || self.pet.is_hidden() {
             return;
         }
         self.seen_relative_motion = true;
@@ -1301,6 +1408,10 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Motion { .. } => {
+                    if self.pet.is_hidden() {
+                        self.sync_hidden_pointer_state();
+                        continue;
+                    }
                     self.pointer_pos = ev.position;
                     let (mx, my) = ev.position;
 
@@ -1331,12 +1442,23 @@ impl PointerHandler for App {
                         continue;
                     }
 
-                    if self.left_pressed && !self.moved_too_far {
+                    if self.left_pressed {
                         let dist = ((mx - self.press_pos.0).powi(2)
                             + (my - self.press_pos.1).powi(2))
                         .sqrt();
-                        if dist > DRAG_CANCEL_DIST_PX {
+                        if PetState::can_start_motion_drag(
+                            self.left_pressed,
+                            self.pet.dragging,
+                            self.pet.is_hidden(),
+                            dist,
+                            DRAG_CANCEL_DIST_PX,
+                        ) {
                             self.moved_too_far = true;
+                            self.start_drag_now(Some((
+                                mx - self.press_pos.0,
+                                my - self.press_pos.1,
+                            )));
+                            continue;
                         }
                     }
 
@@ -1375,6 +1497,10 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Press { button, .. } => {
+                    if self.pet.is_hidden() {
+                        self.sync_hidden_pointer_state();
+                        continue;
+                    }
                     let (px, py) = ev.position;
                     self.pointer_pos = ev.position;
 
@@ -1457,21 +1583,13 @@ impl PointerHandler for App {
                                     Timer::from_duration(Duration::from_millis(LONG_PRESS_MS)),
                                     |_, _, app| {
                                         app.long_press_token = None;
-                                        if app.left_pressed && !app.pet.dragging {
-                                            if let Some(lay) = app.last_layout.as_ref() {
-                                                app.grab_avatar_rel = (
-                                                    app.pointer_pos.0 - lay.avatar_rect.x as f64,
-                                                    app.pointer_pos.1 - lay.avatar_rect.y as f64,
-                                                );
-                                            }
-                                            app.drag_acc_x = 0.0;
-                                            app.drag_acc_y = 0.0;
-                                            app.seen_relative_motion = false;
-                                            app.drag_pending_commit = false;
-                                            app.drag_frame_pending = false;
-                                            let out = app.pet.enter_drag();
-                                            app.apply_outcome(out);
-                                            app.set_cursor(Shape::Grabbing);
+                                        if PetState::can_enter_long_press_drag(
+                                            app.left_pressed,
+                                            app.pet.dragging,
+                                            app.pet.is_hidden(),
+                                        ) {
+                                            app.moved_too_far = true;
+                                            app.start_drag_now(None);
                                         }
                                         TimeoutAction::Drop
                                     },
@@ -1494,6 +1612,10 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button, .. } => {
                     if button == BTN_LEFT {
+                        if self.pet.is_hidden() {
+                            self.sync_hidden_pointer_state();
+                            continue;
+                        }
                         if self.pet.active_slider.take().is_some() {
                             self.save_config_checked();
                             continue;
@@ -1522,6 +1644,9 @@ impl PointerHandler for App {
                     vertical,
                     ..
                 } => {
+                    if self.pet.is_hidden() {
+                        continue;
+                    }
                     let delta = axis_scroll_steps(vertical);
                     let h_delta = axis_scroll_steps(horizontal);
                     if delta.abs() <= 0.01 && h_delta.abs() <= 0.01 {
@@ -1714,6 +1839,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for App {
             zwlr_foreign_toplevel_manager_v1::Event::Finished => {
                 state.toplevels.clear();
                 let out = state.pet.on_fullscreen_changed(false);
+                state.sync_hidden_pointer_state();
                 state.apply_outcome(out);
             }
             _ => {}

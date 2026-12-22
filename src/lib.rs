@@ -1,6 +1,6 @@
 pub mod core;
-pub mod render;
 pub mod platform;
+pub mod render;
 
 #[cfg(not(target_os = "android"))]
 pub mod cli;

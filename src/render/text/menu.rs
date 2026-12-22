@@ -540,8 +540,8 @@ impl TextRenderer {
             + slider_h * 3.0
             + gap * 2.0
             + 10.0 * scale
-            + switch_h * 7.0
-            + gap * 6.0
+            + switch_h * 8.0
+            + gap * 7.0
             + pad;
 
         let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
@@ -756,8 +756,8 @@ impl TextRenderer {
 
         cur_y += slider_h * 3.0 + gap * 2.0 + 10.0 * scale;
 
-        // 4 Material 3 Switches
-        let switches: [(&str, bool, MenuAction); 4] = [
+        // 5 Material 3 Switches
+        let switches: [(&str, bool, MenuAction); 5] = [
             (
                 ui.sw_fullscreen,
                 input.config.auto_hide_fullscreen,
@@ -777,6 +777,11 @@ impl TextRenderer {
                 ui.sw_animations,
                 input.config.animations,
                 MenuAction::ToggleAnimations,
+            ),
+            (
+                ui.sw_autostart,
+                input.autostart_enabled,
+                MenuAction::ToggleAutostart,
             ),
         ];
 
@@ -833,7 +838,7 @@ impl TextRenderer {
             &mut idx_counter,
             input.hovered_idx,
             x0,
-            cur_y + 4.0 * (switch_h + gap),
+            cur_y + 5.0 * (switch_h + gap),
             inner_w,
             switch_h,
             scale,
@@ -844,7 +849,7 @@ impl TextRenderer {
             MenuAction::ToggleHwMonitor,
         );
 
-        // Row 6: Split AI Companion row (left opens AiSettings, right toggles AI switch)
+        // Row 7: Split AI Companion row (left opens AiSettings, right toggles AI switch)
         let ai_badge_txt = if input.config.ai.is_configured() {
             format!("{} ▸", input.config.ai.provider_label(input.lang))
         } else {
@@ -856,7 +861,7 @@ impl TextRenderer {
             &mut idx_counter,
             input.hovered_idx,
             x0,
-            cur_y + 5.0 * (switch_h + gap),
+            cur_y + 6.0 * (switch_h + gap),
             inner_w,
             switch_h,
             scale,
@@ -867,8 +872,8 @@ impl TextRenderer {
             MenuAction::ToggleAi,
         );
 
-        // Row 7: About & Update check
-        let about_y = cur_y + 6.0 * (switch_h + gap);
+        // Row 8: About & Update check
+        let about_y = cur_y + 7.0 * (switch_h + gap);
         let about_bg = if input.hovered_idx == Some(idx_counter) {
             col(theme::SURFACE_TONAL_HOVER)
         } else {
@@ -1545,15 +1550,25 @@ impl TextRenderer {
 
         // 2. Update status banner
         let is_avail = matches!(input.update_status, UpdateStatus::Available { .. });
-        let status_action = if is_avail {
-            MenuAction::OpenReleaseUrl
+        let is_busy = matches!(
+            input.update_status,
+            UpdateStatus::Checking
+                | UpdateStatus::Updating { .. }
+                | UpdateStatus::Restarting { .. }
+        );
+        let status_action = if is_avail || is_busy {
+            MenuAction::InstallUpdate
         } else {
             MenuAction::CheckUpdate
         };
         let (st_bg, st_fg) = match input.update_status {
-            UpdateStatus::UpToDate { .. } => (col([40, 62, 54, 235]), [158, 206, 106]),
+            UpdateStatus::UpToDate { .. } | UpdateStatus::Restarting { .. } => {
+                (col([40, 62, 54, 235]), [158, 206, 106])
+            }
             UpdateStatus::Available { .. } => (col([76, 42, 58, 235]), [255, 168, 184]),
-            UpdateStatus::Checking => (col(theme::PRIMARY_CONTAINER), [125, 207, 255]),
+            UpdateStatus::Checking | UpdateStatus::Updating { .. } => {
+                (col(theme::PRIMARY_CONTAINER), [125, 207, 255])
+            }
             UpdateStatus::Idle | UpdateStatus::Error(_) => {
                 (col(theme::SURFACE_TONAL), theme::TEXT_SECONDARY)
             }
@@ -1596,10 +1611,15 @@ impl TextRenderer {
         idx_counter += 1;
         cur_y += status_h + gap;
 
-        // 3 & 4. Bottom buttons: Check Update | Releases
+        // 3 & 4. Bottom buttons: Check/Install Update | Releases
         let half_w = (inner_w - gap) * 0.5;
+        let primary_btn = if is_avail {
+            (ui.btn_install_update, MenuAction::InstallUpdate, true)
+        } else {
+            (ui.btn_check_update, MenuAction::CheckUpdate, true)
+        };
         let buttons: [(&str, MenuAction, bool); 2] = [
-            (ui.btn_check_update, MenuAction::CheckUpdate, true),
+            primary_btn,
             (ui.btn_open_releases, MenuAction::OpenReleaseUrl, false),
         ];
         for (i, (label, act, primary)) in buttons.iter().enumerate() {

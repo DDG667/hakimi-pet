@@ -73,8 +73,12 @@ struct PipeSecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
+// SAFETY: The Win32 security descriptor allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW
+// is immutable after creation and freed once on Drop via LocalFree.
+unsafe impl Send for PipeSecurity {}
+
 impl PipeSecurity {
-    fn current_user_only() -> Option<Self> {
+    fn current_user_only() -> Result<Self, String> {
         let sddl = to_wide("D:(A;;GA;;;OW)(A;;GA;;;SY)");
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         let ok = unsafe {
@@ -86,9 +90,12 @@ impl PipeSecurity {
             )
         };
         if ok != 0 && !sd.is_null() {
-            Some(Self { sd })
+            Ok(Self { sd })
         } else {
-            None
+            let err = unsafe { GetLastError() };
+            Err(format!(
+                "failed to build IPC pipe security descriptor (error {err})"
+            ))
         }
     }
 
@@ -229,11 +236,8 @@ where
     let pipe_name = to_wide(&sock_path().to_string_lossy());
     let on_event = Arc::new(Mutex::new(on_event));
     let active_workers = Arc::new(AtomicUsize::new(0));
-    let sec = PipeSecurity::current_user_only();
-    let attrs_opt = sec.as_ref().map(PipeSecurity::as_attrs);
-    let attrs_ptr = attrs_opt
-        .as_ref()
-        .map_or(std::ptr::null(), |a| a as *const SECURITY_ATTRIBUTES);
+    let sec = PipeSecurity::current_user_only()?;
+    let attrs = sec.as_attrs();
     let first_pipe = unsafe {
         CreateNamedPipeW(
             pipe_name.as_ptr(),
@@ -243,7 +247,7 @@ where
             65536,
             65536,
             0,
-            attrs_ptr,
+            &attrs,
         )
     };
     if first_pipe == INVALID_HANDLE_VALUE {
@@ -254,11 +258,8 @@ where
     std::thread::Builder::new()
         .name("hakimi-win-ipc".to_string())
         .spawn(move || {
-            let sec = PipeSecurity::current_user_only();
-            let attrs_opt = sec.as_ref().map(PipeSecurity::as_attrs);
-            let attrs_ptr = attrs_opt
-                .as_ref()
-                .map_or(std::ptr::null(), |a| a as *const SECURITY_ATTRIBUTES);
+            let sec = sec;
+            let attrs = sec.as_attrs();
             loop {
                 let pipe = if let Some(first) = pending_pipe.take() {
                     first.0
@@ -275,7 +276,7 @@ where
                             65536,
                             65536,
                             0,
-                            attrs_ptr,
+                            &attrs,
                         )
                     }
                 };
@@ -485,10 +486,17 @@ pub fn stop_daemon() -> Result<bool, String> {
     Err("timed out waiting for hakimi-pet to stop".to_string())
 }
 
+fn canonical_win_exe_string() -> Result<String, String> {
+    let raw = std::env::current_exe().map_err(|e| format!("cannot locate current_exe: {e}"))?;
+    let canon = std::fs::canonicalize(&raw).unwrap_or(raw);
+    let s = canon.to_string_lossy().to_string();
+    Ok(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+}
+
 pub fn autostart_enable() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot locate current_exe: {e}"))?;
-    let val = format!("\"{}\" start", exe.display());
-    let status = std::process::Command::new("reg")
+    let exe = canonical_win_exe_string()?;
+    let val = format!("\"{exe}\" start");
+    let out = std::process::Command::new("reg")
         .args([
             "add",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -501,12 +509,17 @@ pub fn autostart_enable() -> Result<(), String> {
             "/f",
         ])
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
+        .output()
         .map_err(|e| format!("failed to run reg.exe: {e}"))?;
-    if status.success() {
+    if out.status.success() {
         Ok(())
     } else {
-        Err("reg add failed".to_string())
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if stderr.is_empty() {
+            Err(format!("reg add failed ({})", out.status))
+        } else {
+            Err(format!("reg add failed: {stderr}"))
+        }
     }
 }
 
@@ -514,7 +527,7 @@ pub fn autostart_disable() -> Result<(), String> {
     if !autostart_status() {
         return Ok(());
     }
-    let status = std::process::Command::new("reg")
+    let out = std::process::Command::new("reg")
         .args([
             "delete",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -523,17 +536,24 @@ pub fn autostart_disable() -> Result<(), String> {
             "/f",
         ])
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
+        .output()
         .map_err(|e| format!("failed to run reg.exe: {e}"))?;
-    if status.success() {
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("unable to find") || !autostart_status() {
         Ok(())
+    } else if stderr.is_empty() {
+        Err(format!("reg delete failed ({})", out.status))
     } else {
-        Err("reg delete failed".to_string())
+        Err(format!("reg delete failed: {stderr}"))
     }
 }
 
 pub fn autostart_status() -> bool {
-    std::process::Command::new("reg")
+    let Ok(out) = std::process::Command::new("reg")
         .args([
             "query",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -542,6 +562,15 @@ pub fn autostart_status() -> bool {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout.lines().any(|line| {
+        let t = line.trim();
+        t.starts_with("HakimiPet") && (t.contains("REG_SZ") || t.contains("REG_EXPAND_SZ"))
+    })
 }

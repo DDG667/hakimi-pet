@@ -30,6 +30,7 @@ fn embedded_pngs(mood: Mood) -> &'static [&'static [u8]] {
         Mood::Yawn => &[include_bytes!("../../sprites/yawn.png")],
         Mood::Love => &[include_bytes!("../../sprites/love.png")],
         Mood::Coffee => &[include_bytes!("../../sprites/coffee.png")],
+        Mood::ThinkingDrag => &[include_bytes!("../../sprites/thinking_drag.png")],
     }
 }
 
@@ -217,9 +218,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_all_18_moods_with_multi_variants() {
+    fn loads_all_19_moods_with_multi_variants() {
         let mut store = SpriteStore::load();
-        assert_eq!(ALL_MOODS.len(), 18);
+        assert_eq!(ALL_MOODS.len(), 19);
         assert_eq!(store.sources.len(), ALL_MOODS.len());
         assert!(
             store.scaled.is_empty(),
@@ -227,9 +228,29 @@ mod tests {
         );
         assert_eq!(store.variant_count(Mood::Sweat), 2);
         assert_eq!(store.variant_count(Mood::Sparkle), 2);
+        assert_eq!(store.variant_count(Mood::ThinkingDrag), 1);
 
         let total_variants: usize = ALL_MOODS.iter().map(|&m| store.variant_count(m)).sum();
-        assert!(total_variants >= 20);
+        assert!(total_variants >= 21);
+
+        // Validate thinking_drag.png asset integrity directly
+        let td_raw = include_bytes!("../../sprites/thinking_drag.png");
+        let td_img = image::load_from_memory(td_raw)
+            .expect("thinking_drag.png decode failed")
+            .to_rgba8();
+        assert_eq!(td_img.dimensions(), (260, 260));
+        for (x, y) in [(0, 0), (259, 0), (0, 259), (259, 259)] {
+            assert_eq!(
+                td_img.get_pixel(x, y)[3],
+                0,
+                "corner ({x},{y}) must be transparent"
+            );
+        }
+        let td_opaque = td_img.pixels().filter(|p| p[3] > 200).count();
+        assert!(
+            td_opaque > 15_000,
+            "too few opaque pixels in thinking_drag.png: {td_opaque}"
+        );
 
         store.set_target_size(136, 1.0);
         for mood in ALL_MOODS {

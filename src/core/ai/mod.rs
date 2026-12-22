@@ -72,6 +72,7 @@ pub struct AiRequest {
     pub history: Vec<ChatMessage>,
     pub summary: String,
     pub session_id: String,
+    pub memory_gen: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +89,7 @@ pub struct AiResult {
     pub user_prompt: String,
     pub session_id: String,
     pub dialog_summary: String,
+    pub memory_gen: u64,
 }
 
 pub struct DiagnoseInput<'a> {

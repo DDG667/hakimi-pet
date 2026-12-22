@@ -697,13 +697,14 @@ dependencies = [
 
 [[package]]
 name = "hakimi-pet"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "calloop",
  "calloop-wayland-source",
  "clap",
  "cosmic-text",
  "fastrand",
+ "flate2",
  "image",
  "jni",
  "libc",

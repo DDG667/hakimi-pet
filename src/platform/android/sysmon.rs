@@ -39,7 +39,11 @@ pub fn read_ram_pct() -> Option<u8> {
         return None;
     }
     let used = total.saturating_sub(avail);
-    Some(((used as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8)
+    Some(
+        ((used as f64 / total as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8,
+    )
 }
 
 fn read_temp_celsius(path: &Path) -> Option<i32> {
@@ -67,25 +71,25 @@ fn read_thermal_temps() -> (Option<i32>, Option<i32>) {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
-        if zone_type.contains("battery") || zone_type.contains("charger") || zone_type.contains("skin") {
+        if zone_type.contains("battery")
+            || zone_type.contains("charger")
+            || zone_type.contains("skin")
+        {
             continue;
         }
         let Some(temp) = read_temp_celsius(&dir.join("temp")) else {
             continue;
         };
-        if zone_type.contains("gpu") {
-            if gpu_temp.is_none() || temp > gpu_temp.unwrap_or(temp) {
-                gpu_temp = Some(temp);
-            }
-        } else if zone_type.contains("cpu")
+        if zone_type.contains("gpu") && (gpu_temp.is_none() || temp > gpu_temp.unwrap_or(temp)) {
+            gpu_temp = Some(temp);
+        } else if (zone_type.contains("cpu")
             || zone_type.contains("soc")
             || zone_type.contains("cluster")
             || zone_type.contains("tsens")
-            || zone_type.contains("core")
+            || zone_type.contains("core"))
+            && (cpu_temp.is_none() || temp > cpu_temp.unwrap_or(temp))
         {
-            if cpu_temp.is_none() || temp > cpu_temp.unwrap_or(temp) {
-                cpu_temp = Some(temp);
-            }
+            cpu_temp = Some(temp);
         }
     }
     (gpu_temp, cpu_temp)

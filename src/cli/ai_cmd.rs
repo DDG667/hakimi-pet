@@ -174,11 +174,8 @@ fn read_piped_stdin_capped(max_bytes: usize) -> Option<String> {
 }
 
 pub(crate) fn warn_if_insecure_http_key(cfg: &AiConfig) {
-    if cfg.is_remote_plaintext_http() && cfg.resolved_api_key().is_some() {
-        eprintln!(
-            "[hakimi-pet] warning: sending API key over plaintext http:// endpoint ({})",
-            cfg.base_url.trim()
-        );
+    if let Some(msg) = crate::core::config::format_insecure_http_key_warning(cfg) {
+        eprintln!("{msg}");
     }
 }
 
@@ -403,7 +400,7 @@ pub fn cmd_ask(
     }
     warn_if_insecure_http_key(&cfg.ai);
     let context = read_piped_stdin_capped(16_384);
-    let use_memory = !no_memory && cfg.ai.memory_enabled();
+    let use_memory = !no_memory && cfg.ai.persist_context && cfg.ai.memory_enabled();
     let max_turns = cfg.ai.effective_memory_turns();
     let (max_chars, max_summary, compact_ratio) = cfg.ai.effective_context_limits("chat");
     if new && !no_memory {
@@ -509,7 +506,7 @@ pub fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let use_memory = !args.no_memory && cfg.ai.memory_enabled();
+    let use_memory = !args.no_memory && cfg.ai.persist_context && cfg.ai.memory_enabled();
     let max_turns = cfg.ai.effective_memory_turns();
     let (max_chars, max_summary, compact_ratio) = cfg.ai.effective_context_limits("chat");
     if args.new && !args.no_memory {

@@ -11,6 +11,10 @@ pub trait Host: Send + Sync {
     fn notify_config_path(&self, path: &str);
     /// Stop the foreground pet service.
     fn stop_service(&self);
+    /// Whether boot autostart is enabled in Android preferences.
+    fn is_autostart_enabled(&self) -> bool;
+    /// Update Android boot autostart preference; returns true on success.
+    fn set_autostart_enabled(&self, enabled: bool) -> bool;
 }
 
 #[cfg(target_os = "android")]

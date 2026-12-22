@@ -8,9 +8,9 @@ use crate::core::config::{
 };
 use crate::core::i18n::{
     format_hw_summary, msg_ai_memory_cleared, msg_ai_not_configured_hint, msg_ai_test_failed,
-    msg_ai_testing, msg_ai_thinking, msg_ai_toggled, msg_pomo_cancel, msg_pomo_start,
-    msg_reset_pos, msg_update_available, msg_update_failed, msg_update_up_to_date, msg_wake,
-    pick_drag_drop_reaction,
+    msg_ai_testing, msg_ai_thinking, msg_ai_toggled, msg_autostart_failed, msg_pomo_cancel,
+    msg_pomo_start, msg_reset_pos, msg_update_available, msg_update_failed, msg_update_up_to_date,
+    msg_wake, pick_drag_drop_reaction,
 };
 use crate::core::mood::{Mood, ALL_MOODS};
 use crate::core::quips::pick_short_click_quip;
@@ -51,26 +51,46 @@ impl PetState {
         }
     }
 
+    pub const fn can_enter_long_press_drag(
+        left_pressed: bool,
+        dragging: bool,
+        hidden: bool,
+    ) -> bool {
+        left_pressed && !dragging && !hidden
+    }
+
+    pub fn can_start_motion_drag(
+        left_pressed: bool,
+        dragging: bool,
+        hidden: bool,
+        dist_px: f64,
+        threshold_px: f64,
+    ) -> bool {
+        left_pressed && !dragging && !hidden && dist_px > threshold_px
+    }
+
     pub fn enter_drag(&mut self) -> StateOutcome {
         let mut out = StateOutcome::default();
         if self.dragging {
             return out;
         }
         self.dragging = true;
-        if self.ai_dialog.is_none() {
-            self.cancel_pending_ai();
-        }
+        self.ai_result_during_drag = None;
         self.menu_open = false;
         self.menu_hover = None;
         self.active_slider = None;
         self.confirm_clear_memory = false;
-        self.bubble = None;
         self.ai_dialog_hover = None;
         self.drag_tilt_rad = 0.0;
-        out.cancel_bubble_timer = true;
         if self.stealth {
+            self.bubble = None;
+            out.cancel_bubble_timer = true;
             self.set_mood(Mood::Sleepy);
+        } else if self.is_ai_thinking() {
+            // Keep active AI request, thinking bubble, and bubble timer alive during drag.
         } else {
+            self.bubble = None;
+            out.cancel_bubble_timer = true;
             self.set_mood(Mood::Drag);
         }
         out.needs_redraw = true;
@@ -110,15 +130,20 @@ impl PetState {
             self.drag_tilt_rad = 0.0;
             self.set_mood(Mood::Sleepy);
             out.needs_redraw = true;
-        } else if let Some(dlg) = self.ai_dialog.as_ref() {
+        } else if self.is_ai_thinking() {
             self.last_interaction = Instant::now();
             self.drag_tilt_rad = 0.0;
-            let mood = if dlg.loading {
-                Mood::Think
-            } else {
-                self.resting_mood()
-            };
-            self.set_mood(mood);
+            self.current_mood = Mood::Think;
+            out.needs_redraw = true;
+        } else if let Some(result_mood) = self.ai_result_during_drag.take() {
+            self.last_interaction = Instant::now();
+            self.drag_tilt_rad = 0.0;
+            self.set_mood(result_mood);
+            out.needs_redraw = true;
+        } else if self.ai_dialog.is_some() {
+            self.last_interaction = Instant::now();
+            self.drag_tilt_rad = 0.0;
+            self.set_mood(self.resting_mood());
             out.needs_redraw = true;
         } else {
             self.last_interaction = Instant::now();
@@ -237,6 +262,7 @@ impl PetState {
             self.confirm_clear_memory = false;
             StateOutcome {
                 needs_redraw: true,
+                refresh_autostart: self.menu_open,
                 ..Default::default()
             }
         }
@@ -310,7 +336,12 @@ impl PetState {
         let choices: Vec<Mood> = ALL_MOODS
             .iter()
             .copied()
-            .filter(|&m| m != self.current_mood && m != Mood::Sleepy && m != Mood::Drag)
+            .filter(|&m| {
+                m != self.current_mood
+                    && m != Mood::Sleepy
+                    && m != Mood::Drag
+                    && m != Mood::ThinkingDrag
+            })
             .collect();
         let chosen = choices[fastrand::usize(..choices.len())];
         self.set_mood(chosen);
@@ -437,6 +468,7 @@ impl PetState {
                 self.active_slider = None;
                 return StateOutcome {
                     needs_redraw: true,
+                    refresh_autostart: true,
                     ..Default::default()
                 };
             }
@@ -484,13 +516,45 @@ impl PetState {
                 };
             }
             MenuAction::CheckUpdate => {
-                if matches!(self.update_status, UpdateStatus::Checking) {
+                if matches!(
+                    self.update_status,
+                    UpdateStatus::Checking
+                        | UpdateStatus::Updating { .. }
+                        | UpdateStatus::Restarting { .. }
+                ) {
                     return StateOutcome::default();
                 }
                 self.update_status = UpdateStatus::Checking;
                 return StateOutcome {
                     needs_redraw: true,
                     check_update: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::InstallUpdate => {
+                let latest = match &self.update_status {
+                    UpdateStatus::Available { latest, .. } => latest.clone(),
+                    UpdateStatus::Checking
+                    | UpdateStatus::Updating { .. }
+                    | UpdateStatus::Restarting { .. } => {
+                        return StateOutcome::default();
+                    }
+                    _ => {
+                        self.update_status = UpdateStatus::Checking;
+                        return StateOutcome {
+                            needs_redraw: true,
+                            check_update: true,
+                            ..Default::default()
+                        };
+                    }
+                };
+                self.update_status = UpdateStatus::Updating {
+                    latest,
+                    stage: crate::core::update::UpdateStage::Downloading,
+                };
+                return StateOutcome {
+                    needs_redraw: true,
+                    install_update: true,
                     ..Default::default()
                 };
             }
@@ -649,6 +713,12 @@ impl PetState {
                 return StateOutcome {
                     needs_redraw: true,
                     save_config: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ToggleAutostart => {
+                return StateOutcome {
+                    set_autostart: Some(!self.autostart_enabled),
                     ..Default::default()
                 };
             }
@@ -883,6 +953,7 @@ impl PetState {
                 self.cancel_pending_ai();
                 let id = self.ai_seq;
                 self.ai_in_flight_id = Some(id);
+                self.ai_in_flight_thinking = true;
                 let think_dur = (self.config.ai.timeout_ms / 1000 + 2).clamp(5, 60);
                 let label = self.config.ai.provider_label(lang);
                 let mut out = self.show_message_inner(
@@ -903,6 +974,7 @@ impl PetState {
                     history: Vec::new(),
                     summary: String::new(),
                     session_id: generate_opencode_session_id(),
+                    memory_gen: 0,
                 });
                 return out;
             }
@@ -972,6 +1044,51 @@ impl PetState {
         }
     }
 
+    pub fn on_autostart_result(
+        &mut self,
+        actual_enabled: bool,
+        res: Result<(), String>,
+    ) -> StateOutcome {
+        self.autostart_enabled = actual_enabled;
+        match res {
+            Ok(()) => StateOutcome {
+                needs_redraw: true,
+                ..Default::default()
+            },
+            Err(err) => {
+                let mut out =
+                    self.show_message(msg_autostart_failed(self.lang(), &err), Mood::Sweat, 6);
+                out.needs_redraw = true;
+                out
+            }
+        }
+    }
+
+    pub fn on_update_progress(&mut self, status: UpdateStatus) -> StateOutcome {
+        self.update_status = status.clone();
+        if self.stealth || self.is_hidden() {
+            return StateOutcome {
+                needs_redraw: self.menu_open,
+                ..Default::default()
+            };
+        }
+        match status {
+            UpdateStatus::Error(err) => {
+                let msg = crate::core::i18n::msg_update_error_detail(self.lang(), &err);
+                self.show_message(msg, Mood::Sweat, 7)
+            }
+            UpdateStatus::Restarting { latest } => self.show_message(
+                format_about_update_status_restart(self.lang(), &latest),
+                Mood::Sparkle,
+                5,
+            ),
+            _ => StateOutcome {
+                needs_redraw: true,
+                ..Default::default()
+            },
+        }
+    }
+
     pub fn on_update_checked(&mut self, status: UpdateStatus) -> StateOutcome {
         self.update_status = status.clone();
         if self.stealth || self.is_hidden() {
@@ -999,4 +1116,14 @@ impl PetState {
             },
         }
     }
+}
+
+fn format_about_update_status_restart(lang: crate::core::i18n::Language, latest: &str) -> String {
+    crate::core::i18n::format_about_update_status(
+        lang,
+        &UpdateStatus::Restarting {
+            latest: latest.to_string(),
+        },
+        crate::core::update::APP_VERSION,
+    )
 }

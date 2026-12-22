@@ -4,11 +4,11 @@
 
 **超轻量跨平台透明桌面宠物 · 原生 Rust 打造（Linux Wayland / Windows Win32）**
 
-融合 **Tokyo Night Storm + Material 3 Expressive 现代控制中心**，支持 **18 种心情 / 20 套立绘随机切换**、**180Hz 丝滑拖动**、**全栈媒体联动** 与 **Zsh / PowerShell 智能终端排错吐槽**。
+融合 **Tokyo Night Storm + Material 3 Expressive 现代控制中心**，支持 **19 种心情 / 21 套立绘随机切换**、**180Hz 丝滑拖动**、**全栈媒体联动** 与 **Zsh / PowerShell 智能终端排错吐槽**。
 
 <p>
-  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.9">
-    <img src="https://img.shields.io/badge/Release-v0.5.9-7aa2f7?style=for-the-badge" alt="Release v0.5.9" />
+  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.10">
+    <img src="https://img.shields.io/badge/Release-v0.5.10-7aa2f7?style=for-the-badge" alt="Release v0.5.10" />
   </a>
   <a href="https://github.com/DDG667/hakimi-pet/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/DDG667/hakimi-pet/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
@@ -34,14 +34,14 @@
 ## ✨ 核心特性
 
 - **极低资源占用**：单二进制原生编译（`tiny-skia` 软件渲染 + 精简 `cosmic-text` 字体加载），支持**立绘按需懒解码**、Lanczos3 缩放缓存、气泡/菜单位图缓存、Wayland SHM 缓冲池动态收缩 + `malloc_trim` 回收与动态精确唤醒定时器，Wayland/Niri 下待机内存约 **24 MB RSS**（私有匿名页约 8.5 MB）。
-- **18 种心情 / 20 套立绘 & 随机变体池**：全部内嵌进二进制，支持外部 `sprites/` 热覆盖及 `<mood>_2.png`..`<mood>_8.png` 多变体自动发现与随机轮换。
+- **19 种心情 / 21 套立绘 & 随机变体池**：全部内嵌进二进制，支持外部 `sprites/` 热覆盖及 `<mood>_2.png`..`<mood>_8.png` 多变体自动发现与随机轮换（含 AI 思考拖拽专属 `thinking_drag` 立绘）。
 - **180Hz 丝滑拖动与微动效**：
   - Linux 端通过 `zwp_relative_pointer_v1` 在 `f64` 精度下累加亚像素位移并同步 `wl_surface::frame()`，彻底消除 Niri 等 Wayland 合成器拖动时的反馈抖动。
   - **滚轮自动穿透**：鼠标停在桌宠本体/气泡上滑动滚轮时会自动穿透给下方窗口（菜单打开或可滚动 AI 对话框内仍正常响应滚轮）。
   - **支持拖动惯性倾斜**、切表情 Q 弹缩放、听歌节拍晃动及带指向小尾巴的淡入淡出气泡；**永不抢占当前窗口键盘焦点**，可见区域之外完全点击穿透。
 - **Tokyo Night Storm + Material 3 双页右键控制中心**：
   - **快捷面板**：顶部实时 GPU/CPU 温度、内存与番茄钟胶囊 + 2×2 快捷瓷贴（透明打盹 / 随机动作 / 番茄钟 / 偏好设置）+ 终端吐槽开关 + 归位 / 下班按钮。
-  - **设置页**：一键切换四语（`简体中文` / `繁體中文` / `English` / `日本語`），实时拖动或滚轮微调**缩放尺寸（0.6x–1.8x）**、**正常透明度**与**打盹透明度**，开关**全屏自动隐身**、**切歌播报**、**深夜催睡提醒**、**微动效**，并内置**硬件负载监控**（独立子页可调 GPU/内存阈值、采集间隔、预警冷却与独立提醒开关），并内置 **关于（About）** 页（展示作者、仓库、当前版本与一键 GitHub 检测更新），即时原子写入 `config.toml`。
+  - **设置页**：一键切换四语（`简体中文` / `繁體中文` / `English` / `日本語`），实时拖动或滚轮微调**缩放尺寸（0.6x–1.8x）**、**正常透明度**与**打盹透明度**，开关**全屏自动隐身**、**切歌播报**、**深夜催睡提醒**、**微动效**与**开机自启动**（实时读取并同步系统真实状态），并内置**硬件负载监控**（独立子页可调 GPU/内存阈值、采集间隔、预警冷却与独立提醒开关）以及 **关于（About）** 页（展示作者、仓库、当前版本与 **SHA-256 校验一键自动更新**），即时原子写入 `config.toml`。
 - **全屏自动隐身 & 全栈媒体/硬件感知**：
   - Linux 通过 `zwlr_foreign_toplevel_manager_v1` 监听全屏游戏/视频，自动彻底隐藏并释放输入区域，退出全屏无感恢复。
   - Linux 联合监听 **D-Bus MPRIS** 与 **PipeWire/PulseAudio（`pactl subscribe` + `pw-dump` 兜底，自动过滤游戏音效与非媒体流）**，Windows 联合监听 **WinRT SMTC + WASAPI 活动音频会话（按媒体播放器/浏览器白名单过滤）**——`mpv` 等无 MPRIS/SMTC 的播放器也能自动戴耳机切入 `music` 摇摆，听歌时戳桌宠还有专属音乐互动语录。
@@ -51,7 +51,7 @@
 
 ---
 
-## 🎭 表情与动作图鉴（18 种心情 / 20 套立绘）
+## 🎭 表情与动作图鉴（19 种心情 / 21 套立绘）
 
 <table>
   <tr>
@@ -82,6 +82,9 @@
     <td align="center"><img src="sprites/love.png" width="64" alt="love" /><br/><code>love</code><br/><sub>双手比心 / 番茄钟完成</sub></td>
     <td align="center"><img src="sprites/coffee.png" width="64" alt="coffee" /><br/><code>coffee</code><br/><sub>端热咖啡 / 长耗时完工</sub></td>
   </tr>
+  <tr>
+    <td align="center"><img src="sprites/thinking_drag.png" width="64" alt="thinking_drag" /><br/><code>thinking_drag</code><br/><sub>AI 思考中拎起来拖动</sub></td>
+  </tr>
 </table>
 
 > **自定义扩充随机动作**：只要在可执行文件同级或仓库 `sprites/` 目录放入 `<mood>.png` 或 `<mood>_2.png`…`<mood>_8.png`（如 `wink_2.png`、`love_2.png`），重启后即可热覆盖原图或自动加入该心情的随机变体池。
@@ -100,7 +103,8 @@
 tar -xzf hakimi-pet-linux-x86_64.tar.gz -C ~/.local/bin
 chmod +x ~/.local/bin/hakimi-pet
 hakimi-pet start
-hakimi-pet autostart enable   # 可选：写入 systemd 用户自启
+hakimi-pet autostart enable   # 可选：写入 XDG 自启（~/.config/autostart/hakimi-pet.desktop）
+hakimi-pet update             # 可选：检查并一键 SHA-256 校验自动更新（--check 仅检查）
 ```
 
 **Windows（x86_64）：**
@@ -144,7 +148,7 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 3. 手势：**点击**宠物 = 戳一戳；**拖动** = 移动到任意位置；**长按不动** = 打开毛玻璃 Material 3 菜单 / 从透明打盹唤醒。菜单内点击即可操作，AI 的 Key/URL/模型“粘贴”会弹出输入框并自动预填剪贴板（可编辑确认）。AI 诊断对话框正文可上下拖动滚动。
 4. 可在主界面开启「开机自动启动」；配置文件位于应用私有目录 `files/config/config.toml`。
 
-Android 版限制：不含桌面 CLI / Unix Socket IPC / zsh·PowerShell 终端联动；全屏自动隐藏检测不生效；媒体仅通过系统 `AudioManager.isMusicActive` 切换 `music` 姿势（不读取曲目元数据）。
+Android 版限制：不含桌面 CLI / Unix Socket IPC / zsh·PowerShell 终端联动；全屏自动隐藏检测不生效；媒体仅通过系统 `AudioManager.isMusicActive` 切换 `music` 姿势（不读取曲目元数据）；应用内“检查更新/安装更新”会打开 GitHub Releases 页面，需手动下载安装新 APK。
 
 ### Niri 快捷键（可选）
 
@@ -301,12 +305,12 @@ react_to_late_night = true              # 允许深夜关怀触发 AI
 hakimi-pet/
 ├── src/
 │   ├── cli/         # CLI 子命令拆分 (config_cmd.rs / ai_cmd.rs) 与管道 stdin 处理
-│   ├── core/        # 状态机 (pet/)、AI 接口与记忆 (ai/)、配置 (config.rs)、i18n、IPC 协议、18 种心情与台词
+│   ├── core/        # 状态机 (pet/)、AI 接口与记忆 (ai/)、自动更新 (update/)、配置 (config.rs)、i18n、IPC 协议、19 种心情与台词
 │   ├── render/      # tiny-skia + 精简 cosmic-text 渲染器 (text/)、懒加载立绘缓存、Tokyo Night M3 卡片
 │   └── platform/
-│       ├── linux/   # Wayland Layer-Shell (Niri/Hyprland/Sway)、MPRIS + PipeWire/Pulse、NVML/hwmon、systemd
+│       ├── linux/   # Wayland Layer-Shell (Niri/Hyprland/Sway)、MPRIS + PipeWire/Pulse、NVML/hwmon、XDG 自启
 │       └── windows/ # Win32 UpdateLayeredWindow、系统托盘、SMTC + WASAPI、Named Pipe、注册表自启
-├── sprites/         # 20 套内嵌透明立绘 PNG
+├── sprites/         # 21 套内嵌透明立绘 PNG
 ├── zsh/             # Zsh 终端翻车嘲讽 & 长耗时提醒钩子
 ├── powershell/      # Windows PowerShell 终端联动钩子
 └── scripts/         # 立绘批处理与抠图合成脚本 (generate_sprites.py)

@@ -20,7 +20,12 @@ impl Host for JniHost {
         with_env(|env| {
             let s = env.new_string(text)?;
             let val = env
-                .call_static_method(bridge_class()?, "writeClipboard", "(Ljava/lang/String;)Z", &[JValue::from(&s)])?
+                .call_static_method(
+                    bridge_class()?,
+                    "writeClipboard",
+                    "(Ljava/lang/String;)Z",
+                    &[JValue::from(&s)],
+                )?
                 .z()?;
             Ok(val)
         })
@@ -30,7 +35,12 @@ impl Host for JniHost {
     fn open_url(&self, url: &str) {
         let _ = with_env(|env| {
             let s = env.new_string(url)?;
-            env.call_static_method(bridge_class()?, "openUrl", "(Ljava/lang/String;)V", &[JValue::from(&s)])?;
+            env.call_static_method(
+                bridge_class()?,
+                "openUrl",
+                "(Ljava/lang/String;)V",
+                &[JValue::from(&s)],
+            )?;
             Ok(())
         });
     }
@@ -50,6 +60,31 @@ impl Host for JniHost {
 
     fn stop_service(&self) {
         let _ = call_static("stopPetService", "()V", &[]);
+    }
+
+    fn is_autostart_enabled(&self) -> bool {
+        with_env(|env| {
+            let val = env
+                .call_static_method(bridge_class()?, "isAutostartEnabled", "()Z", &[])?
+                .z()?;
+            Ok(val)
+        })
+        .unwrap_or(false)
+    }
+
+    fn set_autostart_enabled(&self, enabled: bool) -> bool {
+        with_env(|env| {
+            let val = env
+                .call_static_method(
+                    bridge_class()?,
+                    "setAutostartEnabled",
+                    "(Z)Z",
+                    &[JValue::Bool(if enabled { JNI_TRUE } else { JNI_FALSE })],
+                )?
+                .z()?;
+            Ok(val)
+        })
+        .unwrap_or(false)
     }
 }
 
@@ -93,7 +128,12 @@ pub(crate) fn call_write_clipboard(text: &str) -> bool {
     with_env(|env| {
         let s = env.new_string(text)?;
         let val = env
-            .call_static_method(bridge_class()?, "writeClipboard", "(Ljava/lang/String;)Z", &[JValue::from(&s)])?
+            .call_static_method(
+                bridge_class()?,
+                "writeClipboard",
+                "(Ljava/lang/String;)Z",
+                &[JValue::from(&s)],
+            )?
             .z()?;
         Ok(val)
     })
@@ -103,7 +143,12 @@ pub(crate) fn call_write_clipboard(text: &str) -> bool {
 pub(crate) fn call_open_url(url: &str) {
     let _ = with_env(|env| {
         let s = env.new_string(url)?;
-        env.call_static_method(bridge_class()?, "openUrl", "(Ljava/lang/String;)V", &[JValue::from(&s)])?;
+        env.call_static_method(
+            bridge_class()?,
+            "openUrl",
+            "(Ljava/lang/String;)V",
+            &[JValue::from(&s)],
+        )?;
         Ok(())
     });
 }
@@ -124,7 +169,12 @@ pub(crate) fn call_notify_config_path(path: &str) {
 pub(crate) fn call_read_clipboard() -> Result<String, String> {
     with_env(|env| {
         let obj = env
-            .call_static_method(bridge_class()?, "readClipboardText", "()Ljava/lang/String;", &[])?
+            .call_static_method(
+                bridge_class()?,
+                "readClipboardText",
+                "()Ljava/lang/String;",
+                &[],
+            )?
             .l()?;
         if obj.is_null() {
             return Ok(String::new());
@@ -192,10 +242,7 @@ pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeInit(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeShutdown(
-    _env: JNIEnv,
-    _class: JClass,
-) {
+pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeShutdown(_env: JNIEnv, _class: JClass) {
     let mut guard = APP.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(mut ctrl) = guard.take() {
         ctrl.shutdown();
@@ -291,18 +338,12 @@ pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeDragMove(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeBeginDrag(
-    _env: JNIEnv,
-    _class: JClass,
-) {
+pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeBeginDrag(_env: JNIEnv, _class: JClass) {
     with_controller(|c| c.begin_drag());
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeEndDrag(
-    _env: JNIEnv,
-    _class: JClass,
-) {
+pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeEndDrag(_env: JNIEnv, _class: JClass) {
     with_controller(|c| c.end_drag());
 }
 
@@ -325,10 +366,7 @@ pub extern "system" fn Java_com_hakimi_pet_PetNative_nativePointerCancel(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeLongPress(
-    _env: JNIEnv,
-    _class: JClass,
-) {
+pub extern "system" fn Java_com_hakimi_pet_PetNative_nativeLongPress(_env: JNIEnv, _class: JClass) {
     with_controller(|c| c.long_press());
 }
 

@@ -1,20 +1,21 @@
 use super::bridge::Host;
 use super::sysmon::AndroidSysMon;
 use crate::core::ai::{
-    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, memory_generation,
-    save_memory_store_if_gen, AiResult,
+    cleanup_memory_if_disabled_or_expired, clear_all_memory, execute_ambient_request,
+    load_memory_store_with_gen, memory_generation, save_memory_store_if_gen, AiMemoryStore,
+    AiResult,
 };
 use crate::core::config::{
     config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
     mark_ai_diagnose_hint_seen, save_pos, toggle_roast_disabled, DRAG_CANCEL_DIST_PX,
 };
-use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_welcome};
+use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_welcome, Language};
 use crate::core::mood::Mood;
 use crate::core::pet::{
-    AiMemoryClearScope, AiDialogAction, MenuAction, PetState, SliderKind, StateOutcome,
+    AiDialogAction, AiMemoryClearScope, MenuAction, PetState, SliderKind, StateOutcome,
     SurfaceLayout,
 };
-use crate::core::update::{check_latest_release, UpdateStatus};
+use crate::core::update::{check_latest_release, UpdateStatus, APP_RELEASES_URL};
 use crate::render::text::{AiDialogHitTarget, MenuHitTarget};
 use crate::render::Renderer;
 use std::sync::{Arc, Mutex};
@@ -54,7 +55,9 @@ pub fn compute_scale(density: f64, usable_w_px: i32, usable_h_px: i32) -> f64 {
         1.0
     };
     let min_px = usable_w_px.min(usable_h_px).max(1) as f64;
-    density.min((min_px / MIN_LOGICAL_EXTENT).max(0.5)).max(0.25)
+    density
+        .min((min_px / MIN_LOGICAL_EXTENT).max(0.5))
+        .max(0.25)
 }
 
 pub fn logical_dim(px: i32, scale: f64) -> i32 {
@@ -112,34 +115,47 @@ impl AndroidController {
         lang_tag: &str,
         host: Arc<dyn Host>,
     ) -> Result<Self, String> {
-        std::env::set_var("HAKIMI_DATA_DIR", data_dir);
         let normalized_lang = normalize_lang_tag(lang_tag);
-        std::env::set_var("LANG", &normalized_lang);
-        std::env::set_var("LC_ALL", &normalized_lang);
-        std::env::set_var("LC_MESSAGES", &normalized_lang);
+        #[cfg(test)]
+        {
+            crate::core::config::set_test_data_dir(data_dir);
+            crate::core::i18n::set_test_system_lang(&normalized_lang);
+        }
+        #[cfg(not(test))]
+        {
+            std::env::set_var("HAKIMI_DATA_DIR", data_dir);
+            std::env::set_var("LANG", &normalized_lang);
+            std::env::set_var("LC_ALL", &normalized_lang);
+            std::env::set_var("LC_MESSAGES", &normalized_lang);
+        }
 
         let had_config = config_path().exists();
         let mut config = load_config();
         if !had_config {
             config.language = "auto".to_string();
         }
+        crate::core::config::warn_once_if_insecure_http_key(&config.ai);
+        let autostart_enabled = host.is_autostart_enabled();
         let saved = load_saved_pos();
         let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
+        pet.autostart_enabled = autostart_enabled;
         pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
-        let (amb_max_chars, amb_max_summary, amb_ratio) =
-            pet.config.ai.effective_context_limits("ambient");
-        let amb_gen = memory_generation("ambient");
-        pet.load_ai_memory_store_with_gen(
-            load_memory_store_with_limits(
+        cleanup_memory_if_disabled_or_expired(&pet.config.ai);
+        if pet.config.ai.persist_context && pet.config.ai.memory_enabled() {
+            let (amb_max_chars, amb_max_summary, amb_ratio) =
+                pet.config.ai.effective_context_limits("ambient");
+            let (store, amb_gen) = load_memory_store_with_gen(
                 "ambient",
                 pet.config.ai.effective_memory_turns(),
                 pet.config.ai.memory_ttl_mins,
                 amb_max_chars,
                 amb_max_summary,
                 amb_ratio,
-            ),
-            amb_gen,
-        );
+            );
+            pet.load_ai_memory_store_with_gen(store, amb_gen);
+        } else {
+            pet.ai_ambient_gen = memory_generation("ambient");
+        }
         if pet.config.hw_monitor {
             pet.hw_status.ram_pct = super::sysmon::read_ram_pct();
         }
@@ -147,7 +163,10 @@ impl AndroidController {
         let usable_w_px = usable_w_px.max(1);
         let usable_h_px = usable_h_px.max(1);
         let scale = compute_scale(density, usable_w_px, usable_h_px);
-        pet.update_screen_bounds(logical_dim(usable_w_px, scale), logical_dim(usable_h_px, scale));
+        pet.update_screen_bounds(
+            logical_dim(usable_w_px, scale),
+            logical_dim(usable_h_px, scale),
+        );
         pet.clamp_margins();
 
         let welcome_out = pet.show_message(msg_welcome(pet.lang()), Mood::Paw, 6);
@@ -204,8 +223,8 @@ impl AndroidController {
             }
         }
 
-        let pomo_active = self.pet.pomodoro_end.is_some()
-            || self.pet.pomodoro_pending_done_mins.is_some();
+        let pomo_active =
+            self.pet.pomodoro_end.is_some() || self.pet.pomodoro_pending_done_mins.is_some();
         if now >= self.next_pomodoro_at {
             let period = if pomo_active {
                 POMODORO_FAST_SECS
@@ -333,7 +352,13 @@ impl AndroidController {
         self.last_layout = Some(frame.layout);
     }
 
-    fn window_origin(&self, eff_right: i32, eff_bottom: i32, phys_w: i32, phys_h: i32) -> (i32, i32) {
+    fn window_origin(
+        &self,
+        eff_right: i32,
+        eff_bottom: i32,
+        phys_w: i32,
+        phys_h: i32,
+    ) -> (i32, i32) {
         let x = self.usable_w_px - (eff_right as f64 * self.scale).round() as i32 - phys_w;
         let y = self.usable_h_px - (eff_bottom as f64 * self.scale).round() as i32 - phys_h;
         (x.max(0), y.max(0))
@@ -552,7 +577,11 @@ impl AndroidController {
         if !dy.is_finite() || dy == 0.0 {
             return;
         }
-        if self.pet.ai_dialog.as_ref().is_some_and(|d| d.max_scroll_y > 0)
+        if self
+            .pet
+            .ai_dialog
+            .as_ref()
+            .is_some_and(|d| d.max_scroll_y > 0)
             && self.pet.scroll_ai_dialog(dy.round() as i32)
         {
             self.dirty = true;
@@ -699,24 +728,53 @@ impl AndroidController {
             }
         }
         if out.reload_ai_memory {
-            let (amb_max_chars, amb_max_summary, amb_ratio) =
-                self.pet.config.ai.effective_context_limits("ambient");
-            let gen = memory_generation("ambient");
-            let store = load_memory_store_with_limits(
-                "ambient",
-                self.pet.config.ai.effective_memory_turns(),
-                self.pet.config.ai.memory_ttl_mins,
-                amb_max_chars,
-                amb_max_summary,
-                amb_ratio,
-            );
-            self.pet.load_ai_memory_store_with_gen(store, gen);
+            crate::core::config::warn_once_if_insecure_http_key(&self.pet.config.ai);
+            cleanup_memory_if_disabled_or_expired(&self.pet.config.ai);
+            if self.pet.config.ai.persist_context && self.pet.config.ai.memory_enabled() {
+                let (amb_max_chars, amb_max_summary, amb_ratio) =
+                    self.pet.config.ai.effective_context_limits("ambient");
+                let (store, gen) = load_memory_store_with_gen(
+                    "ambient",
+                    self.pet.config.ai.effective_memory_turns(),
+                    self.pet.config.ai.memory_ttl_mins,
+                    amb_max_chars,
+                    amb_max_summary,
+                    amb_ratio,
+                );
+                self.pet.load_ai_memory_store_with_gen(store, gen);
+            } else {
+                let gen = memory_generation("ambient");
+                self.pet
+                    .load_ai_memory_store_with_gen(AiMemoryStore::default(), gen);
+            }
         } else if out.save_ai_memory {
-            let _ = save_memory_store_if_gen(
-                "ambient",
-                &self.pet.ai_memory_store(),
-                self.pet.ai_ambient_gen,
-            );
+            if !self.pet.config.ai.persist_context || !self.pet.config.ai.memory_enabled() {
+                cleanup_memory_if_disabled_or_expired(&self.pet.config.ai);
+            } else {
+                match save_memory_store_if_gen(
+                    "ambient",
+                    &self.pet.ai_memory_store(),
+                    self.pet.ai_ambient_gen,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let (amb_max_chars, amb_max_summary, amb_ratio) =
+                            self.pet.config.ai.effective_context_limits("ambient");
+                        let (store, gen) = load_memory_store_with_gen(
+                            "ambient",
+                            self.pet.config.ai.effective_memory_turns(),
+                            self.pet.config.ai.memory_ttl_mins,
+                            amb_max_chars,
+                            amb_max_summary,
+                            amb_ratio,
+                        );
+                        self.pet.load_ai_memory_store_with_gen(store, gen);
+                    }
+                    Err(e) => {
+                        eprintln!("[hakimi-pet] warning: failed to save AI memory: {e}");
+                    }
+                }
+            }
         }
         if let Some(scope) = out.clear_ai_memory {
             match scope {
@@ -756,6 +814,44 @@ impl AndroidController {
                     let mut q = events.lock().unwrap_or_else(|e| e.into_inner());
                     q.push(Event::UpdateChecked(status));
                 });
+        }
+        if out.install_update {
+            // Android APKs are signed and installed by the system package manager,
+            // so self-replacing the .so in-place is not possible. Open the release page.
+            let latest = match &self.pet.update_status {
+                UpdateStatus::Updating { latest, .. } | UpdateStatus::Available { latest, .. } => {
+                    Some(latest.clone())
+                }
+                _ => None,
+            };
+            self.pet.update_status = match latest.clone() {
+                Some(latest) => UpdateStatus::Available {
+                    latest,
+                    url: APP_RELEASES_URL.to_string(),
+                },
+                None => UpdateStatus::Idle,
+            };
+            self.host.open_url(APP_RELEASES_URL);
+            let msg = msg_android_manual_update(self.pet.lang(), latest.as_deref());
+            let msg_out = self.pet.show_message(msg, Mood::Wink, 6);
+            self.apply_outcome(msg_out);
+        }
+        if out.refresh_autostart {
+            let actual = self.host.is_autostart_enabled();
+            if self.pet.autostart_enabled != actual {
+                self.pet.autostart_enabled = actual;
+                self.dirty = true;
+            }
+        }
+        if let Some(target) = out.set_autostart {
+            let res = if self.host.set_autostart_enabled(target) {
+                Ok(())
+            } else {
+                Err("failed to update Android preferences".to_string())
+            };
+            let actual = self.host.is_autostart_enabled();
+            let r_out = self.pet.on_autostart_result(actual, res);
+            self.apply_outcome(r_out);
         }
         if out.toggle_roast {
             self.pet.roast_disabled = toggle_roast_disabled();
@@ -814,6 +910,24 @@ fn clear_all_memory_scope_ambient() {
     crate::core::ai::clear_memory("ambient");
 }
 
+fn msg_android_manual_update(lang: Language, latest: Option<&str>) -> String {
+    let ver = latest.unwrap_or("latest").trim_start_matches(['v', 'V']);
+    match lang {
+        Language::ZhCn => {
+            format!("Android 版需手动安装新 APK（最新 v{ver}），已打开 Releases 页面喵~")
+        }
+        Language::ZhTw => {
+            format!("Android 版需手動安裝新 APK（最新 v{ver}），已開啟 Releases 頁面喵~")
+        }
+        Language::En => {
+            format!("Android updates are installed via APK (latest v{ver}); opened Releases~")
+        }
+        Language::Ja => format!(
+            "Android 版は新しい APK を手動インストールにゃ（最新 v{ver}）、Releases を開いたよ〜"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,6 +940,7 @@ mod tests {
     #[derive(Default)]
     struct MockHost {
         calls: StdMutex<Vec<String>>,
+        autostart: StdMutex<bool>,
     }
 
     impl Host for MockHost {
@@ -854,6 +969,17 @@ mod tests {
         fn stop_service(&self) {
             self.calls.lock().unwrap().push("stop_service".to_string());
         }
+        fn is_autostart_enabled(&self) -> bool {
+            *self.autostart.lock().unwrap()
+        }
+        fn set_autostart_enabled(&self, enabled: bool) -> bool {
+            *self.autostart.lock().unwrap() = enabled;
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("set_autostart:{enabled}"));
+            true
+        }
     }
 
     fn with_controller<R>(
@@ -870,15 +996,9 @@ mod tests {
             fastrand::u32(..)
         ));
         let host = Arc::new(MockHost::default());
-        let mut ctrl = AndroidController::new(
-            &dir.to_string_lossy(),
-            density,
-            w,
-            h,
-            lang,
-            host.clone(),
-        )
-        .expect("controller init");
+        let mut ctrl =
+            AndroidController::new(&dir.to_string_lossy(), density, w, h, lang, host.clone())
+                .expect("controller init");
         let out = f(&mut ctrl, host);
         let _ = std::fs::remove_dir_all(&dir);
         out
@@ -999,7 +1119,9 @@ mod tests {
                 .last_menu_targets
                 .iter()
                 .find_map(|t| match t {
-                    MenuHitTarget::Slider { kind, track_rect, .. } => Some((*kind, *track_rect)),
+                    MenuHitTarget::Slider {
+                        kind, track_rect, ..
+                    } => Some((*kind, *track_rect)),
                     _ => None,
                 })
                 .expect("slider target");
@@ -1060,11 +1182,26 @@ mod tests {
                 ..Default::default()
             });
             let calls = host.calls.lock().unwrap().clone();
-            assert!(calls.contains(&"clipboard_input:0".to_string()), "{calls:?}");
-            assert!(calls.contains(&"clipboard_input:1".to_string()), "{calls:?}");
-            assert!(calls.contains(&"clipboard_input:2".to_string()), "{calls:?}");
-            assert!(calls.contains(&"write_clipboard:hello".to_string()), "{calls:?}");
-            assert!(calls.contains(&"open_url:https://example.com".to_string()), "{calls:?}");
+            assert!(
+                calls.contains(&"clipboard_input:0".to_string()),
+                "{calls:?}"
+            );
+            assert!(
+                calls.contains(&"clipboard_input:1".to_string()),
+                "{calls:?}"
+            );
+            assert!(
+                calls.contains(&"clipboard_input:2".to_string()),
+                "{calls:?}"
+            );
+            assert!(
+                calls.contains(&"write_clipboard:hello".to_string()),
+                "{calls:?}"
+            );
+            assert!(
+                calls.contains(&"open_url:https://example.com".to_string()),
+                "{calls:?}"
+            );
             assert!(calls.contains(&"stop_service".to_string()), "{calls:?}");
             assert!(calls.iter().any(|c| c.starts_with("notify_config_path:")));
             let meta = ctrl.frame_info();
@@ -1073,11 +1210,63 @@ mod tests {
     }
 
     #[test]
+    fn autostart_toggle_updates_pet_and_host() {
+        with_controller("en_US", 2.75, 1080, 2200, |ctrl, host| {
+            assert!(!ctrl.pet.autostart_enabled);
+            let out = ctrl.pet.execute_menu_action(MenuAction::ToggleAutostart);
+            ctrl.apply_outcome(out);
+            assert!(ctrl.pet.autostart_enabled);
+            assert!(host.is_autostart_enabled());
+            assert!(host
+                .calls
+                .lock()
+                .unwrap()
+                .contains(&"set_autostart:true".to_string()));
+            ctrl.pet.autostart_enabled = false;
+            ctrl.apply_outcome(StateOutcome {
+                refresh_autostart: true,
+                ..Default::default()
+            });
+            assert!(ctrl.pet.autostart_enabled);
+        });
+    }
+
+    #[test]
+    fn android_install_update_opens_releases_page() {
+        with_controller("en_US", 2.75, 1080, 2200, |ctrl, host| {
+            ctrl.pet.update_status = UpdateStatus::Available {
+                latest: "v0.5.11".to_string(),
+                url: "https://example.com/release".to_string(),
+            };
+            let out = ctrl.pet.execute_menu_action(MenuAction::InstallUpdate);
+            assert!(out.install_update);
+            ctrl.apply_outcome(out);
+            assert!(host
+                .calls
+                .lock()
+                .unwrap()
+                .contains(&format!("open_url:{APP_RELEASES_URL}")));
+            assert!(matches!(
+                ctrl.pet.update_status,
+                UpdateStatus::Available { .. }
+            ));
+            assert!(ctrl
+                .pet
+                .bubble
+                .as_ref()
+                .is_some_and(|b| b.text.contains("v0.5.11")));
+        });
+    }
+
+    #[test]
     fn timer_cadences_follow_desktop() {
         with_controller("en_US", 2.75, 1080, 2200, |ctrl, _| {
             let now = Instant::now();
             let idle_left = ctrl.next_idle_at.saturating_duration_since(now);
-            assert!(idle_left > Duration::from_secs(12), "idle_left={idle_left:?}");
+            assert!(
+                idle_left > Duration::from_secs(12),
+                "idle_left={idle_left:?}"
+            );
             let bubble_left = ctrl.bubble_deadline.expect("welcome bubble deadline");
             assert!(bubble_left.saturating_duration_since(now) < Duration::from_secs(7));
 
@@ -1086,7 +1275,9 @@ mod tests {
             assert!(ctrl.pet.pomodoro_end.is_some());
             ctrl.next_pomodoro_at = Instant::now();
             ctrl.tick();
-            let pomo_left = ctrl.next_pomodoro_at.saturating_duration_since(Instant::now());
+            let pomo_left = ctrl
+                .next_pomodoro_at
+                .saturating_duration_since(Instant::now());
             assert!(
                 pomo_left <= Duration::from_millis(1100),
                 "pomodoro should tick every second while active: {pomo_left:?}"

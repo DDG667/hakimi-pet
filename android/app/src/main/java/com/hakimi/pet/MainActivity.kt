@@ -50,7 +50,7 @@ class MainActivity : Activity() {
             setTextColor(color("#E6ECFF"))
         }
         val subtitle = TextView(this).apply {
-            text = "Android Beta · v0.5.9 · 悬浮窗桌宠"
+            text = "Android Beta · v0.5.10 · 悬浮窗桌宠"
             textSize = 13f
             setTextColor(color("#9AA5CE"))
             setPadding(0, dp(4), 0, dp(18))

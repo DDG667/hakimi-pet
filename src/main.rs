@@ -1,13 +1,16 @@
 use hakimi_android::platform;
 
+use clap::{Parser, Subcommand, ValueEnum};
 use hakimi_android::cli::ai_cmd::{cmd_ask, cmd_diagnose, DiagnoseArgs};
 use hakimi_android::cli::config_cmd::cmd_config;
 use hakimi_android::core::config::load_config;
 use hakimi_android::core::i18n::Language;
 use hakimi_android::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
 use hakimi_android::core::mood::Mood;
-use hakimi_android::core::update::{check_latest_release, UpdateStatus, APP_VERSION};
-use clap::{Parser, Subcommand, ValueEnum};
+use hakimi_android::core::update::{
+    check_latest_release, perform_self_update, run_windows_update_helper, UpdateOutcome,
+    UpdateStage, UpdateStatus, APP_VERSION,
+};
 use std::process::ExitCode;
 use std::str::FromStr;
 
@@ -133,8 +136,24 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         note: Vec<String>,
     },
-    /// Check GitHub Releases for a newer version
-    Update,
+    /// Check GitHub Releases for a newer version (or download & install with SHA-256 verification)
+    Update {
+        /// Only check for updates without downloading or installing
+        #[arg(long)]
+        check: bool,
+    },
+    /// Internal Windows deferred binary replacement helper
+    #[command(hide = true)]
+    ApplyUpdateHelper {
+        #[arg(long)]
+        wait_pid: u32,
+        #[arg(long)]
+        src: std::path::PathBuf,
+        #[arg(long)]
+        dst: std::path::PathBuf,
+        #[arg(long)]
+        relaunch: bool,
+    },
     /// Run desktop pet daemon in foreground
     Run,
 }
@@ -342,26 +361,90 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Cmd::Update => match check_latest_release() {
-            UpdateStatus::UpToDate { latest } => {
-                println!(
-                    "{}",
-                    hakimi_android::core::i18n::msg_update_up_to_date(lang, &latest)
-                );
-                println!("  current: v{APP_VERSION}");
-                ExitCode::SUCCESS
+        Cmd::Update { check } => {
+            if check {
+                return match check_latest_release() {
+                    UpdateStatus::UpToDate { latest } => {
+                        println!(
+                            "{}",
+                            hakimi_android::core::i18n::msg_update_up_to_date(lang, &latest)
+                        );
+                        println!("  current: v{APP_VERSION}");
+                        ExitCode::SUCCESS
+                    }
+                    UpdateStatus::Available { latest, url } => {
+                        println!(
+                            "{}",
+                            hakimi_android::core::i18n::msg_update_available(lang, &latest)
+                        );
+                        println!("  current: v{APP_VERSION} -> latest: {latest}");
+                        println!("  release: {url}");
+                        ExitCode::SUCCESS
+                    }
+                    UpdateStatus::Error(e) => {
+                        eprintln!("hakimi-pet update check failed: {e}");
+                        ExitCode::FAILURE
+                    }
+                    _ => ExitCode::SUCCESS,
+                };
             }
-            UpdateStatus::Available { latest, url } => {
-                println!("{}", hakimi_android::core::i18n::msg_update_available(lang, &latest));
-                println!("  current: v{APP_VERSION} -> latest: {latest}");
-                println!("  release: {url}");
-                ExitCode::SUCCESS
+            let was_running = platform::is_daemon_running().is_some();
+            match perform_self_update(
+                |st| match st {
+                    UpdateStatus::Updating { latest, stage } => {
+                        let s = match stage {
+                            UpdateStage::Downloading => "downloading",
+                            UpdateStage::Verifying => "verifying SHA-256",
+                            UpdateStage::Installing => "installing",
+                        };
+                        println!("🐾 Updating to {latest}: {s}...");
+                    }
+                    UpdateStatus::Restarting { latest } => {
+                        println!("🐾 Updated to {latest}, restarting...");
+                    }
+                    _ => {}
+                },
+                false,
+            ) {
+                Ok(UpdateOutcome::AlreadyUpToDate { latest }) => {
+                    println!(
+                        "{}",
+                        hakimi_android::core::i18n::msg_update_up_to_date(lang, &latest)
+                    );
+                    println!("  current: v{APP_VERSION}");
+                    ExitCode::SUCCESS
+                }
+                Ok(UpdateOutcome::UpdatedAndRestarting { latest, .. }) => {
+                    println!("🐾 Updated hakimi-pet to {latest} (SHA-256 verified)!");
+                    if was_running {
+                        if let Err(e) = platform::stop_daemon() {
+                            eprintln!("warning: failed to stop old daemon: {e}");
+                        }
+                        if let Ok(exe) = std::env::current_exe() {
+                            if let Err(e) = std::process::Command::new(exe).arg("start").status() {
+                                eprintln!("warning: failed to restart daemon: {e}");
+                            }
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("hakimi-pet update failed: {e}");
+                    ExitCode::FAILURE
+                }
             }
-            UpdateStatus::Error(e) => {
-                eprintln!("hakimi-pet update check failed: {e}");
+        }
+        Cmd::ApplyUpdateHelper {
+            wait_pid,
+            src,
+            dst,
+            relaunch,
+        } => match run_windows_update_helper(wait_pid, &src, &dst, relaunch) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("apply-update-helper failed: {e}");
                 ExitCode::FAILURE
             }
-            _ => ExitCode::SUCCESS,
         },
         Cmd::Start => cmd_start(lang),
         Cmd::Stop => cmd_stop(lang),
@@ -499,7 +582,7 @@ fn main() -> ExitCode {
             }
         }
         Cmd::Autostart { action } => match action {
-            AutostartArg::Enable => match platform::autostart_enable() {
+            AutostartArg::Enable => match platform::set_autostart_enabled(true) {
                 Ok(()) => {
                     match lang {
                         Language::ZhCn => println!("🐾 已开启开机自启，喵！"),
@@ -514,7 +597,7 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             },
-            AutostartArg::Disable => match platform::autostart_disable() {
+            AutostartArg::Disable => match platform::set_autostart_enabled(false) {
                 Ok(()) => {
                     match lang {
                         Language::ZhCn => println!("🐾 已关闭开机自启，喵。"),
@@ -530,7 +613,7 @@ fn main() -> ExitCode {
                 }
             },
             AutostartArg::Status => {
-                let on = platform::autostart_status();
+                let on = platform::is_autostart_enabled();
                 match (lang, on) {
                     (Language::ZhCn, true) => println!("开机自启：已开启"),
                     (Language::ZhCn, false) => println!("开机自启：未开启"),

@@ -1,9 +1,9 @@
+#[cfg(any(target_os = "android", test))]
+pub mod android;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
-#[cfg(any(target_os = "android", test))]
-pub mod android;
 
 use crate::core::ipc::IpcRequest;
 
@@ -60,6 +60,30 @@ pub use windows::{
     },
     window::run_daemon,
 };
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn is_autostart_enabled() -> bool {
+    autostart_status()
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    if enabled {
+        autostart_enable()
+    } else {
+        autostart_disable()
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn is_autostart_enabled() -> bool {
+    false
+}
+
+#[cfg(target_os = "android")]
+pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
+    Err("autostart is managed in Android system settings".to_string())
+}
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn send_ipc_or_ignore(req: &IpcRequest) -> Result<Option<String>, String> {

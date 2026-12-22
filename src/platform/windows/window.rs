@@ -1,6 +1,6 @@
 use crate::core::ai::{
-    clear_all_memory, execute_ambient_request, load_memory_store_with_limits, memory_generation,
-    save_memory_store_if_gen, AiResult,
+    cleanup_memory_if_disabled_or_expired, clear_all_memory, execute_ambient_request,
+    load_memory_store_with_gen, memory_generation, save_memory_store_if_gen, AiResult,
 };
 use crate::core::config::{
     config_path, is_ai_diagnose_hint_seen, is_roast_disabled, load_config, load_saved_pos,
@@ -10,7 +10,10 @@ use crate::core::config::{
 use crate::core::i18n::{msg_config_opened, msg_roast_toggled, msg_tray_tip, msg_welcome};
 use crate::core::mood::Mood;
 use crate::core::pet::{AiDialogAction, MenuAction, PetState, Rect, SliderKind, StateOutcome};
-use crate::core::update::{check_latest_release, UpdateStatus};
+use crate::core::update::{
+    check_latest_release, cleanup_stale_update_artifacts, perform_self_update, UpdateOutcome,
+    UpdateStatus,
+};
 use crate::platform::windows::ipc::{spawn_ipc_server, IpcEvent, SingleInstanceGuard};
 use crate::platform::windows::media::spawn_media_listener;
 use crate::platform::windows::sysmon::query_hw_status;
@@ -76,6 +79,8 @@ enum WinMsg {
     HwUpdated(HwStatus),
     AiCompleted(AiResult),
     UpdateChecked(UpdateStatus),
+    UpdateProgress(UpdateStatus),
+    UpdateDeferredExit,
 }
 
 struct WinApp {
@@ -202,6 +207,7 @@ fn remove_tray_icon(hwnd: HWND) {
 
 pub fn run_daemon() -> Result<(), String> {
     let _guard = SingleInstanceGuard::acquire()?;
+    cleanup_stale_update_artifacts();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -254,23 +260,27 @@ pub fn run_daemon() -> Result<(), String> {
 
     let saved = load_saved_pos();
     let config = load_config();
+    crate::core::config::warn_once_if_insecure_http_key(&config.ai);
     let work_area = get_work_area();
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
+    pet.autostart_enabled = crate::platform::is_autostart_enabled();
     pet.ai_diagnose_hint_seen = is_ai_diagnose_hint_seen();
-    let (amb_max_chars, amb_max_summary, amb_ratio) =
-        pet.config.ai.effective_context_limits("ambient");
-    let amb_gen = memory_generation("ambient");
-    pet.load_ai_memory_store_with_gen(
-        load_memory_store_with_limits(
+    cleanup_memory_if_disabled_or_expired(&pet.config.ai);
+    if pet.config.ai.persist_context && pet.config.ai.memory_enabled() {
+        let (amb_max_chars, amb_max_summary, amb_ratio) =
+            pet.config.ai.effective_context_limits("ambient");
+        let (store, amb_gen) = load_memory_store_with_gen(
             "ambient",
             pet.config.ai.effective_memory_turns(),
             pet.config.ai.memory_ttl_mins,
             amb_max_chars,
             amb_max_summary,
             amb_ratio,
-        ),
-        amb_gen,
-    );
+        );
+        pet.load_ai_memory_store_with_gen(store, amb_gen);
+    } else {
+        pet.ai_ambient_gen = memory_generation("ambient");
+    }
     let lang = pet.lang();
     pet.show_message(msg_welcome(lang), Mood::Paw, 6);
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr()) };
@@ -431,24 +441,53 @@ impl WinApp {
             self.save_config_checked();
         }
         if out.reload_ai_memory {
-            let (amb_max_chars, amb_max_summary, amb_ratio) =
-                self.pet.config.ai.effective_context_limits("ambient");
-            let gen = memory_generation("ambient");
-            let store = load_memory_store_with_limits(
-                "ambient",
-                self.pet.config.ai.effective_memory_turns(),
-                self.pet.config.ai.memory_ttl_mins,
-                amb_max_chars,
-                amb_max_summary,
-                amb_ratio,
-            );
-            self.pet.load_ai_memory_store_with_gen(store, gen);
+            crate::core::config::warn_once_if_insecure_http_key(&self.pet.config.ai);
+            cleanup_memory_if_disabled_or_expired(&self.pet.config.ai);
+            if self.pet.config.ai.persist_context && self.pet.config.ai.memory_enabled() {
+                let (amb_max_chars, amb_max_summary, amb_ratio) =
+                    self.pet.config.ai.effective_context_limits("ambient");
+                let (store, gen) = load_memory_store_with_gen(
+                    "ambient",
+                    self.pet.config.ai.effective_memory_turns(),
+                    self.pet.config.ai.memory_ttl_mins,
+                    amb_max_chars,
+                    amb_max_summary,
+                    amb_ratio,
+                );
+                self.pet.load_ai_memory_store_with_gen(store, gen);
+            } else {
+                let gen = memory_generation("ambient");
+                self.pet
+                    .load_ai_memory_store_with_gen(crate::core::ai::AiMemoryStore::default(), gen);
+            }
         } else if out.save_ai_memory {
-            let _ = save_memory_store_if_gen(
-                "ambient",
-                &self.pet.ai_memory_store(),
-                self.pet.ai_ambient_gen,
-            );
+            if !self.pet.config.ai.persist_context || !self.pet.config.ai.memory_enabled() {
+                cleanup_memory_if_disabled_or_expired(&self.pet.config.ai);
+            } else {
+                match save_memory_store_if_gen(
+                    "ambient",
+                    &self.pet.ai_memory_store(),
+                    self.pet.ai_ambient_gen,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let (amb_max_chars, amb_max_summary, amb_ratio) =
+                            self.pet.config.ai.effective_context_limits("ambient");
+                        let (store, gen) = load_memory_store_with_gen(
+                            "ambient",
+                            self.pet.config.ai.effective_memory_turns(),
+                            self.pet.config.ai.memory_ttl_mins,
+                            amb_max_chars,
+                            amb_max_summary,
+                            amb_ratio,
+                        );
+                        self.pet.load_ai_memory_store_with_gen(store, gen);
+                    }
+                    Err(e) => {
+                        eprintln!("[hakimi-pet] warning: failed to save AI memory: {e}");
+                    }
+                }
+            }
         }
         if let Some(scope) = out.clear_ai_memory {
             match scope {
@@ -498,6 +537,51 @@ impl WinApp {
                         }
                     }
                 });
+        }
+        if out.install_update {
+            let upd_tx = self.tx.clone();
+            let upd_hwnd = self.hwnd_slot.clone();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-updater".to_string())
+                .spawn(move || {
+                    let tx_stage = upd_tx.clone();
+                    let hwnd_stage = upd_hwnd.clone();
+                    let send_msg = |msg: WinMsg| {
+                        let _ = tx_stage.send(msg);
+                        let h = hwnd_stage.load(Ordering::Relaxed);
+                        if h != 0 {
+                            unsafe {
+                                PostMessageW(h as HWND, WM_APP_IPC, 0, 0);
+                            }
+                        }
+                    };
+                    match perform_self_update(|st| send_msg(WinMsg::UpdateProgress(st)), true) {
+                        Ok(UpdateOutcome::AlreadyUpToDate { latest }) => {
+                            send_msg(WinMsg::UpdateChecked(UpdateStatus::UpToDate { latest }));
+                        }
+                        Ok(UpdateOutcome::UpdatedAndRestarting { mode, .. }) => {
+                            if mode == crate::core::update::ReplaceMode::DeferredHelperExit {
+                                send_msg(WinMsg::UpdateDeferredExit);
+                            }
+                        }
+                        Err(e) => {
+                            send_msg(WinMsg::UpdateProgress(UpdateStatus::Error(e)));
+                        }
+                    }
+                });
+        }
+        if out.refresh_autostart {
+            let actual = crate::platform::is_autostart_enabled();
+            if self.pet.autostart_enabled != actual {
+                self.pet.autostart_enabled = actual;
+                self.render_layered();
+            }
+        }
+        if let Some(target) = out.set_autostart {
+            let res = crate::platform::set_autostart_enabled(target);
+            let actual = crate::platform::is_autostart_enabled();
+            let r_out = self.pet.on_autostart_result(actual, res);
+            self.apply_outcome(r_out);
         }
         if out.toggle_roast {
             self.pet.roast_disabled = toggle_roast_disabled();
@@ -743,6 +827,13 @@ impl WinApp {
                     let out = self.pet.on_update_checked(status);
                     self.apply_outcome(out);
                 }
+                WinMsg::UpdateProgress(status) => {
+                    let out = self.pet.on_update_progress(status);
+                    self.apply_outcome(out);
+                }
+                WinMsg::UpdateDeferredExit => {
+                    unsafe { PostMessageW(self.hwnd, WM_APP_QUIT, 0, 0) };
+                }
             }
         }
     }
@@ -891,7 +982,11 @@ unsafe extern "system" fn wnd_proc(
             }
             TIMER_LONG_PRESS => {
                 KillTimer(hwnd, TIMER_LONG_PRESS);
-                if app.left_pressed && !app.pet.dragging {
+                if PetState::can_enter_long_press_drag(
+                    app.left_pressed,
+                    app.pet.dragging,
+                    app.pet.is_hidden(),
+                ) {
                     app.moved_too_far = true;
                     let mut cur = POINT { x: 0, y: 0 };
                     if GetCursorPos(&mut cur) != 0 {
@@ -924,6 +1019,9 @@ unsafe extern "system" fn wnd_proc(
             1
         }
         WM_LBUTTONDOWN => {
+            if app.pet.is_hidden() {
+                return 0;
+            }
             if app.pet.menu_open {
                 enum WinHit {
                     Action(MenuAction),
@@ -1029,8 +1127,26 @@ unsafe extern "system" fn wnd_proc(
                 let dist = (((cur.x - app.press_screen.x) as f64 / app.scale).powi(2)
                     + ((cur.y - app.press_screen.y) as f64 / app.scale).powi(2))
                 .sqrt();
-                if dist > DRAG_CANCEL_DIST_PX {
+                if PetState::can_start_motion_drag(
+                    app.left_pressed,
+                    app.pet.dragging,
+                    app.pet.is_hidden(),
+                    dist,
+                    DRAG_CANCEL_DIST_PX,
+                ) {
+                    KillTimer(hwnd, TIMER_LONG_PRESS);
                     app.moved_too_far = true;
+                    let out = app.pet.enter_drag();
+                    app.apply_outcome(out);
+                    let total_dx = ((cur.x - app.press_screen.x) as f64 / app.scale).round() as i32;
+                    let total_dy = ((cur.y - app.press_screen.y) as f64 / app.scale).round() as i32;
+                    let step_dx = (cur.x - app.prev_drag_screen.x) as f64 / app.scale;
+                    app.prev_drag_screen = cur;
+                    app.pet.margin_right = app.drag_start_margins.0 - total_dx;
+                    app.pet.margin_bottom = app.drag_start_margins.1 - total_dy;
+                    app.pet.clamp_margins();
+                    app.pet.update_drag_tilt(step_dx);
+                    app.render_layered();
                 }
             } else if app.pet.menu_open {
                 let hit = app.hit_menu_target(lx, ly).map(|(i, _, _)| i);
@@ -1065,11 +1181,17 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_RBUTTONDOWN => {
+            if app.pet.is_hidden() {
+                return 0;
+            }
             let out = app.pet.right_click();
             app.apply_outcome(out);
             0
         }
         WM_MBUTTONDOWN => {
+            if app.pet.is_hidden() {
+                return 0;
+            }
             if !app.pet.stealth {
                 let out = app.pet.hide_bubble();
                 app.apply_outcome(out);

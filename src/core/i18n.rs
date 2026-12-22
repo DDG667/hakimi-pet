@@ -2,6 +2,24 @@ use crate::core::mood::Mood;
 use crate::core::update::UpdateStatus;
 use crate::platform::{HwStatus, TrackInfo};
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LANG_TAG: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_system_lang(tag: &str) {
+    let trimmed = tag.trim();
+    TEST_LANG_TAG.with(|slot| {
+        *slot.borrow_mut() = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.replace('_', "-"))
+        };
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Language {
     ZhCn,
@@ -44,27 +62,39 @@ impl Language {
         Self::resolve(&norm).code().to_string()
     }
 
+    fn from_locale_tag(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.is_empty() || s.eq_ignore_ascii_case("C") || s.eq_ignore_ascii_case("POSIX") {
+            return None;
+        }
+        let norm = s.to_ascii_lowercase().replace('_', "-");
+        if norm.starts_with("zh-tw") || norm.starts_with("zh-hk") || norm.starts_with("zh-hant") {
+            return Some(Language::ZhTw);
+        }
+        if norm.starts_with("zh") {
+            return Some(Language::ZhCn);
+        }
+        if norm.starts_with("ja") {
+            return Some(Language::Ja);
+        }
+        if norm.starts_with("en") {
+            return Some(Language::En);
+        }
+        None
+    }
+
     pub fn detect_system() -> Self {
+        #[cfg(test)]
+        if let Some(lang) = TEST_LANG_TAG.with(|slot| slot.borrow().clone()) {
+            return Self::from_locale_tag(&lang).unwrap_or(Language::En);
+        }
         for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
             if let Ok(val) = std::env::var(var) {
                 let s = val.trim();
                 if !s.is_empty() && !s.eq_ignore_ascii_case("C") && !s.eq_ignore_ascii_case("POSIX")
                 {
-                    let norm = s.to_ascii_lowercase().replace('_', "-");
-                    if norm.starts_with("zh-tw")
-                        || norm.starts_with("zh-hk")
-                        || norm.starts_with("zh-hant")
-                    {
-                        return Language::ZhTw;
-                    }
-                    if norm.starts_with("zh") {
-                        return Language::ZhCn;
-                    }
-                    if norm.starts_with("ja") {
-                        return Language::Ja;
-                    }
-                    if norm.starts_with("en") {
-                        return Language::En;
+                    if let Some(lang) = Self::from_locale_tag(s) {
+                        return lang;
                     }
                 }
             }
@@ -155,6 +185,7 @@ pub struct UiStrings {
     pub sw_media_toast: &'static str,
     pub sw_late_night: &'static str,
     pub sw_animations: &'static str,
+    pub sw_autostart: &'static str,
     pub sw_hw_monitor: &'static str,
     pub hw_settings_title: &'static str,
     pub hw_slider_gpu_temp: &'static str,
@@ -207,6 +238,7 @@ pub struct UiStrings {
     pub about_author: &'static str,
     pub about_repo: &'static str,
     pub btn_check_update: &'static str,
+    pub btn_install_update: &'static str,
     pub btn_open_releases: &'static str,
     pub badge_update_new: &'static str,
     pub ai_dialog_title: &'static str,
@@ -250,6 +282,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 切歌气泡播报",
             sw_late_night: "🌙 深夜催睡提醒",
             sw_animations: "✨ 弹性微动效",
+            sw_autostart: "🚀 开机自启动",
             sw_hw_monitor: "📊 硬件负载监控",
             hw_settings_title: "硬件负载监控",
             hw_slider_gpu_temp: "🔥 GPU 高温阈值",
@@ -302,6 +335,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             about_author: "👤 作者",
             about_repo: "📦 仓库",
             btn_check_update: "🔄 检测更新",
+            btn_install_update: "⬇️ 一键更新",
             btn_open_releases: "🚀 发布页",
             badge_update_new: "🆕 更新",
             ai_dialog_title: "🤖 AI 排错方案",
@@ -342,6 +376,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 切歌氣泡播報",
             sw_late_night: "🌙 深夜催睡提醒",
             sw_animations: "✨ 彈性微動效",
+            sw_autostart: "🚀 開機自啟動",
             sw_hw_monitor: "📊 硬體負載監控",
             hw_settings_title: "硬體負載監控",
             hw_slider_gpu_temp: "🔥 GPU 高溫閾值",
@@ -394,6 +429,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             about_author: "👤 作者",
             about_repo: "📦 倉庫",
             btn_check_update: "🔄 檢測更新",
+            btn_install_update: "⬇️ 一鍵更新",
             btn_open_releases: "🚀 發布頁",
             badge_update_new: "🆕 更新",
             ai_dialog_title: "🤖 AI 排錯方案",
@@ -434,6 +470,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 Track Toast",
             sw_late_night: "🌙 Late-Night Care",
             sw_animations: "✨ Animations",
+            sw_autostart: "🚀 Launch at Login",
             sw_hw_monitor: "📊 Hardware Monitor",
             hw_settings_title: "Hardware Monitor",
             hw_slider_gpu_temp: "🔥 GPU Alert Temp",
@@ -486,6 +523,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             about_author: "👤 Author",
             about_repo: "📦 Repo",
             btn_check_update: "🔄 Check Update",
+            btn_install_update: "⬇️ Update Now",
             btn_open_releases: "🚀 Releases",
             badge_update_new: "🆕 Update",
             ai_dialog_title: "🤖 AI Diagnosis",
@@ -526,6 +564,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             sw_media_toast: "🎵 曲名トースト",
             sw_late_night: "🌙 深夜おやすみ通知",
             sw_animations: "✨ アニメーション",
+            sw_autostart: "🚀 自動起動",
             sw_hw_monitor: "📊 ハードウェア監視",
             hw_settings_title: "ハードウェア監視",
             hw_slider_gpu_temp: "🔥 GPU 高温しきい値",
@@ -578,6 +617,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             about_author: "👤 作者",
             about_repo: "📦 リポジトリ",
             btn_check_update: "🔄 更新確認",
+            btn_install_update: "⬇️ 今すぐ更新",
             btn_open_releases: "🚀 リリース",
             badge_update_new: "🆕 更新",
             ai_dialog_title: "🤖 AI 診断結果",
@@ -623,26 +663,124 @@ pub fn format_about_update_status(lang: Language, status: &UpdateStatus, cur_ver
         }
 
         (Language::ZhCn, UpdateStatus::Available { latest, .. }) => {
-            format!("🎉 发现新版本 {latest}！点击前往下载 ↗")
+            format!("🎉 发现新版本 {latest}！点击一键更新")
         }
         (Language::ZhTw, UpdateStatus::Available { latest, .. }) => {
-            format!("🎉 發現新版本 {latest}！點擊前往下載 ↗")
+            format!("🎉 發現新版本 {latest}！點擊一鍵更新")
         }
         (Language::En, UpdateStatus::Available { latest, .. }) => {
-            format!("🎉 Update {latest} available! Click to open ↗")
+            format!("🎉 Update {latest} available! Click to install")
         }
         (Language::Ja, UpdateStatus::Available { latest, .. }) => {
-            format!("🎉 新バージョン {latest} があるにゃ！↗")
+            format!("🎉 新バージョン {latest} あり！クリックで更新")
         }
 
-        (Language::ZhCn, UpdateStatus::Error(_)) => "⚠️ 检测更新失败，请检查网络或代理".to_string(),
-        (Language::ZhTw, UpdateStatus::Error(_)) => "⚠️ 檢測更新失敗，請檢查網路或代理".to_string(),
+        (
+            Language::ZhCn,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Downloading,
+                ..
+            },
+        ) => "⬇️ 正在下载更新包与校验文件…".to_string(),
+        (
+            Language::ZhTw,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Downloading,
+                ..
+            },
+        ) => "⬇️ 正在下載更新包與校驗檔…".to_string(),
+        (
+            Language::En,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Downloading,
+                ..
+            },
+        ) => "⬇️ Downloading update & checksums…".to_string(),
+        (
+            Language::Ja,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Downloading,
+                ..
+            },
+        ) => "⬇️ 更新とチェックサムを取得中…".to_string(),
+
+        (
+            Language::ZhCn,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Verifying,
+                ..
+            },
+        ) => "🔐 正在校验 SHA-256 完整性…".to_string(),
+        (
+            Language::ZhTw,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Verifying,
+                ..
+            },
+        ) => "🔐 正在校驗 SHA-256 完整性…".to_string(),
+        (
+            Language::En,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Verifying,
+                ..
+            },
+        ) => "🔐 Verifying SHA-256 checksum…".to_string(),
+        (
+            Language::Ja,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Verifying,
+                ..
+            },
+        ) => "🔐 SHA-256 検証中…".to_string(),
+
+        (
+            Language::ZhCn,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Installing,
+                ..
+            },
+        ) => "📦 正在替换可执行文件…".to_string(),
+        (
+            Language::ZhTw,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Installing,
+                ..
+            },
+        ) => "📦 正在替換執行檔…".to_string(),
+        (
+            Language::En,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Installing,
+                ..
+            },
+        ) => "📦 Replacing executable…".to_string(),
+        (
+            Language::Ja,
+            UpdateStatus::Updating {
+                stage: crate::core::update::UpdateStage::Installing,
+                ..
+            },
+        ) => "📦 実行ファイルを更新中…".to_string(),
+
+        (Language::ZhCn, UpdateStatus::Restarting { latest }) => {
+            format!("🚀 已更新至 {latest}，正在平滑重启…")
+        }
+        (Language::ZhTw, UpdateStatus::Restarting { latest }) => {
+            format!("🚀 已更新至 {latest}，正在平滑重啟…")
+        }
+        (Language::En, UpdateStatus::Restarting { latest }) => {
+            format!("🚀 Updated to {latest}, restarting…")
+        }
+        (Language::Ja, UpdateStatus::Restarting { latest }) => {
+            format!("🚀 {latest} に更新済み、再起動中…")
+        }
+
+        (Language::ZhCn, UpdateStatus::Error(_)) => "⚠️ 更新失败，请检查网络或权限".to_string(),
+        (Language::ZhTw, UpdateStatus::Error(_)) => "⚠️ 更新失敗，請檢查網路或權限".to_string(),
         (Language::En, UpdateStatus::Error(_)) => {
-            "⚠️ Update check failed — check network/proxy".to_string()
+            "⚠️ Update failed — check network/perms".to_string()
         }
-        (Language::Ja, UpdateStatus::Error(_)) => {
-            "⚠️ 更新確認に失敗したにゃ（通信環境を確認）".to_string()
-        }
+        (Language::Ja, UpdateStatus::Error(_)) => "⚠️ 更新失敗（通信・権限を確認）".to_string(),
     }
 }
 
@@ -670,6 +808,32 @@ pub fn msg_update_failed(lang: Language) -> &'static str {
         Language::ZhTw => "⚠️ 檢測更新失敗了，稍後再試試吧，喵…",
         Language::En => "⚠️ Failed to check for updates — try again later, nya…",
         Language::Ja => "⚠️ 更新確認に失敗したにゃ…またあとで試してにゃ。",
+    }
+}
+
+pub fn msg_autostart_failed(lang: Language, err: &str) -> String {
+    match lang {
+        Language::ZhCn => format!("⚠️ 开机自启切换失败：{err}"),
+        Language::ZhTw => format!("⚠️ 開機自啟切換失敗：{err}"),
+        Language::En => format!("⚠️ Autostart toggle failed: {err}"),
+        Language::Ja => format!("⚠️ 自動起動の切替に失敗：{err}"),
+    }
+}
+
+pub fn msg_update_error_detail(lang: Language, err: &str) -> String {
+    let short: String = err.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped = if short.chars().count() > 64 {
+        let mut s: String = short.chars().take(63).collect();
+        s.push('…');
+        s
+    } else {
+        short
+    };
+    match lang {
+        Language::ZhCn => format!("⚠️ 更新失败：{clipped}"),
+        Language::ZhTw => format!("⚠️ 更新失敗：{clipped}"),
+        Language::En => format!("⚠️ Update failed: {clipped}"),
+        Language::Ja => format!("⚠️ 更新失敗：{clipped}"),
     }
 }
 

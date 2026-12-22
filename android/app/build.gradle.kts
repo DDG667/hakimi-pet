@@ -23,8 +23,8 @@ android {
         applicationId = "com.hakimi.pet"
         minSdk = 26
         targetSdk = 36
-        versionCode = 509
-        versionName = "0.5.9-android-beta"
+        versionCode = 510
+        versionName = "0.5.10-android-beta"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

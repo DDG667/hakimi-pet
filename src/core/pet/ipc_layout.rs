@@ -215,7 +215,7 @@ impl PetState {
                     running: true,
                     pid: std::process::id(),
                     uptime_secs: self.started_at.elapsed().as_secs(),
-                    mood: self.current_mood.as_str().to_string(),
+                    mood: self.effective_sprite_mood().as_str().to_string(),
                     stealth: self.stealth,
                     media_playing: self.media_playing,
                     right: self.margin_right,

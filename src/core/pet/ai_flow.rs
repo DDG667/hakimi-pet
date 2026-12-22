@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 impl PetState {
     pub(super) fn cancel_pending_ai(&mut self) {
         self.ai_in_flight_id = None;
+        self.ai_in_flight_thinking = false;
+        self.ai_result_during_drag = None;
         self.ai_seq = self.ai_seq.wrapping_add(1);
         if let Some(dlg) = self.ai_dialog.as_mut() {
             dlg.loading = false;
@@ -47,6 +49,7 @@ impl PetState {
             summary: self.ai_summary.clone(),
             updated_at: self.ai_updated_at,
             messages: self.ai_history.clone(),
+            ..Default::default()
         };
         let (max_chars, max_summary, ratio) = self.config.ai.effective_context_limits("ambient");
         compact_memory_store_with_ratio(
@@ -71,6 +74,7 @@ impl PetState {
             summary: self.ai_summary.clone(),
             updated_at: self.ai_updated_at,
             messages: std::mem::take(&mut self.ai_history),
+            ..Default::default()
         };
         let (max_chars, max_summary, ratio) = self.config.ai.effective_context_limits("ambient");
         compact_memory_store_with_ratio(
@@ -116,6 +120,7 @@ impl PetState {
         self.ai_seq = self.ai_seq.wrapping_add(1);
         let id = self.ai_seq;
         self.ai_in_flight_id = Some(id);
+        self.ai_in_flight_thinking = showed_thinking;
         self.compact_ambient_state();
         let history = self.ai_history.clone();
         let summary = self.ai_summary.clone();
@@ -131,6 +136,7 @@ impl PetState {
             history,
             summary,
             session_id: self.ai_session_id.clone(),
+            memory_gen: self.ai_ambient_gen,
         })
     }
 
@@ -183,6 +189,7 @@ impl PetState {
         };
         let id = self.ai_seq;
         self.ai_in_flight_id = Some(id);
+        self.ai_in_flight_thinking = true;
         if !self.dragging {
             self.set_mood(Mood::Think);
         }
@@ -200,6 +207,7 @@ impl PetState {
                 history: dialog_history,
                 summary: dialog_summary,
                 session_id: dialog_sid,
+                memory_gen: 0,
             }),
             ..Default::default()
         }
@@ -339,7 +347,8 @@ impl PetState {
             return StateOutcome::default();
         }
         self.ai_in_flight_id = None;
-        if self.stealth || self.is_hidden() || (!res.is_diagnose_bubble && self.dragging) {
+        self.ai_in_flight_thinking = false;
+        if self.stealth || self.is_hidden() {
             let mut had_dialog = false;
             if let Some(dlg) = self.ai_dialog.as_mut() {
                 dlg.loading = false;
@@ -380,6 +389,7 @@ impl PetState {
                     summary: std::mem::take(&mut dlg.dialog_summary),
                     updated_at: ts,
                     messages: std::mem::take(&mut dlg.dialog_history),
+                    ..Default::default()
                 };
                 let (chat_max_chars, chat_max_summary, chat_ratio) =
                     self.config.ai.effective_context_limits("chat");
@@ -407,7 +417,10 @@ impl PetState {
                 dlg.status_hint = None;
                 dlg.turns.push(AiDialogTurn { user_label, detail });
                 dlg.scroll_y = i32::MAX / 2;
-                if !self.dragging {
+                if self.dragging {
+                    self.current_mood = reply.mood;
+                    self.ai_result_during_drag = Some(reply.mood);
+                } else {
                     self.set_mood(reply.mood);
                     self.trigger_bounce();
                 }
@@ -437,7 +450,10 @@ impl PetState {
                     format!("❌ {short}")
                 };
                 dlg.status_hint = Some(msg);
-                if !self.dragging {
+                if self.dragging {
+                    self.current_mood = Mood::Sweat;
+                    self.ai_result_during_drag = Some(Mood::Sweat);
+                } else {
                     self.set_mood(Mood::Sweat);
                 }
                 StateOutcome {
@@ -454,7 +470,10 @@ impl PetState {
                     .map(str::to_string)
                     .unwrap_or_else(|| reply.bubble.clone());
                 let summary = reply.bubble.clone();
-                if !self.dragging {
+                if self.dragging {
+                    self.current_mood = reply.mood;
+                    self.ai_result_during_drag = Some(reply.mood);
+                } else {
                     self.set_mood(reply.mood);
                     self.trigger_bounce();
                 }
@@ -511,7 +530,10 @@ impl PetState {
             }
             Ok(reply) => {
                 let mut save_mem = false;
-                if !res.is_test && self.config.ai.memory_enabled() {
+                if !res.is_test
+                    && self.config.ai.memory_enabled()
+                    && res.memory_gen == self.ai_ambient_gen
+                {
                     let ts = unix_now_secs();
                     if res.user_prompt.starts_with("[poke") {
                         dedup_consecutive_ambient_pokes(&mut self.ai_history);
@@ -528,10 +550,31 @@ impl PetState {
                     });
                     self.ai_updated_at = ts;
                     self.compact_ambient_state();
-                    save_mem = true;
+                    save_mem = self.config.ai.persist_context;
                 }
-                let mut out =
-                    self.show_message_inner(reply.bubble, reply.mood, res.duration_secs, false);
+                let mut out = if self.dragging {
+                    let now = Instant::now();
+                    let dur = Duration::from_secs(res.duration_secs.max(2));
+                    self.last_interaction = now;
+                    self.manual_pose_until = None;
+                    self.current_mood = reply.mood;
+                    self.ai_result_during_drag = Some(reply.mood);
+                    self.bubble = Some(super::BubbleState {
+                        text: reply.bubble,
+                        style: reply.mood.bubble_style(),
+                        shown_at: now,
+                        expires_at: now + dur,
+                        fading_out_at: None,
+                        action: None,
+                    });
+                    StateOutcome {
+                        needs_redraw: true,
+                        bubble_timeout: Some(dur),
+                        ..Default::default()
+                    }
+                } else {
+                    self.show_message_inner(reply.bubble, reply.mood, res.duration_secs, false)
+                };
                 out.save_ai_memory = save_mem;
                 out
             }
@@ -558,7 +601,29 @@ impl PetState {
                 } else {
                     res.fallback_text
                 };
-                self.show_message_inner(text, res.fallback_mood, dur, false)
+                if self.dragging {
+                    let now = Instant::now();
+                    let timeout = Duration::from_secs(dur.max(2));
+                    self.last_interaction = now;
+                    self.manual_pose_until = None;
+                    self.current_mood = res.fallback_mood;
+                    self.ai_result_during_drag = Some(res.fallback_mood);
+                    self.bubble = Some(super::BubbleState {
+                        text,
+                        style: res.fallback_mood.bubble_style(),
+                        shown_at: now,
+                        expires_at: now + timeout,
+                        fading_out_at: None,
+                        action: None,
+                    });
+                    StateOutcome {
+                        needs_redraw: true,
+                        bubble_timeout: Some(timeout),
+                        ..Default::default()
+                    }
+                } else {
+                    self.show_message_inner(text, res.fallback_mood, dur, false)
+                }
             }
         }
     }

@@ -90,6 +90,25 @@ object PetBridge {
     }
 
     @JvmStatic
+    fun isAutostartEnabled(): Boolean {
+        val ctx = appContext ?: return false
+        return ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+            .getBoolean(MainActivity.KEY_AUTOSTART, false)
+    }
+
+    @JvmStatic
+    fun setAutostartEnabled(enabled: Boolean): Boolean {
+        val ctx = appContext ?: return false
+        return try {
+            ctx.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(MainActivity.KEY_AUTOSTART, enabled).apply()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
     fun stopPetService() {
         val ctx = appContext ?: return
         Handler(Looper.getMainLooper()).post {

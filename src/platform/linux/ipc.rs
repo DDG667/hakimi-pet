@@ -7,8 +7,12 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+
+const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
+const MAX_CONCURRENT_IPC_WORKERS: usize = 8;
 
 pub struct PidLock {
     file: File,
@@ -68,6 +72,9 @@ where
         UnixListener::bind(&sock).map_err(|e| format!("failed to bind {}: {e}", sock.display()))?;
     let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
 
+    let on_event = Arc::new(Mutex::new(on_event));
+    let active_workers = Arc::new(AtomicUsize::new(0));
+
     std::thread::Builder::new()
         .name("hakimi-ipc".to_string())
         .spawn(move || {
@@ -76,48 +83,72 @@ where
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
-                let deadline = Instant::now() + Duration::from_millis(600);
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-
-                let mut buf = [0u8; 16384];
-                let mut total = Vec::new();
-                while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
-                    if rem.is_zero() {
-                        break;
-                    }
-                    let _ = stream.set_read_timeout(Some(rem));
-                    match stream.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            total.extend_from_slice(&buf[..n]);
-                            if total.len() >= 16384 || total.contains(&b'\n') {
-                                break;
+                if active_workers.load(Ordering::Relaxed) >= MAX_CONCURRENT_IPC_WORKERS {
+                    continue;
+                }
+                active_workers.fetch_add(1, Ordering::Relaxed);
+                let workers = Arc::clone(&active_workers);
+                let cb = Arc::clone(&on_event);
+                let spawned = std::thread::Builder::new()
+                    .name("hakimi-ipc-req".to_string())
+                    .spawn(move || {
+                        struct WorkerGuard(Arc<AtomicUsize>);
+                        impl Drop for WorkerGuard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::Relaxed);
                             }
                         }
-                        Err(_) => break,
-                    }
-                }
-                let raw = String::from_utf8_lossy(&total);
-                let Ok(req) = IpcRequest::parse_json(&raw) else {
-                    continue;
-                };
+                        let _guard = WorkerGuard(workers);
 
-                if req.expects_reply() {
-                    let (reply_tx, reply_rx) = mpsc::channel();
-                    on_event(IpcEvent::Request {
-                        req,
-                        reply_tx: Some(reply_tx),
+                        let deadline = Instant::now() + Duration::from_millis(600);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+
+                        let mut buf = [0u8; 8192];
+                        let mut total = Vec::new();
+                        while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                            if rem.is_zero() || total.len() >= MAX_IPC_FRAME_BYTES {
+                                break;
+                            }
+                            let _ = stream.set_read_timeout(Some(rem));
+                            let want = buf.len().min(MAX_IPC_FRAME_BYTES - total.len());
+                            match stream.read(&mut buf[..want]) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    total.extend_from_slice(&buf[..n]);
+                                    if total.contains(&b'\n') {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let raw = String::from_utf8_lossy(&total);
+                        let Ok(req) = IpcRequest::parse_json(&raw) else {
+                            return;
+                        };
+
+                        if req.expects_reply() {
+                            let (reply_tx, reply_rx) = mpsc::channel();
+                            if let Ok(f) = cb.lock() {
+                                f(IpcEvent::Request {
+                                    req,
+                                    reply_tx: Some(reply_tx),
+                                });
+                            }
+                            if let Ok(reply) = reply_rx.recv_timeout(Duration::from_millis(800)) {
+                                let _ = stream.write_all(reply.as_bytes());
+                                let _ = stream.write_all(b"\n");
+                            }
+                        } else if let Ok(f) = cb.lock() {
+                            f(IpcEvent::Request {
+                                req,
+                                reply_tx: None,
+                            });
+                        }
                     });
-                    if let Ok(reply) = reply_rx.recv_timeout(Duration::from_millis(800)) {
-                        let _ = stream.write_all(reply.as_bytes());
-                        let _ = stream.write_all(b"\n");
-                    }
-                } else {
-                    on_event(IpcEvent::Request {
-                        req,
-                        reply_tx: None,
-                    });
+                if spawned.is_err() {
+                    active_workers.fetch_sub(1, Ordering::Relaxed);
                 }
             }
         })
@@ -148,6 +179,7 @@ pub fn send_ipc(req: &IpcRequest) -> Result<Option<String>, String> {
     if req.expects_reply() {
         let mut resp = String::new();
         stream
+            .take(MAX_IPC_FRAME_BYTES as u64)
             .read_to_string(&mut resp)
             .map_err(|e| format!("IPC read error: {e}"))?;
         Ok(Some(resp.trim().to_string()))
@@ -299,78 +331,262 @@ pub fn stop_daemon() -> Result<bool, String> {
     Ok(true)
 }
 
-fn systemd_service_path() -> std::path::PathBuf {
+fn xdg_config_home() -> std::path::PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return std::path::PathBuf::from(xdg);
+        }
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    std::path::PathBuf::from(home)
-        .join(".config")
+    std::path::PathBuf::from(home).join(".config")
+}
+
+fn desktop_autostart_path(xdg_cfg: &std::path::Path) -> std::path::PathBuf {
+    xdg_cfg.join("autostart").join("hakimi-pet.desktop")
+}
+
+fn systemd_service_path_in(xdg_cfg: &std::path::Path) -> std::path::PathBuf {
+    xdg_cfg
         .join("systemd")
         .join("user")
         .join("hakimi-pet.service")
 }
 
-pub fn autostart_enable() -> Result<(), String> {
-    let service_path = systemd_service_path();
-    if let Some(parent) = service_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("failed to create systemd dir: {e}"))?;
+pub(crate) fn escape_desktop_exec_arg(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '`' => out.push_str("\\`"),
+            '$' => out.push_str("\\$"),
+            '%' => out.push_str("%%"),
+            other => out.push(other),
+        }
     }
+    out.push('"');
+    out
+}
+
+pub(crate) fn format_desktop_entry(exe_path: &std::path::Path) -> String {
+    let escaped = escape_desktop_exec_arg(&exe_path.to_string_lossy());
+    format!(
+        "[Desktop Entry]\n\
+Type=Application\n\
+Name=Hakimi Pet\n\
+Comment=Lightweight cross-platform desktop pet\n\
+Exec={escaped} run\n\
+Terminal=false\n\
+X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+pub(crate) fn parse_desktop_entry_enabled(content: &str) -> bool {
+    let mut in_section = false;
+    let mut is_app = false;
+    let mut has_exec = false;
+    let mut hidden = false;
+    let mut gnome_enabled = true;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "Type" => is_app = val == "Application",
+            "Exec" => has_exec = !val.is_empty(),
+            "Hidden" => hidden = val.eq_ignore_ascii_case("true"),
+            "X-GNOME-Autostart-enabled" => gnome_enabled = !val.eq_ignore_ascii_case("false"),
+            _ => {}
+        }
+    }
+    is_app && has_exec && !hidden && gnome_enabled
+}
+
+fn resolve_autostart_exe() -> Result<std::path::PathBuf, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let local_bin = std::path::PathBuf::from(&home).join(".local/bin/hakimi-pet");
-    let bin_path = if local_bin.exists() {
+    let raw = if local_bin.exists() {
         local_bin
     } else {
         std::env::current_exe().map_err(|e| format!("cannot locate current_exe: {e}"))?
     };
-    let escaped_bin = bin_path
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
-    let exec_cmd = format!("\"{escaped_bin}\" run");
-    let unit = format!(
-        "[Unit]\nDescription=Hakimi Desktop Pet\nPartOf=graphical-session.target\nAfter=graphical-session.target\n\n[Service]\nType=simple\nExecStart={exec_cmd}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n"
-    );
-    fs::write(&service_path, unit)
-        .map_err(|e| format!("failed to write {}: {e}", service_path.display()))?;
-    let reload = Command::new("systemctl")
+    Ok(fs::canonicalize(&raw).unwrap_or(raw))
+}
+
+fn cleanup_legacy_systemd_unit(xdg_cfg: &std::path::Path) -> Result<(), String> {
+    let service_path = systemd_service_path_in(xdg_cfg);
+    if !service_path.exists() {
+        return Ok(());
+    }
+    // Never pass --now here: disabling autostart must not kill the active daemon.
+    if let Ok(out) = Command::new("systemctl")
+        .args(["--user", "disable", "hakimi-pet.service"])
+        .output()
+    {
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if !err.is_empty() {
+                eprintln!("[hakimi-pet] warning: systemctl disable returned error: {err}");
+            }
+        }
+    }
+    if let Err(e) = fs::remove_file(&service_path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("failed to remove {}: {e}", service_path.display()));
+        }
+    }
+    let _ = Command::new("systemctl")
         .args(["--user", "daemon-reload"])
-        .status()
-        .map_err(|e| format!("failed to run systemctl daemon-reload: {e}"))?;
-    if !reload.success() {
-        return Err(format!("systemctl --user daemon-reload failed ({reload})"));
-    }
-    let enable = Command::new("systemctl")
-        .args(["--user", "enable", "hakimi-pet.service"])
-        .status()
-        .map_err(|e| format!("failed to run systemctl enable: {e}"))?;
-    if !enable.success() {
-        return Err(format!("systemctl --user enable failed ({enable})"));
-    }
+        .output();
     Ok(())
+}
+
+pub(crate) fn autostart_enable_in(
+    xdg_cfg: &std::path::Path,
+    exe_path: &std::path::Path,
+) -> Result<(), String> {
+    let desktop_path = desktop_autostart_path(xdg_cfg);
+    let dir = desktop_path
+        .parent()
+        .ok_or_else(|| "invalid autostart directory".to_string())?;
+    fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+    let content = format_desktop_entry(exe_path);
+    let tmp_path = dir.join(format!(
+        ".hakimi-pet.desktop.{}.{:08x}.tmp",
+        std::process::id(),
+        fastrand::u32(..)
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp_path)
+        .map_err(|e| format!("failed to create {}: {e}", tmp_path.display()))?;
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write {}: {e}", tmp_path.display()));
+    }
+    if let Err(e) = fs::rename(&tmp_path, &desktop_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to install {}: {e}", desktop_path.display()));
+    }
+    // Unify with any legacy systemd user unit so disabling later won't leave two sources.
+    let _ = cleanup_legacy_systemd_unit(xdg_cfg);
+    Ok(())
+}
+
+pub(crate) fn autostart_disable_in(xdg_cfg: &std::path::Path) -> Result<(), String> {
+    let desktop_path = desktop_autostart_path(xdg_cfg);
+    match fs::remove_file(&desktop_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("failed to remove {}: {e}", desktop_path.display()));
+        }
+    }
+    cleanup_legacy_systemd_unit(xdg_cfg)?;
+    Ok(())
+}
+
+pub(crate) fn autostart_status_in(xdg_cfg: &std::path::Path) -> bool {
+    let desktop_path = desktop_autostart_path(xdg_cfg);
+    if let Ok(content) = fs::read_to_string(&desktop_path) {
+        return parse_desktop_entry_enabled(&content);
+    }
+    let service_path = systemd_service_path_in(xdg_cfg);
+    if service_path.exists() {
+        return Command::new("systemctl")
+            .args(["--user", "is-enabled", "hakimi-pet.service"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    }
+    false
+}
+
+pub fn autostart_enable() -> Result<(), String> {
+    let exe = resolve_autostart_exe()?;
+    autostart_enable_in(&xdg_config_home(), &exe)
 }
 
 pub fn autostart_disable() -> Result<(), String> {
-    let _ = Command::new("systemctl")
-        .args(["--user", "disable", "--now", "hakimi-pet.service"])
-        .status();
-    let service_path = systemd_service_path();
-    if service_path.exists() {
-        fs::remove_file(&service_path)
-            .map_err(|e| format!("failed to remove {}: {e}", service_path.display()))?;
-    }
-    let _ = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .status();
-    Ok(())
+    autostart_disable_in(&xdg_config_home())
 }
 
 pub fn autostart_status() -> bool {
-    let service_path = systemd_service_path();
-    if !service_path.exists() {
-        return false;
+    autostart_status_in(&xdg_config_home())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_autostart_escaping_lifecycle_and_errors() {
+        let exe = std::path::Path::new("/home/user/100% pet/\"hakimi\" $pet");
+        let entry = format_desktop_entry(exe);
+        assert!(entry.contains("Exec=\"/home/user/100%% pet/\\\"hakimi\\\" \\$pet\" run"));
+        assert!(parse_desktop_entry_enabled(&entry));
+        assert!(!parse_desktop_entry_enabled(&format!(
+            "{entry}Hidden=true\n"
+        )));
+        assert!(!parse_desktop_entry_enabled(&format!(
+            "{entry}X-GNOME-Autostart-enabled=false\n"
+        )));
+        assert!(!parse_desktop_entry_enabled(
+            "[Desktop Entry]\nType=Link\nExec=x\n"
+        ));
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hakimi_autostart_test_{}_{:08x}",
+            std::process::id(),
+            fastrand::u32(..)
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let test_exe = std::path::Path::new("/usr/local/bin/hakimi pet");
+        assert!(!autostart_status_in(&tmp_root));
+        autostart_enable_in(&tmp_root, test_exe).unwrap();
+        assert!(autostart_status_in(&tmp_root));
+        // Idempotent repeat enable
+        autostart_enable_in(&tmp_root, test_exe).unwrap();
+        assert!(autostart_status_in(&tmp_root));
+        // Disable & idempotent repeat disable
+        autostart_disable_in(&tmp_root).unwrap();
+        assert!(!autostart_status_in(&tmp_root));
+        autostart_disable_in(&tmp_root).unwrap();
+        assert!(!autostart_status_in(&tmp_root));
+
+        // Read-only dir returns Err
+        let ro_cfg = tmp_root.join("ro");
+        let ro_auto = ro_cfg.join("autostart");
+        fs::create_dir_all(&ro_auto).unwrap();
+        fs::set_permissions(&ro_auto, fs::Permissions::from_mode(0o500)).unwrap();
+        let ro_res = autostart_enable_in(&ro_cfg, test_exe);
+        let _ = fs::set_permissions(&ro_auto, fs::Permissions::from_mode(0o700));
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(ro_res.is_err());
+        }
+
+        let _ = fs::remove_dir_all(&tmp_root);
     }
-    Command::new("systemctl")
-        .args(["--user", "is-enabled", "hakimi-pet.service"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
 }
