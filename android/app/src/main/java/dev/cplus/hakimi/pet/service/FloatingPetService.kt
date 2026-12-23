@@ -17,6 +17,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import dev.cplus.hakimi.pet.R
+import dev.cplus.hakimi.pet.core.AppStrings
 import dev.cplus.hakimi.pet.core.FrameSnapshot
 import dev.cplus.hakimi.pet.core.HakimiNative
 import dev.cplus.hakimi.pet.core.PetPreferences
@@ -124,6 +125,8 @@ class FloatingPetService : Service() {
             ACTION_REFRESH -> {
                 ensureOverlayAttached()
                 applySnapshot(HakimiNative.tick(0L))
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.notify(NOTIFICATION_ID, buildNotification())
                 return START_STICKY
             }
         }
@@ -231,6 +234,8 @@ class FloatingPetService : Service() {
     }
 
     private fun buildNotification(): Notification {
+        val langCode = runCatching { HakimiNative.getConfig().language }.getOrNull()
+        val s = AppStrings.forCode(langCode)
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -252,13 +257,13 @@ class FloatingPetService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText("Floating pet is active")
+            .setContentTitle(s.appTitle)
+            .setContentText(s.notifRunningText)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openIntent)
-            .addAction(0, "Stealth/Wake", stealthIntent)
-            .addAction(0, "Stop", stopIntent)
+            .addAction(0, s.notifStealthWake, stealthIntent)
+            .addAction(0, s.notifStop, stopIntent)
             .build()
     }
 }

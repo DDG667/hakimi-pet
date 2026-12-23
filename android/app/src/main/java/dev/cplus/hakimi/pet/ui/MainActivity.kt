@@ -31,11 +31,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.cplus.hakimi.pet.BuildConfig
+import dev.cplus.hakimi.pet.core.AppLang
+import dev.cplus.hakimi.pet.core.AppStrings
 import dev.cplus.hakimi.pet.core.HakimiNative
 import dev.cplus.hakimi.pet.core.PackInfo
 import dev.cplus.hakimi.pet.core.PetConfigSnapshot
 import dev.cplus.hakimi.pet.core.PetPreferences
 import dev.cplus.hakimi.pet.core.ProviderPreset
+import dev.cplus.hakimi.pet.core.UiStrings
 import dev.cplus.hakimi.pet.packs.PackImporter
 import dev.cplus.hakimi.pet.service.FloatingPetService
 import dev.cplus.hakimi.pet.ui.theme.HakimiPetTheme
@@ -88,6 +91,9 @@ private fun HakimiApp(initialTab: Int) {
     LaunchedEffect(initialTab) { selectedTab = initialTab }
 
     var config by remember { mutableStateOf(HakimiNative.getConfig()) }
+    val strings = remember(config.language) { AppStrings.forCode(config.language) }
+    val resolvedLang = remember(config.language) { AppLang.resolve(config.language) }
+
     var packs by remember { mutableStateOf(HakimiNative.listPacks()) }
     val (providers, formats) = remember { HakimiNative.getProviders() }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -138,13 +144,13 @@ private fun HakimiApp(initialTab: Int) {
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Default.Pets, contentDescription = null) },
-                    label = { Text("Pet") },
+                    label = { Text(strings.tabPet) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null) },
-                    label = { Text("Chat") },
+                    label = { Text(strings.tabChat) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
@@ -153,7 +159,7 @@ private fun HakimiApp(initialTab: Int) {
                         selectedTab = 2
                     },
                     icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                    label = { Text("Packs") },
+                    label = { Text(strings.tabPacks) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
@@ -162,7 +168,7 @@ private fun HakimiApp(initialTab: Int) {
                         selectedTab = 3
                     },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("AI") },
+                    label = { Text(strings.tabAi) },
                 )
             }
         }
@@ -174,7 +180,7 @@ private fun HakimiApp(initialTab: Int) {
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             Text(
-                text = "Hakimi Pet · v${config.version}",
+                text = "${strings.appTitle} · v${config.version}",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
@@ -197,6 +203,7 @@ private fun HakimiApp(initialTab: Int) {
 
             when (selectedTab) {
                 0 -> PetTab(
+                    s = strings,
                     config = config,
                     overlayGranted = overlayGranted,
                     notifGranted = notifGranted,
@@ -217,15 +224,15 @@ private fun HakimiApp(initialTab: Int) {
                     onToggleService = {
                         overlayGranted = Settings.canDrawOverlays(context)
                         if (!overlayGranted) {
-                            statusBanner = "Grant overlay permission first"
+                            statusBanner = strings.grantOverlayFirst
                         } else if (serviceRunning) {
                             FloatingPetService.stop(context)
                             serviceRunning = false
-                            statusBanner = "Floating pet stopped"
+                            statusBanner = strings.petStopped
                         } else {
                             FloatingPetService.start(context)
                             serviceRunning = true
-                            statusBanner = "Floating pet started"
+                            statusBanner = strings.petStarted
                         }
                     },
                     onAction = { action ->
@@ -242,12 +249,14 @@ private fun HakimiApp(initialTab: Int) {
                     },
                 )
                 1 -> ChatTab(
+                    s = strings,
                     aiConfigured = config.aiConfigured,
                     activePack = config.activePack,
                     onGoAiSettings = { selectedTab = 3 },
-                    onMemoryCleared = { statusBanner = "Current pack memory cleared" },
+                    onMemoryCleared = { statusBanner = strings.memoryClearedBanner },
                 )
                 2 -> PacksTab(
+                    s = strings,
                     packs = packs,
                     packsDirHint = "${context.filesDir.absolutePath}/packs/",
                     onActivate = { id ->
@@ -261,35 +270,37 @@ private fun HakimiApp(initialTab: Int) {
                     },
                     onReload = {
                         packs = HakimiNative.listPacks()
-                        statusBanner = "Reloaded packs (${packs.size} found)"
+                        statusBanner = strings.reloadedPacks(packs.size)
                     },
                     onResetMemory = { id ->
                         val ok = HakimiNative.resetMemory(id)
-                        statusBanner = if (ok) "Cleared memory for '$id'" else "Failed to clear memory"
+                        statusBanner = if (ok) strings.memoryClearedForPack(id) else strings.memoryClearFailed
                     },
                     onImportZip = {
                         zipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                     },
                 )
                 3 -> AiAndAboutTab(
+                    s = strings,
+                    resolvedLang = resolvedLang,
                     config = config,
                     providers = providers,
                     formats = formats,
                     onSave = { patch ->
                         val ok = HakimiNative.updateConfig(patch)
                         config = HakimiNative.getConfig()
-                        statusBanner = if (ok) "Settings saved" else "Failed to save settings"
+                        statusBanner = if (ok) strings.settingsSaved else strings.settingsSaveFailed
                     },
                     onTestAi = {
                         scope.launch {
-                            statusBanner = "Testing AI connection..."
+                            statusBanner = strings.testingAi
                             val (ok, msg) = withContext(Dispatchers.IO) { HakimiNative.testAiConnection() }
-                            statusBanner = if (ok) "AI OK: $msg" else "AI Failed: $msg"
+                            statusBanner = if (ok) strings.aiTestOk(msg) else strings.aiTestFailed(msg)
                         }
                     },
                     onCheckUpdate = {
                         scope.launch {
-                            statusBanner = "Checking GitHub releases..."
+                            statusBanner = strings.checkingUpdates
                             val res = withContext(Dispatchers.IO) { ApkUpdater.checkLatest() }
                             statusBanner = res.message
                             if (res.updateAvailable && res.apkUrl != null) {
@@ -306,8 +317,10 @@ private fun HakimiApp(initialTab: Int) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PetTab(
+    s: UiStrings,
     config: PetConfigSnapshot,
     overlayGranted: Boolean,
     notifGranted: Boolean,
@@ -329,12 +342,9 @@ private fun PetTab(
         if (!overlayGranted) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Overlay permission required", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Grant SYSTEM_ALERT_WINDOW so Hakimi can float on top of other apps.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Button(onClick = onRequestOverlay) { Text("Grant Overlay Permission") }
+                    Text(s.overlayPermTitle, fontWeight = FontWeight.SemiBold)
+                    Text(s.overlayPermDesc, style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = onRequestOverlay) { Text(s.grantOverlayBtn) }
                 }
             }
         }
@@ -347,8 +357,8 @@ private fun PetTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Notification permission", modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = onRequestNotif) { Text("Allow") }
+                    Text(s.notifPermTitle, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = onRequestNotif) { Text(s.allowBtn) }
                 }
             }
         }
@@ -359,7 +369,7 @@ private fun PetTab(
                     onClick = onToggleService,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (serviceRunning) "Stop Floating Pet" else "Start Floating Pet")
+                    Text(if (serviceRunning) s.stopPetBtn else s.startPetBtn)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -368,22 +378,22 @@ private fun PetTab(
                     OutlinedButton(
                         onClick = { onAction(FloatingPetService.ACTION_TOGGLE_STEALTH) },
                         modifier = Modifier.weight(1f),
-                    ) { Text("Stealth/Wake") }
+                    ) { Text(s.stealthWakeBtn) }
                     OutlinedButton(
                         onClick = { onAction(FloatingPetService.ACTION_RANDOM_POSE) },
                         modifier = Modifier.weight(1f),
-                    ) { Text("Pose") }
+                    ) { Text(s.poseBtn) }
                     OutlinedButton(
                         onClick = { onAction(FloatingPetService.ACTION_RESET_POSITION) },
                         modifier = Modifier.weight(1f),
-                    ) { Text("Reset") }
+                    ) { Text(s.resetPosBtn) }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Start automatically on boot")
+                    Text(s.autoStartLabel)
                     Switch(checked = autoStart, onCheckedChange = onToggleAutoStart)
                 }
             }
@@ -391,15 +401,15 @@ private fun PetTab(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Display & Behavior", fontWeight = FontWeight.SemiBold)
-                Text("Scale: ${"%.2f".format(config.scale)}x", style = MaterialTheme.typography.bodySmall)
+                Text(s.displayTitle, fontWeight = FontWeight.SemiBold)
+                Text(s.scaleLabel("%.2f".format(config.scale)), style = MaterialTheme.typography.bodySmall)
                 Slider(
                     value = config.scale,
                     onValueChange = { onUpdateConfig(JSONObject().put("scale", it.toDouble())) },
                     valueRange = 0.6f..1.8f,
                 )
                 Text(
-                    "Normal opacity: ${(config.normalOpacity * 100).toInt()}%",
+                    s.normalOpacityLabel((config.normalOpacity * 100).toInt()),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Slider(
@@ -408,7 +418,7 @@ private fun PetTab(
                     valueRange = 0.4f..1.0f,
                 )
                 Text(
-                    "Stealth opacity: ${(config.stealthOpacity * 100).toInt()}%",
+                    s.stealthOpacityLabel((config.stealthOpacity * 100).toInt()),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Slider(
@@ -421,21 +431,30 @@ private fun PetTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Animations")
+                    Text(s.animationsLabel)
                     Switch(
                         checked = config.animations,
                         onCheckedChange = { onUpdateConfig(JSONObject().put("animations", it)) },
                     )
                 }
-                Row(
+                Text(s.languageLabel, style = MaterialTheme.typography.bodySmall)
+                val langOptions = listOf(
+                    "zh-CN" to "简体中文",
+                    "zh-TW" to "繁體中文",
+                    "en" to "English",
+                    "ja" to "日本語",
+                    "auto" to s.langAutoLabel,
+                )
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    listOf("zh-CN", "zh-TW", "en", "ja").forEach { lang ->
+                    langOptions.forEach { (code, label) ->
                         FilterChip(
-                            selected = config.language == lang,
-                            onClick = { onUpdateConfig(JSONObject().put("language", lang)) },
-                            label = { Text(lang) },
+                            selected = config.language.equals(code, ignoreCase = true),
+                            onClick = { onUpdateConfig(JSONObject().put("language", code)) },
+                            label = { Text(label) },
                         )
                     }
                 }
@@ -446,6 +465,7 @@ private fun PetTab(
 
 @Composable
 private fun ChatTab(
+    s: UiStrings,
     aiConfigured: Boolean,
     activePack: String,
     onGoAiSettings: () -> Unit,
@@ -479,12 +499,12 @@ private fun ChatTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Pack: $activePack", style = MaterialTheme.typography.bodySmall)
+            Text(s.packLabel(activePack), style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = {
                 HakimiNative.resetMemory(activePack)
                 messages = emptyList()
                 onMemoryCleared()
-            }) { Text("Clear Memory") }
+            }) { Text(s.clearMemoryBtn) }
         }
 
         if (!aiConfigured) {
@@ -496,8 +516,8 @@ private fun ChatTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Configure an AI provider first", modifier = Modifier.weight(1f))
-                    Button(onClick = onGoAiSettings) { Text("Configure") }
+                    Text(s.configureAiPrompt, modifier = Modifier.weight(1f))
+                    Button(onClick = onGoAiSettings) { Text(s.configureBtn) }
                 }
             }
         }
@@ -517,7 +537,7 @@ private fun ChatTab(
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = if (entry.isUser) "You" else "${activePack} [${entry.mood ?: "wink"}]",
+                            text = if (entry.isUser) s.youLabel else "$activePack [${entry.mood ?: "wink"}]",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (entry.isUser) MaterialTheme.colorScheme.secondary
                             else MaterialTheme.colorScheme.primary,
@@ -539,7 +559,7 @@ private fun ChatTab(
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text("Say something...") },
+                placeholder = { Text(s.chatPlaceholder) },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
             )
@@ -557,14 +577,14 @@ private fun ChatTab(
                             messages = messages + ChatEntry(
                                 false,
                                 "sweat",
-                                res.exceptionOrNull()?.message ?: "Failed to send",
+                                res.exceptionOrNull()?.message ?: s.sendFailed,
                                 null,
                             )
                         }
                     }
                 },
             ) {
-                Text(if (sending) "..." else "Send")
+                Text(if (sending) "..." else s.sendBtn)
             }
         }
     }
@@ -572,6 +592,7 @@ private fun ChatTab(
 
 @Composable
 private fun PacksTab(
+    s: UiStrings,
     packs: List<PackInfo>,
     packsDirHint: String,
     onActivate: (String) -> Unit,
@@ -585,12 +606,12 @@ private fun PacksTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Button(onClick = onImportZip, modifier = Modifier.weight(1f)) {
-                Text("Import Pack (.zip)")
+                Text(s.importZipBtn)
             }
-            OutlinedButton(onClick = onReload) { Text("Reload") }
+            OutlinedButton(onClick = onReload) { Text(s.reloadBtn) }
         }
         Text(
-            text = "External dir: $packsDirHint",
+            text = s.externalDirHint(packsDirHint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -609,10 +630,10 @@ private fun PacksTab(
                             )
                             Text(
                                 text = when {
-                                    pack.active -> "ACTIVE"
-                                    pack.isBuiltin -> "BUILTIN"
-                                    pack.valid -> "VALID"
-                                    else -> "INVALID"
+                                    pack.active -> s.statusActive
+                                    pack.isBuiltin -> s.statusBuiltin
+                                    pack.valid -> s.statusValid
+                                    else -> s.statusInvalid
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = when {
@@ -630,17 +651,17 @@ private fun PacksTab(
                         }
                         if (pack.warnings.isNotEmpty()) {
                             Text(
-                                "${pack.warnings.size} fallback warning(s)",
+                                s.fallbackWarnings(pack.warnings.size),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.secondary,
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!pack.active && pack.valid) {
-                                Button(onClick = { onActivate(pack.id) }) { Text("Use Pack") }
+                                Button(onClick = { onActivate(pack.id) }) { Text(s.usePackBtn) }
                             }
                             OutlinedButton(onClick = { onResetMemory(pack.id) }) {
-                                Text("Reset Memory")
+                                Text(s.resetMemoryBtn)
                             }
                         }
                     }
@@ -652,6 +673,8 @@ private fun PacksTab(
 
 @Composable
 private fun AiAndAboutTab(
+    s: UiStrings,
+    resolvedLang: AppLang,
     config: PetConfigSnapshot,
     providers: List<ProviderPreset>,
     formats: List<String>,
@@ -667,6 +690,7 @@ private fun AiAndAboutTab(
     var model by remember(config) { mutableStateOf(config.aiModel) }
     var providerMenuOpen by remember { mutableStateOf(false) }
     var formatMenuOpen by remember { mutableStateOf(false) }
+    val useZhLabel = resolvedLang == AppLang.ZH_CN || resolvedLang == AppLang.ZH_TW
 
     Column(
         modifier = Modifier
@@ -681,19 +705,21 @@ private fun AiAndAboutTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Ambient AI Companion", fontWeight = FontWeight.SemiBold)
+                    Text(s.ambientAiTitle, fontWeight = FontWeight.SemiBold)
                     Switch(checked = aiEnabled, onCheckedChange = { aiEnabled = it })
                 }
 
                 Box {
                     OutlinedButton(onClick = { providerMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                        val label = providers.find { it.id == providerId }?.labelEn ?: providerId
-                        Text("Provider: $label")
+                        val preset = providers.find { it.id == providerId }
+                        val label = preset?.let { if (useZhLabel) it.labelZh else it.labelEn } ?: providerId
+                        Text(s.providerLabel(label))
                     }
                     DropdownMenu(expanded = providerMenuOpen, onDismissRequest = { providerMenuOpen = false }) {
                         providers.forEach { preset ->
+                            val label = if (useZhLabel) preset.labelZh else preset.labelEn
                             DropdownMenuItem(
-                                text = { Text("${preset.labelEn} (${preset.id})") },
+                                text = { Text("$label (${preset.id})") },
                                 onClick = {
                                     providerId = preset.id
                                     baseUrl = preset.baseUrl
@@ -708,7 +734,7 @@ private fun AiAndAboutTab(
 
                 Box {
                     OutlinedButton(onClick = { formatMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Format: $apiFormat")
+                        Text(s.formatLabel(apiFormat))
                     }
                     DropdownMenu(expanded = formatMenuOpen, onDismissRequest = { formatMenuOpen = false }) {
                         formats.forEach { fmt ->
@@ -726,14 +752,14 @@ private fun AiAndAboutTab(
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
-                    label = { Text("Base URL") },
+                    label = { Text(s.baseUrlLabel) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API Key") },
+                    label = { Text(s.apiKeyLabel) },
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -741,7 +767,7 @@ private fun AiAndAboutTab(
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it },
-                    label = { Text("Model") },
+                    label = { Text(s.modelLabel) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
@@ -758,9 +784,9 @@ private fun AiAndAboutTab(
                             onSave(JSONObject().put("ai", aiObj))
                         },
                         modifier = Modifier.weight(1f),
-                    ) { Text("Save") }
+                    ) { Text(s.saveBtn) }
                     OutlinedButton(onClick = onTestAi, modifier = Modifier.weight(1f)) {
-                        Text("Test AI")
+                        Text(s.testAiBtn)
                     }
                 }
             }
@@ -768,12 +794,12 @@ private fun AiAndAboutTab(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("About", fontWeight = FontWeight.SemiBold)
-                Text("Package: ${BuildConfig.APPLICATION_ID}", style = MaterialTheme.typography.bodySmall)
-                Text("Version: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall)
-                Text("Updates use system APK installer with SHA-256 verification.", style = MaterialTheme.typography.bodySmall)
+                Text(s.aboutTitle, fontWeight = FontWeight.SemiBold)
+                Text(s.packageLabel(BuildConfig.APPLICATION_ID), style = MaterialTheme.typography.bodySmall)
+                Text(s.versionLabel(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE), style = MaterialTheme.typography.bodySmall)
+                Text(s.updateNote, style = MaterialTheme.typography.bodySmall)
                 if (BuildConfig.ENABLE_SELF_UPDATE) {
-                    OutlinedButton(onClick = onCheckUpdate) { Text("Check APK Update") }
+                    OutlinedButton(onClick = onCheckUpdate) { Text(s.checkUpdateBtn) }
                 }
             }
         }

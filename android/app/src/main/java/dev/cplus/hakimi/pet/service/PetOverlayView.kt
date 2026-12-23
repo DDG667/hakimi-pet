@@ -5,12 +5,15 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -36,17 +39,22 @@ class PetOverlayView(
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bubbleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E824283B")
+        color = Color.parseColor("#F024283B")
         style = Paint.Style.FILL
     }
     private val bubbleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#7AA2F7")
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
+        strokeWidth = 1.8f * density
     }
+    private val bubbleTailPath = Path()
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#C0CAF5")
-        textSize = 12.5f * density
+        color = Color.parseColor("#E6ECFF")
+        textSize = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            15.5f,
+            resources.displayMetrics,
+        )
     }
 
     private var downRawX = 0f
@@ -75,8 +83,8 @@ class PetOverlayView(
 
     fun computeWindowSizePx(scale: Float): Pair<Int, Int> {
         val avatarPx = (116f * scale.coerceIn(0.6f, 1.8f) * density).toInt()
-        val widthPx = maxOf(avatarPx + (32 * density).toInt(), (196 * density).toInt())
-        val heightPx = avatarPx + (84 * density).toInt()
+        val widthPx = maxOf(avatarPx + (40 * density).toInt(), (268 * density).toInt())
+        val heightPx = avatarPx + (136 * density).toInt()
         return widthPx to heightPx
     }
 
@@ -92,27 +100,35 @@ class PetOverlayView(
         val w = width.toFloat()
         val h = height.toFloat()
 
-        // 1. Speech bubble (hidden in stealth mode).
+        val avatarSize = 116f * snap.scale.coerceIn(0.6f, 1.8f) * density
+        val avatarLeft = (w - avatarSize) / 2f
+        val avatarTop = h - avatarSize - 6f * density + snap.floatOffsetY * density
+
+        // 1. Speech bubble (hidden in stealth mode), anchored right above avatar.
         lastBubbleRect.setEmpty()
         val bubbleText = snap.bubbleText
         if (!snap.stealth && !bubbleText.isNullOrBlank() && snap.bubbleAlpha > 0.02f) {
             val alpha = (snap.bubbleAlpha.coerceIn(0f, 1f) * 255).toInt()
-            val padH = 10f * density
-            val padV = 6f * density
-            val maxTextW = (w - padH * 2 - 12f * density).toInt().coerceAtLeast(48)
+            val padH = 14f * density
+            val padV = 9f * density
+            val tailH = 7f * density
+            val tailHalfW = 7f * density
+            val maxTextW = (w - padH * 2 - 12f * density).toInt().coerceAtLeast(80)
             val layout = StaticLayout.Builder.obtain(bubbleText, 0, bubbleText.length, textPaint, maxTextW)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setMaxLines(3)
+                .setLineSpacing(2f * density, 1.15f)
+                .setMaxLines(4)
+                .setEllipsize(TextUtils.TruncateAt.END)
                 .build()
             val textW = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
-            val bw = (textW + padH * 2).coerceIn(56f * density, w - 8f * density)
+            val bw = (textW + padH * 2).coerceIn(72f * density, w - 8f * density)
             val bh = layout.height + padV * 2
             val bx = (w - bw) / 2f
-            val by = 4f * density
+            val by = (avatarTop - bh - 12f * density).coerceAtLeast(4f * density)
             val rect = RectF(bx, by, bx + bw, by + bh)
             lastBubbleRect.set(rect)
 
-            bubbleFillPaint.alpha = (232 * snap.bubbleAlpha).toInt().coerceIn(0, 255)
+            bubbleFillPaint.alpha = (240 * snap.bubbleAlpha).toInt().coerceIn(0, 255)
             bubbleStrokePaint.color = when (snap.bubbleStyle) {
                 "angry" -> Color.parseColor("#F7768E")
                 "roast" -> Color.parseColor("#BB9AF7")
@@ -121,9 +137,23 @@ class PetOverlayView(
             bubbleStrokePaint.alpha = alpha
             textPaint.alpha = alpha
 
-            val radius = 14f * density
+            val radius = 16f * density
             canvas.drawRoundRect(rect, radius, radius, bubbleFillPaint)
             canvas.drawRoundRect(rect, radius, radius, bubbleStrokePaint)
+
+            // Downward pointer tail toward the avatar.
+            val cxTail = w / 2f
+            bubbleTailPath.reset()
+            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom - 1f * density)
+            bubbleTailPath.lineTo(cxTail, rect.bottom + tailH)
+            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom - 1f * density)
+            bubbleTailPath.close()
+            canvas.drawPath(bubbleTailPath, bubbleFillPaint)
+            bubbleTailPath.reset()
+            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom)
+            bubbleTailPath.lineTo(cxTail, rect.bottom + tailH)
+            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom)
+            canvas.drawPath(bubbleTailPath, bubbleStrokePaint)
 
             canvas.save()
             canvas.translate(bx + (bw - maxTextW) / 2f, by + padV)
@@ -133,11 +163,8 @@ class PetOverlayView(
 
         // 2. Pet sprite.
         val bmp = HakimiNative.getSpriteBitmap(snap) ?: return
-        val avatarSize = 116f * snap.scale.coerceIn(0.6f, 1.8f) * density
-        val left = (w - avatarSize) / 2f
-        val top = h - avatarSize - 6f * density + snap.floatOffsetY * density
-        val cx = left + avatarSize / 2f
-        val cy = top + avatarSize / 2f
+        val cx = avatarLeft + avatarSize / 2f
+        val cy = avatarTop + avatarSize / 2f
 
         bitmapPaint.alpha = (snap.opacity.coerceIn(0.15f, 1f) * 255).toInt()
         canvas.save()
