@@ -40,10 +40,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
-      - uses: taiki-e/install-action@cargo-ndk
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
-      - run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --lib
+      - name: Build Rust cdylib (arm64-v8a)
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --lib
       - run: cd android && ./gradlew --no-daemon assembleDebug

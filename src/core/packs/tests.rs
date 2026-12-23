@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::config::{ai_memory_path_for_pack, init_config_dir};
+use crate::core::config::ai_memory_path_for_pack;
 use crate::core::i18n::Language;
 use crate::core::mood::{Mood, ALL_MOODS};
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -263,8 +263,6 @@ fn packs_atomic_reload_and_deleted_fallback() {
 
 #[test]
 fn packs_memory_path_isolation_and_legacy_hakimi_compat() {
-    // Ensure config/state dir works even if already initialized in another test
-    let _ = init_config_dir(std::env::temp_dir().join("hakimi-pack-mem-noop"));
     let legacy = ai_memory_path_for_pack("hakimi", "ambient");
     assert!(
         !legacy.to_string_lossy().contains("memories"),
