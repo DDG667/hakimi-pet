@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -82,6 +83,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         HakimiNative.ensureInitialized(this)
         initialTabState.intValue = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0
         setContent {
@@ -566,7 +568,7 @@ private fun PetTab(
         // Permission warning cards (shown only when missing)
         if (!overlayGranted) {
             Surface(
-                color = Color(0xFF2B2030),
+                color = MaterialTheme.colorScheme.errorContainer,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth(),
@@ -581,12 +583,16 @@ private fun PetTab(
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.error,
                         )
-                        Text(s.overlayPermTitle, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            s.overlayPermTitle,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
                     }
                     Text(
                         s.overlayPermDesc,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
                     )
                     Button(
                         onClick = onRequestOverlay,
@@ -704,7 +710,8 @@ private fun PetTab(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (serviceRunning) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        contentColor = if (serviceRunning) MaterialTheme.colorScheme.onError
+                        else MaterialTheme.colorScheme.onPrimary,
                     ),
                 ) {
                     Icon(

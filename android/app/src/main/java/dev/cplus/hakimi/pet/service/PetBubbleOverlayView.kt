@@ -2,12 +2,14 @@ package dev.cplus.hakimi.pet.service
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -130,15 +132,46 @@ class PetBubbleOverlayView(context: Context) : View(context) {
         val fade = bubbleAlpha.coerceIn(0f, 1f)
         if (fade <= 0.02f) return
 
-        val (fillColor, fillBaseA, strokeColor, strokeBaseA) = when (bubbleStyle) {
-            "angry" -> arrayOf(Color.rgb(44, 24, 38), 244, Color.rgb(247, 118, 142), 224)
-            "roast" -> arrayOf(Color.rgb(34, 26, 48), 242, Color.rgb(187, 154, 247), 200)
-            else -> arrayOf(Color.rgb(26, 29, 44), 240, Color.rgb(122, 162, 247), 178)
+        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val (fillColor, fillBaseA, strokeColor, strokeBaseA, fgColor) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (isDark) {
+                val bg = context.getColor(android.R.color.system_neutral1_900)
+                val fg = context.getColor(android.R.color.system_neutral1_50)
+                when (bubbleStyle) {
+                    "angry" -> arrayOf(Color.rgb(68, 28, 38), 244, Color.rgb(255, 138, 158), 224, fg)
+                    "roast" -> arrayOf(bg, 240, context.getColor(android.R.color.system_accent3_200), 210, fg)
+                    else -> arrayOf(bg, 240, context.getColor(android.R.color.system_accent1_200), 190, fg)
+                }
+            } else {
+                val bg = context.getColor(android.R.color.system_neutral1_50)
+                val fg = context.getColor(android.R.color.system_neutral1_900)
+                when (bubbleStyle) {
+                    "angry" -> arrayOf(Color.rgb(255, 232, 236), 246, Color.rgb(186, 26, 26), 205, fg)
+                    "roast" -> arrayOf(bg, 244, context.getColor(android.R.color.system_accent3_600), 200, fg)
+                    else -> arrayOf(bg, 244, context.getColor(android.R.color.system_accent1_600), 180, fg)
+                }
+            }
+        } else if (isDark) {
+            val fg = Color.rgb(230, 236, 255)
+            when (bubbleStyle) {
+                "angry" -> arrayOf(Color.rgb(44, 24, 38), 244, Color.rgb(247, 118, 142), 224, fg)
+                "roast" -> arrayOf(Color.rgb(34, 26, 48), 242, Color.rgb(187, 154, 247), 200, fg)
+                else -> arrayOf(Color.rgb(26, 29, 44), 240, Color.rgb(122, 162, 247), 178, fg)
+            }
+        } else {
+            val fg = Color.rgb(25, 27, 36)
+            when (bubbleStyle) {
+                "angry" -> arrayOf(Color.rgb(255, 232, 236), 246, Color.rgb(186, 26, 26), 205, fg)
+                "roast" -> arrayOf(Color.rgb(244, 240, 255), 244, Color.rgb(111, 78, 179), 200, fg)
+                else -> arrayOf(Color.rgb(248, 249, 255), 244, Color.rgb(59, 102, 196), 180, fg)
+            }
         }
         bubbleFillPaint.color = fillColor
         bubbleFillPaint.alpha = (fillBaseA * fade).toInt().coerceIn(0, 255)
         bubbleStrokePaint.color = strokeColor
         bubbleStrokePaint.alpha = (strokeBaseA * fade).toInt().coerceIn(0, 255)
+        textPaint.color = fgColor
         textPaint.alpha = (255 * fade).toInt().coerceIn(0, 255)
 
         val bodyTop = if (tailOnTop) strokePad + tailH else strokePad

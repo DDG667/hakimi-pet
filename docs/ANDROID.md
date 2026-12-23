@@ -10,7 +10,8 @@ Android 端采用 **Rust `cdylib`（`libhakimi_pet.so`，`arm64-v8a`）+ Kotlin 
 
 ### `v0.6.1` 重要交互与稳定性更新
 
-- **独立系统级透传文字气泡（双窗口架构）**：立绘使用紧贴身体的最小交互窗口（`avatarPx + 12dp`）；文字气泡在独立的 `FLAG_NOT_TOUCHABLE` 悬浮窗（`PetBubbleOverlayView`）中渲染——戳一戳、拖拽放下与 AI 回复都会正常弹出 Tokyo Night Storm 气泡（靠顶部时自动翻转到宠物下方），同时气泡区域的所有点击都会 100% 透传给底层应用。
+- **独立系统级透传文字气泡（双窗口架构）**：立绘使用紧贴身体的最小交互窗口（`avatarPx + 12dp`）；文字气泡在独立的 `FLAG_NOT_TOUCHABLE` 悬浮窗（`PetBubbleOverlayView`）中渲染——戳一戳、拖拽放下与 AI 回复都会正常弹出气泡（靠顶部时自动翻转到宠物下方），同时气泡区域的所有点击都会 100% 透传给底层应用。
+- **Monet 动态取色（Material You）**：Android 12+（API 31+）主界面与悬浮文字气泡均跟随系统壁纸 Monet 取色与深浅色模式自动切换（Android 8–11 回退至内置 Tokyo Night 深/浅色板），主界面启用 Edge-to-Edge。
 - **息屏暂停与旋转钳位**：监听 `ACTION_SCREEN_OFF` / `ACTION_SCREEN_ON` 暂停与恢复 `tick` 调度以降低耗电；横竖屏旋转（`onConfigurationChanged`）时自动将桌宠坐标钳回可见屏幕范围。
 - **网络安全加固**：默认禁用全局明文 HTTP（仅通过 `network_security_config.xml` 允许 `localhost` / `127.0.0.1` 用于本地 Ollama 调试）。
 - **APK 自更新 Fail-Closed**：禁用自动重定向（最多 5 跳手动逐跳域名/协议/路径白名单校验），限制 APK（64 MiB）与 `.sha256`（16 KiB）大小；缺失、格式非法或校验不匹配 `.sha256` 一律中止并删除安装包。
