@@ -1,0 +1,11 @@
+schema_version = 1
+id = "hakimi"
+name = "哈基米"
+author = "DDG667"
+version = "1.0.0"
+description = "默认 Gemini 娘猫娘桌宠人设"
+# 相对于 pack 根目录的路径，禁止绝对路径、.. 与符号链接
+persona = "persona.md"
+quips = "quips.toml"
+sprites_dir = "sprites"
+recommended_size = 260

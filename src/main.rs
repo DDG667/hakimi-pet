@@ -4,6 +4,7 @@ use hakimi_pet::{core, platform};
 
 use crate::cli::ai_cmd::{cmd_ask, cmd_diagnose, DiagnoseArgs};
 use crate::cli::config_cmd::cmd_config;
+use crate::cli::pack_cmd::{cmd_pack_list, cmd_pack_use, cmd_pack_validate};
 use crate::core::config::load_config;
 use crate::core::i18n::Language;
 use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
@@ -91,6 +92,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true)]
         args: Vec<String>,
     },
+    /// Manage character persona & sprite packs (list | use | validate)
+    Pack {
+        #[command(subcommand)]
+        action: PackCmd,
+    },
     /// Ask Hakimi AI a quick question (prints answer in terminal & updates pet bubble)
     Ask {
         /// Start a fresh conversation (clears saved chat memory first)
@@ -159,6 +165,26 @@ enum Cmd {
     },
     /// Run desktop pet daemon in foreground
     Run,
+}
+
+#[derive(Subcommand)]
+enum PackCmd {
+    /// List built-in and discovered external character packs
+    List {
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate and activate a character pack by id
+    Use {
+        /// Pack id (use "hakimi" to restore built-in default)
+        id: String,
+    },
+    /// Validate a character pack directory without activating it
+    Validate {
+        /// Path to pack directory containing pack.toml
+        path: std::path::PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -650,6 +676,11 @@ fn main() -> ExitCode {
             }
         },
         Cmd::Config { action, args } => cmd_config(lang, &action, &args),
+        Cmd::Pack { action } => match action {
+            PackCmd::List { json } => cmd_pack_list(json),
+            PackCmd::Use { id } => cmd_pack_use(&id),
+            PackCmd::Validate { path } => cmd_pack_validate(&path),
+        },
         Cmd::Ask {
             new,
             no_memory,

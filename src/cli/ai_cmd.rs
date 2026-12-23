@@ -394,6 +394,7 @@ pub(crate) fn cmd_ask(
         return ExitCode::FAILURE;
     }
     let cfg = load_config();
+    let _ = crate::core::packs::reload_active_pack(&cfg.active_pack);
     if !cfg.ai.is_configured() {
         print_ai_unconfigured_error(lang);
         return ExitCode::FAILURE;
@@ -480,6 +481,7 @@ pub(crate) struct DiagnoseArgs {
 
 pub(crate) fn cmd_diagnose(lang: Language, args: DiagnoseArgs) -> ExitCode {
     let cfg = load_config();
+    let _ = crate::core::packs::reload_active_pack(&cfg.active_pack);
     if !cfg.ai.is_configured() {
         print_ai_unconfigured_error(lang);
         return ExitCode::FAILURE;

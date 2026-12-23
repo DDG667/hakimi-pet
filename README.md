@@ -19,12 +19,12 @@
 </p>
 
 <p>
-  <img src="sprites/wink.png" width="84" alt="wink" />
-  <img src="sprites/sparkle_2.png" width="84" alt="sparkle" />
-  <img src="sprites/love.png" width="84" alt="love" />
-  <img src="sprites/coffee.png" width="84" alt="coffee" />
-  <img src="sprites/music.png" width="84" alt="music" />
-  <img src="sprites/shy.png" width="84" alt="shy" />
+  <img src="packs/hakimi/sprites/wink.png" width="84" alt="wink" />
+  <img src="packs/hakimi/sprites/sparkle_2.png" width="84" alt="sparkle" />
+  <img src="packs/hakimi/sprites/love.png" width="84" alt="love" />
+  <img src="packs/hakimi/sprites/coffee.png" width="84" alt="coffee" />
+  <img src="packs/hakimi/sprites/music.png" width="84" alt="music" />
+  <img src="packs/hakimi/sprites/shy.png" width="84" alt="shy" />
 </p>
 
 </div>
@@ -55,35 +55,35 @@
 
 <table>
   <tr>
-    <td align="center" width="16%"><img src="sprites/wink.png" width="64" alt="wink" /><br/><code>wink</code><br/><sub>默认眨眼 / 待机</sub></td>
-    <td align="center" width="16%"><img src="sprites/stare.png" width="64" alt="stare" /><br/><code>stare</code><br/><sub>死鱼眼盯人吐槽</sub></td>
-    <td align="center" width="16%"><img src="sprites/angry.png" width="64" alt="angry" /><br/><code>angry</code><br/><sub>暴怒 / 连错 ≥3 次 / 高温</sub></td>
-    <td align="center" width="16%"><img src="sprites/sweat.png" width="64" alt="sweat" /><br/><code>sweat</code><br/><sub>流汗无语（变体 1）</sub></td>
-    <td align="center" width="16%"><img src="sprites/sweat_2.png" width="64" alt="sweat_2" /><br/><code>sweat_2</code><br/><sub>挠头苦笑（随机变体 2）</sub></td>
+    <td align="center" width="16%"><img src="packs/hakimi/sprites/wink.png" width="64" alt="wink" /><br/><code>wink</code><br/><sub>默认眨眼 / 待机</sub></td>
+    <td align="center" width="16%"><img src="packs/hakimi/sprites/stare.png" width="64" alt="stare" /><br/><code>stare</code><br/><sub>死鱼眼盯人吐槽</sub></td>
+    <td align="center" width="16%"><img src="packs/hakimi/sprites/angry.png" width="64" alt="angry" /><br/><code>angry</code><br/><sub>暴怒 / 连错 ≥3 次 / 高温</sub></td>
+    <td align="center" width="16%"><img src="packs/hakimi/sprites/sweat.png" width="64" alt="sweat" /><br/><code>sweat</code><br/><sub>流汗无语（变体 1）</sub></td>
+    <td align="center" width="16%"><img src="packs/hakimi/sprites/sweat_2.png" width="64" alt="sweat_2" /><br/><code>sweat_2</code><br/><sub>挠头苦笑（随机变体 2）</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="sprites/sparkle.png" width="64" alt="sparkle" /><br/><code>sparkle</code><br/><sub>星芒夸奖（变体 1）</sub></td>
-    <td align="center"><img src="sprites/sparkle_2.png" width="64" alt="sparkle_2" /><br/><code>sparkle_2</code><br/><sub>星星眼捧腮（随机变体 2）</sub></td>
-    <td align="center"><img src="sprites/sleepy.png" width="64" alt="sleepy" /><br/><code>sleepy</code><br/><sub>打盹 / 透明隐身锁定</sub></td>
-    <td align="center"><img src="sprites/peace.png" width="64" alt="peace" /><br/><code>peace</code><br/><sub>比耶 / 放下复位</sub></td>
-    <td align="center"><img src="sprites/shock.png" width="64" alt="shock" /><br/><code>shock</code><br/><sub>惊吓 / 崩溃信号</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/sparkle.png" width="64" alt="sparkle" /><br/><code>sparkle</code><br/><sub>星芒夸奖（变体 1）</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/sparkle_2.png" width="64" alt="sparkle_2" /><br/><code>sparkle_2</code><br/><sub>星星眼捧腮（随机变体 2）</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/sleepy.png" width="64" alt="sleepy" /><br/><code>sleepy</code><br/><sub>打盹 / 透明隐身锁定</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/peace.png" width="64" alt="peace" /><br/><code>peace</code><br/><sub>比耶 / 放下复位</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/shock.png" width="64" alt="shock" /><br/><code>shock</code><br/><sub>惊吓 / 崩溃信号</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="sprites/paw.png" width="64" alt="paw" /><br/><code>paw</code><br/><sub>举猫爪 / 唤醒打招呼</sub></td>
-    <td align="center"><img src="sprites/drag.png" width="64" alt="drag" /><br/><code>drag</code><br/><sub>拎着后颈皮拖动</sub></td>
-    <td align="center"><img src="sprites/laugh.png" width="64" alt="laugh" /><br/><code>laugh</code><br/><sub>偷笑 / exit 127 嘲讽</sub></td>
-    <td align="center"><img src="sprites/music.png" width="64" alt="music" /><br/><code>music</code><br/><sub>戴耳机随音乐摇摆</sub></td>
-    <td align="center"><img src="sprites/think.png" width="64" alt="think" /><br/><code>think</code><br/><sub>托腮思考 / git 提醒</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/paw.png" width="64" alt="paw" /><br/><code>paw</code><br/><sub>举猫爪 / 唤醒打招呼</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/drag.png" width="64" alt="drag" /><br/><code>drag</code><br/><sub>拎着后颈皮拖动</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/laugh.png" width="64" alt="laugh" /><br/><code>laugh</code><br/><sub>偷笑 / exit 127 嘲讽</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/music.png" width="64" alt="music" /><br/><code>music</code><br/><sub>戴耳机随音乐摇摆</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/think.png" width="64" alt="think" /><br/><code>think</code><br/><sub>托腮思考 / git 提醒</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="sprites/shy.png" width="64" alt="shy" /><br/><code>shy</code><br/><sub>害羞戳手指 👉👈</sub></td>
-    <td align="center"><img src="sprites/cry.png" width="64" alt="cry" /><br/><code>cry</code><br/><sub>委屈泛泪 / 测试失败</sub></td>
-    <td align="center"><img src="sprites/yawn.png" width="64" alt="yawn" /><br/><code>yawn</code><br/><sub>捂嘴哈欠 / 深夜关怀</sub></td>
-    <td align="center"><img src="sprites/love.png" width="64" alt="love" /><br/><code>love</code><br/><sub>双手比心 / 番茄钟完成</sub></td>
-    <td align="center"><img src="sprites/coffee.png" width="64" alt="coffee" /><br/><code>coffee</code><br/><sub>端热咖啡 / 长耗时完工</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/shy.png" width="64" alt="shy" /><br/><code>shy</code><br/><sub>害羞戳手指 👉👈</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/cry.png" width="64" alt="cry" /><br/><code>cry</code><br/><sub>委屈泛泪 / 测试失败</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/yawn.png" width="64" alt="yawn" /><br/><code>yawn</code><br/><sub>捂嘴哈欠 / 深夜关怀</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/love.png" width="64" alt="love" /><br/><code>love</code><br/><sub>双手比心 / 番茄钟完成</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/coffee.png" width="64" alt="coffee" /><br/><code>coffee</code><br/><sub>端热咖啡 / 长耗时完工</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="sprites/thinking_drag.png" width="64" alt="thinking_drag" /><br/><code>thinking_drag</code><br/><sub>AI 思考中拎起来拖动</sub></td>
+    <td align="center"><img src="packs/hakimi/sprites/thinking_drag.png" width="64" alt="thinking_drag" /><br/><code>thinking_drag</code><br/><sub>AI 思考中拎起来拖动</sub></td>
   </tr>
 </table>
 

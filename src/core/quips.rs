@@ -22,6 +22,16 @@ pub fn pick_short_click_quip(
             return (mood, candidate.clone());
         }
     }
+    if let Some(pack_quip) = crate::core::packs::active_pack().poke_override(
+        lang,
+        poke_streak,
+        daily_pokes,
+        media_playing,
+        track,
+        avoid,
+    ) {
+        return pack_quip;
+    }
     pick_localized_quip(
         lang,
         hw,

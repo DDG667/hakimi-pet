@@ -151,14 +151,21 @@ impl PetState {
             let near_top = self.margin_bottom > self.screen_h - av - 180;
             let near_left = self.margin_right > self.screen_w - av - 220;
             let near_home = self.margin_right <= 60 && self.margin_bottom <= 60;
-            let (mood, text) = pick_drag_drop_reaction(
-                self.lang(),
-                near_top,
-                near_left,
-                near_home,
-                self.last_drag_quip,
-            );
-            self.last_drag_quip = Some(text);
+            let (mood, text) = if let Some(custom) = crate::core::packs::active_pack()
+                .drag_drop_override(self.lang(), self.last_drag_quip.as_deref())
+            {
+                custom
+            } else {
+                let (m, t) = pick_drag_drop_reaction(
+                    self.lang(),
+                    near_top,
+                    near_left,
+                    near_home,
+                    self.last_drag_quip.as_deref(),
+                );
+                (m, t.to_string())
+            };
+            self.last_drag_quip = Some(text.clone());
             let msg_out = self.show_message(text, mood, 4);
             out.needs_redraw = msg_out.needs_redraw;
             out.bubble_timeout = msg_out.bubble_timeout;
@@ -322,7 +329,11 @@ impl PetState {
                 ..Default::default()
             };
         }
-        self.show_message(msg_wake(self.lang()), Mood::Paw, 3)
+        let wake_msg = crate::core::packs::active_pack()
+            .wake_override(self.lang())
+            .unwrap_or_else(|| msg_wake(self.lang()))
+            .to_string();
+        self.show_message(wake_msg, Mood::Paw, 3)
     }
 
     pub fn random_pose(&mut self) -> StateOutcome {
@@ -461,6 +472,9 @@ impl PetState {
         if !matches!(action, MenuAction::ClearAiMemory) {
             self.confirm_clear_memory = false;
         }
+        if !matches!(action, MenuAction::ClearPackMemory) {
+            self.confirm_clear_pack_memory = false;
+        }
         match action {
             MenuAction::OpenSettings => {
                 self.menu_page = MenuPage::Settings;
@@ -494,6 +508,100 @@ impl PetState {
                 self.menu_page = MenuPage::About;
                 self.menu_hover = None;
                 self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::OpenPacks => {
+                self.discovered_packs = crate::core::packs::discover_packs();
+                self.pack_status_hint = None;
+                self.menu_page = MenuPage::Packs;
+                self.menu_hover = None;
+                self.active_slider = None;
+                return StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::ReloadPacks => {
+                self.discovered_packs = crate::core::packs::discover_packs();
+                let (active, warn) =
+                    crate::core::packs::reload_active_pack(&self.config.active_pack);
+                let fell_back = active.id() != self.config.active_pack;
+                if fell_back {
+                    self.config.active_pack = active.id().to_string();
+                }
+                self.pack_status_hint = warn.or_else(|| Some(format!("✓ {}", active.name())));
+                self.cancel_pending_ai();
+                return StateOutcome {
+                    needs_redraw: true,
+                    save_config: fell_back,
+                    reload_pack: true,
+                    reload_ai_memory: true,
+                    ..Default::default()
+                };
+            }
+            MenuAction::SelectPack(idx) => {
+                let Some(summary) = self.discovered_packs.get(idx).cloned() else {
+                    return StateOutcome::default();
+                };
+                if !summary.valid {
+                    self.pack_status_hint = Some(format!(
+                        "❌ {}",
+                        summary.error.unwrap_or_else(|| "invalid pack".to_string())
+                    ));
+                    return StateOutcome {
+                        needs_redraw: true,
+                        ..Default::default()
+                    };
+                }
+                match crate::core::packs::load_and_activate_pack(&summary.id) {
+                    Ok((active, _warnings)) => {
+                        self.config.active_pack = active.id().to_string();
+                        self.cancel_pending_ai();
+                        self.pack_status_hint = Some(format!("✓ {}", active.name()));
+                        return StateOutcome {
+                            needs_redraw: true,
+                            save_config: true,
+                            reload_pack: true,
+                            reload_ai_memory: true,
+                            ..Default::default()
+                        };
+                    }
+                    Err(e) => {
+                        self.pack_status_hint = Some(format!("❌ {e}"));
+                        return StateOutcome {
+                            needs_redraw: true,
+                            ..Default::default()
+                        };
+                    }
+                }
+            }
+            MenuAction::ClearPackMemory => {
+                if !self.confirm_clear_pack_memory {
+                    self.confirm_clear_pack_memory = true;
+                    return StateOutcome {
+                        needs_redraw: true,
+                        ..Default::default()
+                    };
+                }
+                self.confirm_clear_pack_memory = false;
+                self.cancel_pending_ai();
+                self.ai_history.clear();
+                self.ai_summary.clear();
+                self.ai_updated_at = 0;
+                self.ai_session_id = generate_opencode_session_id();
+                self.pack_status_hint =
+                    Some(format!("🧹 {}", crate::core::packs::active_pack().id()));
+                return StateOutcome {
+                    needs_redraw: true,
+                    clear_ai_memory: Some(AiMemoryClearScope::All),
+                    ..Default::default()
+                };
+            }
+            MenuAction::CancelClearPackMemory => {
+                self.confirm_clear_pack_memory = false;
                 return StateOutcome {
                     needs_redraw: true,
                     ..Default::default()

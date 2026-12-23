@@ -1,0 +1,148 @@
+# Built-in default Hakimi pack quips (pure data, no scripts).
+# Supported mood keys:
+# wink, stare, angry, sweat, sparkle, sleepy, peace, shock, paw, drag,
+# laugh, music, think, shy, cry, yawn, love, coffee, thinking_drag
+
+[zh-CN]
+welcome = "🐾 哈基米来报到啦！左键戳我互动，长按可随意拖动，右键打开⚙️菜单与设置，喵~"
+wake = "伸个懒腰~ 哈基米满血复活啦，喵！"
+pomo_done = "🍅 番茄钟完成！休息一下伸个懒腰吧，喵~"
+late_night = [
+  "夜深啦 ({hour:02}:{min:02})，早点休息吧，别熬成小熊猫了，喵~",
+]
+
+[[zh-CN.drag_drop]]
+mood = "peace"
+text = "就蹲这儿了，视野还挺不错嘛，喵~"
+
+[[zh-CN.drag_drop]]
+mood = "wink"
+text = "安稳落地！新位置也很舒服呢，喵~"
+
+[[zh-CN.poke]]
+mood = "wink"
+text = "喵？找本猫有什么事呀~"
+
+[[zh-CN.poke]]
+mood = "paw"
+text = "举起小爪子！今天也要一起加油哦，喵~"
+
+[[zh-CN.poke_streak]]
+mood = "angry"
+text = "哼！再一直戳本猫要炸毛啦，喵！"
+
+[[zh-CN.poke_streak]]
+mood = "laugh"
+text = "哈哈，第 {streak} 下啦，你的鼠标还好吗，喵~"
+
+[[zh-CN.poke_media]]
+mood = "music"
+text = "耳机戴好啦，一起跟着节奏摇摆，喵~"
+
+[zh-TW]
+welcome = "🐾 哈基米來報到啦！左鍵戳我互動，長按可隨意拖動，右鍵開啟⚙️選單與設定，喵~"
+wake = "伸個懶腰~ 哈基米滿血復活啦，喵！"
+pomo_done = "🍅 番茄鐘完成！休息一下伸個懶腰吧，喵~"
+late_night = [
+  "夜深啦 ({hour:02}:{min:02})，早點休息吧，別熬成小熊貓了，喵~",
+]
+
+[[zh-TW.drag_drop]]
+mood = "peace"
+text = "就蹲這兒了，視野還挺不錯嘛，喵~"
+
+[[zh-TW.drag_drop]]
+mood = "wink"
+text = "安穩落地！新位置也很舒服呢，喵~"
+
+[[zh-TW.poke]]
+mood = "wink"
+text = "喵？找本貓有什麼事呀~"
+
+[[zh-TW.poke]]
+mood = "paw"
+text = "舉起小爪子！今天也要一起加油喔，喵~"
+
+[[zh-TW.poke_streak]]
+mood = "angry"
+text = "哼！再一直戳本貓要炸毛啦，喵！"
+
+[[zh-TW.poke_streak]]
+mood = "laugh"
+text = "哈哈，第 {streak} 下啦，你的滑鼠還好嗎，喵~"
+
+[[zh-TW.poke_media]]
+mood = "music"
+text = "耳機戴好啦，一起跟著節奏搖擺，喵~"
+
+[en]
+welcome = "🐾 Hakimi is on duty! Click to poke, hold to drag me around, right-click for ⚙️ menu & settings, nya~"
+wake = "Big stretch~ Hakimi is back at full power, nya!"
+pomo_done = "🍅 Pomodoro done! Take a quick break and stretch, nya~"
+late_night = [
+  "It's late ({hour:02}:{min:02}) — time to get some rest, nya~",
+]
+
+[[en.drag_drop]]
+mood = "peace"
+text = "Claiming this spot — pretty nice view from here, nya~"
+
+[[en.drag_drop]]
+mood = "wink"
+text = "Smooth landing! This spot feels comfy, nya~"
+
+[[en.poke]]
+mood = "wink"
+text = "Nya? What's up?"
+
+[[en.poke]]
+mood = "paw"
+text = "High paw! Let's crush today together, nya~"
+
+[[en.poke_streak]]
+mood = "angry"
+text = "Hmph! Keep poking and my fur is going to puff up, nya!"
+
+[[en.poke_streak]]
+mood = "laugh"
+text = "Haha, tap #{streak}! Is your mouse switch okay, nya~"
+
+[[en.poke_media]]
+mood = "music"
+text = "Headphones on — vibing to the beat with you, nya~"
+
+[ja]
+welcome = "🐾 ハキミ参上だにゃ！クリックで反応、長押しで移動、右クリックで⚙️メニューと設定が開くにゃ〜"
+wake = "ん〜よく寝た！ハキミ復活だにゃ！"
+pomo_done = "🍅 ポモドーロ完了！ちょっと休憩して伸びをしようにゃ〜"
+late_night = [
+  "もう遅い時間だにゃ ({hour:02}:{min:02})、そろそろ休むにゃ〜",
+]
+
+[[ja.drag_drop]]
+mood = "peace"
+text = "ここに落ち着くにゃ、見晴らしも悪くないにゃ〜"
+
+[[ja.drag_drop]]
+mood = "wink"
+text = "着地成功！新しい場所も快適だにゃ〜"
+
+[[ja.poke]]
+mood = "wink"
+text = "にゃ？ボクに何か用かにゃ？"
+
+[[ja.poke]]
+mood = "paw"
+text = "肉球タッチ！今日も一緒にがんばるにゃ〜"
+
+[[ja.poke_streak]]
+mood = "angry"
+text = "ふんっ！これ以上つついたら毛が逆立つにゃ！"
+
+[[ja.poke_streak]]
+mood = "laugh"
+text = "ふふっ、{streak}回目だにゃ、マウス無事かにゃ〜"
+
+[[ja.poke_media]]
+mood = "music"
+text = "ヘッドホン準備OK！リズムに乗って揺れるにゃ〜"

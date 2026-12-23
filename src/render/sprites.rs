@@ -1,38 +1,12 @@
 use crate::core::mood::{Mood, ALL_MOODS};
+use crate::core::packs::{
+    active_pack, decode_external_png, embedded_default_pngs, ActivePack, PackSpriteSource,
+    MAX_PACK_PNG_DIM,
+};
 use image::{imageops::FilterType, RgbaImage};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tiny_skia::{Pixmap, PremultipliedColorU8};
-
-fn embedded_pngs(mood: Mood) -> &'static [&'static [u8]] {
-    match mood {
-        Mood::Wink => &[include_bytes!("../../sprites/wink.png")],
-        Mood::Stare => &[include_bytes!("../../sprites/stare.png")],
-        Mood::Angry => &[include_bytes!("../../sprites/angry.png")],
-        Mood::Sweat => &[
-            include_bytes!("../../sprites/sweat.png"),
-            include_bytes!("../../sprites/sweat_2.png"),
-        ],
-        Mood::Sparkle => &[
-            include_bytes!("../../sprites/sparkle.png"),
-            include_bytes!("../../sprites/sparkle_2.png"),
-        ],
-        Mood::Sleepy => &[include_bytes!("../../sprites/sleepy.png")],
-        Mood::Peace => &[include_bytes!("../../sprites/peace.png")],
-        Mood::Shock => &[include_bytes!("../../sprites/shock.png")],
-        Mood::Paw => &[include_bytes!("../../sprites/paw.png")],
-        Mood::Drag => &[include_bytes!("../../sprites/drag.png")],
-        Mood::Laugh => &[include_bytes!("../../sprites/laugh.png")],
-        Mood::Music => &[include_bytes!("../../sprites/music.png")],
-        Mood::Think => &[include_bytes!("../../sprites/think.png")],
-        Mood::Shy => &[include_bytes!("../../sprites/shy.png")],
-        Mood::Cry => &[include_bytes!("../../sprites/cry.png")],
-        Mood::Yawn => &[include_bytes!("../../sprites/yawn.png")],
-        Mood::Love => &[include_bytes!("../../sprites/love.png")],
-        Mood::Coffee => &[include_bytes!("../../sprites/coffee.png")],
-        Mood::ThinkingDrag => &[include_bytes!("../../sprites/thinking_drag.png")],
-    }
-}
 
 fn external_sprite_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -70,9 +44,6 @@ enum SpriteSource {
     External(PathBuf),
 }
 
-const MAX_EXTERNAL_SPRITE_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_EXTERNAL_SPRITE_DIM: u32 = 4096;
-
 impl SpriteSource {
     fn decode(&self) -> Option<RgbaImage> {
         match self {
@@ -80,19 +51,8 @@ impl SpriteSource {
                 image::load_from_memory(bytes).ok().map(|i| i.to_rgba8())
             }
             SpriteSource::External(path) => {
-                let meta = std::fs::metadata(path).ok()?;
-                if !meta.is_file() || meta.len() > MAX_EXTERNAL_SPRITE_BYTES {
-                    return None;
-                }
-                let mut reader = image::ImageReader::open(path)
-                    .ok()?
-                    .with_guessed_format()
-                    .ok()?;
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(MAX_EXTERNAL_SPRITE_DIM);
-                limits.max_image_height = Some(MAX_EXTERNAL_SPRITE_DIM);
-                reader.limits(limits);
-                reader.decode().ok().map(|i| i.to_rgba8())
+                let _ = MAX_PACK_PNG_DIM;
+                decode_external_png(path)
             }
         }
     }
@@ -104,51 +64,75 @@ pub struct SpriteStore {
     scaled_phys_size: u32,
 }
 
-impl SpriteStore {
-    pub fn load() -> Self {
-        let ext_dir = external_sprite_dir();
-        let mut sources = HashMap::with_capacity(ALL_MOODS.len());
+fn build_sources_from_pack(pack: &ActivePack) -> HashMap<Mood, Vec<SpriteSource>> {
+    let ext_dir = if pack.is_builtin {
+        external_sprite_dir()
+    } else {
+        None
+    };
+    let mut sources = HashMap::with_capacity(ALL_MOODS.len());
 
-        for mood in ALL_MOODS {
-            let embedded = embedded_pngs(mood);
-            let mut variants = Vec::with_capacity(embedded.len());
+    for mood in ALL_MOODS {
+        let pack_sources = pack.sprites_for_mood(mood);
+        let mut variants = Vec::with_capacity(pack_sources.len());
 
-            for (idx, bytes) in embedded.iter().enumerate() {
-                let ext = ext_dir.as_ref().and_then(|dir| {
-                    let filename = if idx == 0 {
-                        format!("{}.png", mood.as_str())
-                    } else {
-                        format!("{}_{}.png", mood.as_str(), idx + 1)
-                    };
-                    let path = dir.join(filename);
-                    path.is_file().then_some(path)
-                });
-                match ext {
-                    Some(path) => variants.push(SpriteSource::External(path)),
-                    None => variants.push(SpriteSource::Embedded(bytes)),
+        for (idx, src) in pack_sources.iter().enumerate() {
+            match src {
+                PackSpriteSource::External(path) => {
+                    variants.push(SpriteSource::External(path.clone()));
                 }
-            }
-
-            if let Some(dir) = &ext_dir {
-                for n in (embedded.len() + 1)..=8 {
-                    let path = dir.join(format!("{}_{}.png", mood.as_str(), n));
-                    if !path.is_file() {
-                        continue;
+                PackSpriteSource::Embedded(bytes) => {
+                    let ext = ext_dir.as_ref().and_then(|dir| {
+                        let filename = if idx == 0 {
+                            format!("{}.png", mood.as_str())
+                        } else {
+                            format!("{}_{}.png", mood.as_str(), idx + 1)
+                        };
+                        let path = dir.join(filename);
+                        path.is_file().then_some(path)
+                    });
+                    match ext {
+                        Some(path) => variants.push(SpriteSource::External(path)),
+                        None => variants.push(SpriteSource::Embedded(bytes)),
                     }
-                    variants.push(SpriteSource::External(path));
                 }
-            }
-
-            if !variants.is_empty() {
-                sources.insert(mood, variants);
             }
         }
 
+        if let Some(dir) = &ext_dir {
+            for n in (pack_sources.len() + 1)..=8 {
+                let path = dir.join(format!("{}_{}.png", mood.as_str(), n));
+                if !path.is_file() {
+                    continue;
+                }
+                variants.push(SpriteSource::External(path));
+            }
+        }
+
+        if !variants.is_empty() {
+            sources.insert(mood, variants);
+        }
+    }
+
+    sources
+}
+
+impl SpriteStore {
+    pub fn load() -> Self {
+        Self::from_pack(&active_pack())
+    }
+
+    pub fn from_pack(pack: &ActivePack) -> Self {
         Self {
-            sources,
+            sources: build_sources_from_pack(pack),
             scaled: HashMap::with_capacity(4),
             scaled_phys_size: 136,
         }
+    }
+
+    pub fn reload_from_pack(&mut self, pack: &ActivePack) {
+        self.sources = build_sources_from_pack(pack);
+        self.scaled.clear();
     }
 
     pub fn set_target_size(&mut self, avatar_logical_size: i32, monitor_scale: f64) {
@@ -176,10 +160,10 @@ impl SpriteStore {
         if !self.scaled.contains_key(&key) {
             let phys = self.scaled_phys_size.max(32);
             let img = variants[idx].decode().or_else(|| {
-                let fallback = embedded_pngs(resolved_mood)
+                let fallback = embedded_default_pngs(resolved_mood)
                     .get(idx)
                     .copied()
-                    .or_else(|| embedded_pngs(Mood::Wink).first().copied())?;
+                    .or_else(|| embedded_default_pngs(Mood::Wink).first().copied())?;
                 image::load_from_memory(fallback).ok().map(|i| i.to_rgba8())
             })?;
             let pix = if img.width() == phys && img.height() == phys {
@@ -234,7 +218,7 @@ mod tests {
         assert!(total_variants >= 21);
 
         // Validate thinking_drag.png asset integrity directly
-        let td_raw = include_bytes!("../../sprites/thinking_drag.png");
+        let td_raw = embedded_default_pngs(Mood::ThinkingDrag)[0];
         let td_img = image::load_from_memory(td_raw)
             .expect("thinking_drag.png decode failed")
             .to_rgba8();

@@ -24,7 +24,11 @@ impl PetState {
                 }
             }
             IpcRequest::ReloadConfig => {
-                self.config = crate::core::config::load_config();
+                let mut cfg = crate::core::config::load_config();
+                let (active, _warn) = crate::core::packs::reload_active_pack(&cfg.active_pack);
+                cfg.active_pack = active.id().to_string();
+                self.config = cfg;
+                self.discovered_packs = crate::core::packs::discover_packs();
                 self.roast_disabled = crate::core::config::is_roast_disabled();
                 if !self.config.hw_monitor {
                     self.hw_status = crate::core::status::HwStatus::default();
@@ -36,6 +40,7 @@ impl PetState {
                     StateOutcome {
                         needs_redraw: true,
                         reload_ai_memory: true,
+                        reload_pack: true,
                         ..Default::default()
                     },
                     None,

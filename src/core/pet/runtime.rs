@@ -139,7 +139,10 @@ impl PetState {
     pub(super) fn fire_pomodoro_done(&mut self, mins: u64) -> StateOutcome {
         let done_moods = [Mood::Sparkle, Mood::Coffee, Mood::Love];
         let mood = done_moods[fastrand::usize(..done_moods.len())];
-        let fallback = msg_pomo_done(self.lang()).to_string();
+        let fallback = crate::core::packs::active_pack()
+            .pomo_done_override(self.lang())
+            .unwrap_or_else(|| msg_pomo_done(self.lang()))
+            .to_string();
         if self.config.ai.react_to_pomodoro {
             if let Some(req) = self.try_build_ambient_ai(
                 AiTrigger::PomodoroDone { mins },
@@ -284,7 +287,9 @@ impl PetState {
                     } else {
                         Mood::Yawn
                     };
-                    let fallback = msg_late_night(self.lang(), hour, min);
+                    let fallback = crate::core::packs::active_pack()
+                        .late_night_override(self.lang(), hour, min)
+                        .unwrap_or_else(|| msg_late_night(self.lang(), hour, min));
                     if self.config.ai.react_to_late_night {
                         if let Some(req) = self.try_build_ambient_ai(
                             AiTrigger::LateNight { hour, min },

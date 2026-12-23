@@ -665,7 +665,8 @@ fn acquire_memory_lock(scope: &str) -> Result<MemoryLockGuard, String> {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
-        let name: Vec<u16> = OsStr::new(&format!(r"Local\HakimiPetAiMem_{scope}"))
+        let pack_id = crate::core::packs::active_pack_id();
+        let name: Vec<u16> = OsStr::new(&format!(r"Local\HakimiPetAiMem_{pack_id}_{scope}"))
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();

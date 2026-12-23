@@ -46,6 +46,7 @@ where
 #[serde(default)]
 pub struct AppConfig {
     pub language: String,
+    pub active_pack: String,
     #[serde(serialize_with = "serialize_f32_2dp")]
     pub scale: f32,
     #[serde(serialize_with = "serialize_f32_2dp")]
@@ -924,6 +925,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             language: "zh-CN".to_string(),
+            active_pack: crate::core::packs::DEFAULT_PACK_ID.to_string(),
             scale: 1.0,
             normal_opacity: 1.0,
             stealth_opacity: 0.36,
@@ -949,6 +951,12 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn clamp(&mut self) {
         self.language = Language::normalize_config_spec(&self.language);
+        let pack_trimmed = self.active_pack.trim().to_ascii_lowercase();
+        if pack_trimmed.is_empty() || crate::core::packs::validate_pack_id(&pack_trimmed).is_err() {
+            self.active_pack = crate::core::packs::DEFAULT_PACK_ID.to_string();
+        } else {
+            self.active_pack = pack_trimmed;
+        }
         self.scale = clamp_finite_2dp(self.scale, 1.0, 0.6, 1.8);
         self.normal_opacity = clamp_finite_2dp(self.normal_opacity, 1.0, 0.40, 1.0);
         self.stealth_opacity = clamp_finite_2dp(self.stealth_opacity, 0.36, 0.15, 0.70);
@@ -1580,15 +1588,25 @@ pub fn roast_off_path() -> PathBuf {
     state_dir().join("hakimi-roast.off")
 }
 
-pub fn ai_memory_path(scope: &str) -> PathBuf {
+pub fn ai_memory_path_for_pack(pack_id: &str, scope: &str) -> PathBuf {
     #[cfg(target_os = "windows")]
-    {
-        state_dir().join(format!("ai-{scope}.json"))
-    }
+    let filename = format!("ai-{scope}.json");
     #[cfg(not(target_os = "windows"))]
+    let filename = format!("hakimi-ai-{scope}.json");
+
+    let norm = pack_id.trim();
+    if norm.is_empty()
+        || norm == crate::core::packs::DEFAULT_PACK_ID
+        || crate::core::packs::validate_pack_id(norm).is_err()
     {
-        state_dir().join(format!("hakimi-ai-{scope}.json"))
+        state_dir().join(filename)
+    } else {
+        state_dir().join("memories").join(norm).join(filename)
     }
+}
+
+pub fn ai_memory_path(scope: &str) -> PathBuf {
+    ai_memory_path_for_pack(&crate::core::packs::active_pack_id(), scope)
 }
 
 pub fn ai_diagnose_hint_seen_path() -> PathBuf {
@@ -1811,6 +1829,7 @@ mod tests {
     fn config_toml_roundtrip_and_clamp() {
         let mut cfg = AppConfig {
             language: "ja_JP".to_string(),
+            active_pack: "hakimi".to_string(),
             scale: 9.0,
             normal_opacity: 0.1,
             stealth_opacity: 0.99,

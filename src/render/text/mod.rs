@@ -137,6 +137,10 @@ struct MenuKey {
     ai_memory_compact_ratio: u8,
     ai_memory_used: usize,
     confirm_clear_memory: bool,
+    confirm_clear_pack_memory: bool,
+    active_pack: String,
+    pack_status_hint: Option<String>,
+    pack_revision: u64,
     update_status: UpdateStatus,
     status_pill: String,
     pomodoro_mins_rem: Option<u64>,
@@ -156,6 +160,10 @@ pub struct MenuRenderInput<'a> {
     pub hovered_idx: Option<usize>,
     pub ai_memory_used: usize,
     pub confirm_clear_memory: bool,
+    pub confirm_clear_pack_memory: bool,
+    pub discovered_packs: &'a [crate::core::packs::PackSummary],
+    pub pack_status_hint: Option<&'a str>,
+    pub pack_revision: u64,
     pub update_status: &'a UpdateStatus,
 }
 
@@ -225,6 +233,15 @@ impl TextRenderer {
             self.swash_cache = SwashCache::new();
         }
         freed
+    }
+
+    pub fn clear_caches(&mut self) {
+        self.bubble_cache.clear();
+        self.menu_cache.clear();
+        self.last_menu_key = None;
+        self.dialog_cache.clear();
+        self.last_dialog_key = None;
+        self.swash_cache = SwashCache::new();
     }
 
     pub fn last_cached_menu(&self) -> Option<&CachedMenu> {
@@ -350,6 +367,10 @@ impl TextRenderer {
             ai_memory_compact_ratio: input.config.ai.memory_compact_ratio,
             ai_memory_used: input.ai_memory_used,
             confirm_clear_memory: input.confirm_clear_memory,
+            confirm_clear_pack_memory: input.confirm_clear_pack_memory,
+            active_pack: input.config.active_pack.clone(),
+            pack_status_hint: input.pack_status_hint.map(str::to_string),
+            pack_revision: input.pack_revision,
             update_status: input.update_status.clone(),
             status_pill: status_pill.clone(),
             pomodoro_mins_rem: input.pomodoro_rem_secs.map(|s| s / 60),
@@ -369,6 +390,7 @@ impl TextRenderer {
                 MenuPage::AiFormats => self.render_ai_formats(input, scale as f32),
                 MenuPage::AiModels => self.render_ai_models(input, scale as f32),
                 MenuPage::AiMemory => self.render_ai_memory(input, scale as f32),
+                MenuPage::Packs => self.render_packs(input, scale as f32),
                 MenuPage::About => self.render_about(input, scale as f32),
             };
             self.menu_cache.clear();

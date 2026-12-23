@@ -259,7 +259,9 @@ pub fn run_daemon() -> Result<(), String> {
     unsafe { RegisterClassExW(&wc) };
 
     let saved = load_saved_pos();
-    let config = load_config();
+    let mut config = load_config();
+    let (active_pack, pack_warn) = crate::core::packs::reload_active_pack(&config.active_pack);
+    config.active_pack = active_pack.id().to_string();
     crate::core::config::warn_once_if_insecure_http_key(&config.ai);
     let work_area = get_work_area();
     let mut pet = PetState::new(saved.right, saved.bottom, is_roast_disabled(), config);
@@ -268,7 +270,15 @@ pub fn run_daemon() -> Result<(), String> {
     let (store, amb_gen) = sync_and_load_ambient_memory(&pet.config.ai);
     pet.load_ai_memory_store_with_gen(store, amb_gen);
     let lang = pet.lang();
-    pet.show_message(msg_welcome(lang), Mood::Paw, 6);
+    let welcome = if let Some(warn) = pack_warn {
+        warn
+    } else {
+        active_pack
+            .welcome_override(lang)
+            .unwrap_or_else(|| msg_welcome(lang))
+            .to_string()
+    };
+    pet.show_message(welcome, Mood::Paw, 6);
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr()) };
 
     let app_cell = Box::new(RefCell::new(WinApp {
@@ -425,6 +435,9 @@ impl WinApp {
         }
         if out.save_config {
             self.save_config_checked();
+        }
+        if out.reload_pack {
+            self.renderer.reload_pack_assets();
         }
         if out.reload_ai_memory {
             crate::core::config::warn_once_if_insecure_http_key(&self.pet.config.ai);

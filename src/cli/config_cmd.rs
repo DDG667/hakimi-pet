@@ -42,6 +42,10 @@ fn parse_config_ai_key_args(args: &[String]) -> Result<KeyArgMode<'_>, String> {
 }
 
 pub(crate) fn cmd_config(lang: Language, action: &str, args: &[String]) -> ExitCode {
+    if action == "ai" {
+        let cfg = load_config();
+        let _ = crate::core::packs::reload_active_pack(&cfg.active_pack);
+    }
     match action {
         "path" => {
             println!("{}", config_path().display());

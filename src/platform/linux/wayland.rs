@@ -212,7 +212,9 @@ pub fn run_daemon() -> Result<(), String> {
     let relative_pointer_state = RelativePointerState::bind(&globals, &qh);
 
     let saved = load_saved_pos();
-    let config = load_config();
+    let mut config = load_config();
+    let (active_pack, pack_warn) = crate::core::packs::reload_active_pack(&config.active_pack);
+    config.active_pack = active_pack.id().to_string();
     crate::core::config::warn_once_if_insecure_http_key(&config.ai);
     let initial_layer = if config.auto_hide_fullscreen {
         Layer::Top
@@ -235,7 +237,14 @@ pub fn run_daemon() -> Result<(), String> {
     if pet.config.hw_monitor {
         pet.hw_status.ram_pct = read_ram_pct();
     }
-    let welcome = msg_welcome(pet.lang());
+    let welcome = if let Some(warn) = pack_warn {
+        warn
+    } else {
+        active_pack
+            .welcome_override(pet.lang())
+            .unwrap_or_else(|| msg_welcome(pet.lang()))
+            .to_string()
+    };
     pet.show_message(welcome, Mood::Paw, 6);
 
     let mut renderer = Renderer::new_with_lang(pet.lang());
@@ -524,6 +533,9 @@ impl App {
         );
         if out.save_config {
             self.save_config_checked();
+        }
+        if out.reload_pack {
+            self.renderer.reload_pack_assets();
         }
         if out.reload_ai_memory {
             crate::core::config::warn_once_if_insecure_http_key(&self.pet.config.ai);

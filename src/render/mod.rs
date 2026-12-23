@@ -45,6 +45,13 @@ impl Renderer {
         }
     }
 
+    pub fn reload_pack_assets(&mut self) {
+        self.sprites
+            .reload_from_pack(&crate::core::packs::active_pack());
+        self.text.clear_caches();
+        release_heap_to_os();
+    }
+
     pub fn compute_frame_layout(&mut self, pet: &PetState, monitor_scale: f64) -> FrameLayout {
         if pet.is_hidden() {
             if self.text.trim_unused_caches(false, false, false) {
@@ -94,6 +101,10 @@ impl Renderer {
                 hovered_idx: pet.menu_hover,
                 ai_memory_used: pet.ai_memory_used_turns(),
                 confirm_clear_memory: pet.confirm_clear_memory,
+                confirm_clear_pack_memory: pet.confirm_clear_pack_memory,
+                discovered_packs: &pet.discovered_packs,
+                pack_status_hint: pet.pack_status_hint.as_deref(),
+                pack_revision: crate::core::packs::pack_revision(),
                 update_status: &pet.update_status,
             };
             let m = self.text.get_menu(&input, monitor_scale);
@@ -264,6 +275,10 @@ impl Renderer {
                         hovered_idx: pet.menu_hover,
                         ai_memory_used: pet.ai_memory_used_turns(),
                         confirm_clear_memory: pet.confirm_clear_memory,
+                        confirm_clear_pack_memory: pet.confirm_clear_pack_memory,
+                        discovered_packs: &pet.discovered_packs,
+                        pack_status_hint: pet.pack_status_hint.as_deref(),
+                        pack_revision: crate::core::packs::pack_revision(),
                         update_status: &pet.update_status,
                     };
                     let m = self.text.get_menu(&input, monitor_scale);
@@ -413,11 +428,21 @@ mod tests {
             pet.config.language = lang_code.to_string();
             pet.menu_page = MenuPage::Settings;
             let settings_frame = renderer.compute_frame_layout(&pet, 1.6);
-            assert_eq!(settings_frame.menu_targets.len(), 16);
+            assert_eq!(settings_frame.menu_targets.len(), 17);
             let s_rgba = renderer.render_frame(&pet, &settings_frame, 1.6, 0);
             assert_eq!(
                 s_rgba.len(),
                 (settings_frame.phys_w * settings_frame.phys_h * 4) as usize
+            );
+
+            pet.discovered_packs = crate::core::packs::discover_packs_in(std::path::Path::new(""));
+            pet.menu_page = MenuPage::Packs;
+            let packs_frame = renderer.compute_frame_layout(&pet, 1.6);
+            assert!(packs_frame.menu_targets.len() >= 4);
+            let pk_rgba = renderer.render_frame(&pet, &packs_frame, 1.6, 0);
+            assert_eq!(
+                pk_rgba.len(),
+                (packs_frame.phys_w * packs_frame.phys_h * 4) as usize
             );
 
             pet.menu_page = MenuPage::HwSettings;

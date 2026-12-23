@@ -1,6 +1,6 @@
 use super::primitives::{
     begin_card_pixmap, draw_buffer_glyphs, draw_circle, draw_filled_rounded, draw_m3_switch,
-    draw_rounded_stroke, scaled_rect, RoundRect,
+    draw_rounded_box, draw_rounded_stroke, scaled_rect, RoundRect,
 };
 use super::{CachedGraphic, CachedMenu, MenuHitTarget, MenuRenderInput, TextRenderer, SHADOW_PAD};
 use crate::core::i18n::{format_about_update_status, format_pomo_tile_sub, ui_strings, Language};
@@ -540,8 +540,8 @@ impl TextRenderer {
             + slider_h * 3.0
             + gap * 2.0
             + 10.0 * scale
-            + switch_h * 8.0
-            + gap * 7.0
+            + switch_h * 9.0
+            + gap * 8.0
             + pad;
 
         let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
@@ -872,8 +872,74 @@ impl TextRenderer {
             MenuAction::ToggleAi,
         );
 
-        // Row 8: About & Update check
-        let about_y = cur_y + 7.0 * (switch_h + gap);
+        // Row 8: Character Packs & Personas
+        let packs_y = cur_y + 7.0 * (switch_h + gap);
+        let packs_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            packs_y,
+            inner_w,
+            switch_h,
+            12.0 * scale,
+            packs_bg,
+        );
+        let pk_badge = format!("{} ▸", input.config.active_pack);
+        let (pkb, pkw, _) = self.shape_text(
+            &pk_badge,
+            10.0 * scale,
+            14.0 * scale,
+            104.0 * scale,
+            Weight::BOLD,
+        );
+        let pk_pill_w = (pkw + 14.0 * scale).min(108.0 * scale);
+        let pk_pill_x = x0 + inner_w - pk_pill_w - 8.0 * scale;
+        draw_filled_rounded(
+            &mut pixmap,
+            pk_pill_x,
+            packs_y + 7.0 * scale,
+            pk_pill_w,
+            20.0 * scale,
+            10.0 * scale,
+            col(theme::PRIMARY_CONTAINER),
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &pkb,
+            &mut pixmap,
+            pk_pill_x + ((pk_pill_w - pkw) * 0.5).max(4.0 * scale),
+            packs_y + 10.0 * scale,
+            [204, 210, 255],
+        );
+        let (pkl, _, _) = self.shape_text(
+            ui.row_packs,
+            11.5 * scale,
+            16.0 * scale,
+            inner_w - pk_pill_w - 22.0 * scale,
+            Weight::MEDIUM,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &pkl,
+            &mut pixmap,
+            x0 + 12.0 * scale,
+            packs_y + 9.0 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, packs_y, inner_w, switch_h, scale),
+            action: MenuAction::OpenPacks,
+        });
+        idx_counter += 1;
+
+        // Row 9: About & Update check
+        let about_y = cur_y + 8.0 * (switch_h + gap);
         let about_bg = if input.hovered_idx == Some(idx_counter) {
             col(theme::SURFACE_TONAL_HOVER)
         } else {
@@ -1662,6 +1728,383 @@ impl TextRenderer {
                 action: *act,
             });
             idx_counter += 1;
+        }
+
+        CachedMenu {
+            graphic: CachedGraphic {
+                pixmap,
+                logical_w,
+                logical_h,
+            },
+            targets,
+        }
+    }
+
+    pub(super) fn render_packs(&mut self, input: &MenuRenderInput<'_>, scale: f32) -> CachedMenu {
+        let ui = ui_strings(input.lang);
+        let shadow = SHADOW_PAD * scale;
+        let card_w = 272.0 * scale;
+        let pad = 12.0 * scale;
+        let radius = 22.0 * scale;
+
+        let header_h = 30.0 * scale;
+        let item_h = 40.0 * scale;
+        let hint_h = if input.pack_status_hint.is_some() {
+            28.0 * scale
+        } else {
+            0.0
+        };
+        let btn_h = 34.0 * scale;
+        let gap = 6.0 * scale;
+        let max_rows = input.discovered_packs.len().clamp(1, 7);
+
+        let card_h = pad
+            + header_h
+            + 10.0 * scale
+            + item_h * (max_rows as f32)
+            + gap * ((max_rows.saturating_sub(1)) as f32)
+            + if hint_h > 0.0 { gap + hint_h } else { 0.0 }
+            + 10.0 * scale
+            + btn_h
+            + pad;
+
+        let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
+        let x0 = shadow + pad;
+        let inner_w = card_w - pad * 2.0;
+        let mut cur_y = shadow + pad;
+        let mut targets = Vec::new();
+        let mut idx_counter = 0usize;
+
+        // Header: Back | Packs | Reload
+        let back_w = 62.0 * scale;
+        let reload_w = 66.0 * scale;
+        let back_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            back_w,
+            header_h,
+            15.0 * scale,
+            back_bg,
+        );
+        let (bb, bw, _) = self.shape_text(
+            ui.btn_back,
+            11.0 * scale,
+            15.0 * scale,
+            back_w,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &bb,
+            &mut pixmap,
+            x0 + (back_w - bw) * 0.5,
+            cur_y + 7.5 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, cur_y, back_w, header_h, scale),
+            action: MenuAction::OpenSettings,
+        });
+        idx_counter += 1;
+
+        let reload_x = x0 + inner_w - reload_w;
+        let reload_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::SURFACE_TONAL_HOVER)
+        } else {
+            col(theme::SURFACE_TONAL)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            reload_x,
+            cur_y,
+            reload_w,
+            header_h,
+            15.0 * scale,
+            reload_bg,
+        );
+        let (rb, rw, _) = self.shape_text(
+            ui.btn_reload_packs,
+            10.5 * scale,
+            15.0 * scale,
+            reload_w,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &rb,
+            &mut pixmap,
+            reload_x + (reload_w - rw) * 0.5,
+            cur_y + 7.5 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(reload_x, cur_y, reload_w, header_h, scale),
+            action: MenuAction::ReloadPacks,
+        });
+        idx_counter += 1;
+
+        let title_w = inner_w - back_w - reload_w - 8.0 * scale;
+        let (ht, htw, _) = self.shape_text(
+            ui.packs_title,
+            12.0 * scale,
+            17.0 * scale,
+            title_w,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &ht,
+            &mut pixmap,
+            x0 + back_w + 4.0 * scale + ((title_w - htw) * 0.5).max(0.0),
+            cur_y + 6.5 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        cur_y += header_h + 10.0 * scale;
+
+        // Pack list
+        for (i, pack) in input.discovered_packs.iter().take(max_rows).enumerate() {
+            let selected = pack.id == input.config.active_pack;
+            let hovered = input.hovered_idx == Some(idx_counter);
+            let bg = match (selected, pack.valid, hovered) {
+                (true, true, true) => col(theme::PRIMARY),
+                (true, true, false) => col(theme::PRIMARY_CONTAINER),
+                (_, false, true) => col([247, 118, 142, 68]),
+                (_, false, false) => col([247, 118, 142, 36]),
+                (false, true, true) => col(theme::SURFACE_TONAL_HOVER),
+                (false, true, false) => col(theme::SURFACE_TONAL),
+            };
+            if selected && pack.valid {
+                draw_rounded_box(
+                    &mut pixmap,
+                    RoundRect {
+                        x: x0,
+                        y: cur_y,
+                        w: inner_w,
+                        h: item_h,
+                        r: 12.0 * scale,
+                    },
+                    bg,
+                    col(theme::PRIMARY),
+                    1.2 * scale,
+                );
+            } else {
+                draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, item_h, 12.0 * scale, bg);
+            }
+
+            let fg_t = if selected && hovered && pack.valid {
+                [22, 24, 38]
+            } else if selected && pack.valid {
+                [214, 222, 255]
+            } else if !pack.valid {
+                [255, 168, 184]
+            } else {
+                theme::TEXT_PRIMARY
+            };
+            let fg_s = if selected && hovered && pack.valid {
+                [38, 42, 64]
+            } else {
+                theme::TEXT_SECONDARY
+            };
+
+            let badge = if !pack.valid {
+                Some((ui.badge_invalid, [247, 118, 142, 72], [255, 168, 184]))
+            } else if pack.is_builtin {
+                Some((ui.badge_builtin, theme::PRIMARY_CONTAINER, [204, 210, 255]))
+            } else {
+                None
+            };
+            let badge_reserve = if badge.is_some() { 54.0 * scale } else { 0.0 };
+            if let Some((bt, bbg, bfg)) = badge {
+                let (bbuf, bbw, _) =
+                    self.shape_text(bt, 9.5 * scale, 13.0 * scale, 52.0 * scale, Weight::BOLD);
+                let pw = (bbw + 12.0 * scale).min(56.0 * scale);
+                let px = x0 + inner_w - pw - 8.0 * scale;
+                draw_filled_rounded(
+                    &mut pixmap,
+                    px,
+                    cur_y + 11.0 * scale,
+                    pw,
+                    18.0 * scale,
+                    9.0 * scale,
+                    col(bbg),
+                );
+                draw_buffer_glyphs(
+                    &mut self.font_system,
+                    &mut self.swash_cache,
+                    &bbuf,
+                    &mut pixmap,
+                    px + ((pw - bbw) * 0.5).max(3.0 * scale),
+                    cur_y + 13.5 * scale,
+                    bfg,
+                );
+            }
+
+            let title_txt = if selected {
+                format!("✓ {}", pack.name)
+            } else {
+                pack.name.clone()
+            };
+            let (tb, _, _) = self.shape_text(
+                &title_txt,
+                11.5 * scale,
+                15.0 * scale,
+                inner_w - badge_reserve - 20.0 * scale,
+                Weight::BOLD,
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &tb,
+                &mut pixmap,
+                x0 + 10.0 * scale,
+                cur_y + 6.0 * scale,
+                fg_t,
+            );
+
+            let sub_txt = if let Some(err) = pack.error.as_deref() {
+                err.to_string()
+            } else if pack.version.is_empty() {
+                pack.id.clone()
+            } else {
+                format!("{} · v{}", pack.id, pack.version)
+            };
+            let (sb, _, _) = self.shape_text(
+                &sub_txt,
+                9.5 * scale,
+                13.0 * scale,
+                inner_w - badge_reserve - 20.0 * scale,
+                Weight::NORMAL,
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &sb,
+                &mut pixmap,
+                x0 + 10.0 * scale,
+                cur_y + 22.0 * scale,
+                fg_s,
+            );
+
+            targets.push(MenuHitTarget::Click {
+                rect: scaled_rect(x0, cur_y, inner_w, item_h, scale),
+                action: MenuAction::SelectPack(i),
+            });
+            idx_counter += 1;
+            cur_y += item_h + gap;
+        }
+
+        if let Some(hint) = input.pack_status_hint {
+            draw_filled_rounded(
+                &mut pixmap,
+                x0,
+                cur_y,
+                inner_w,
+                hint_h,
+                10.0 * scale,
+                col(theme::SURFACE_TONAL),
+            );
+            let (hb, _, _) = self.shape_text(
+                hint,
+                10.0 * scale,
+                14.0 * scale,
+                inner_w - 16.0 * scale,
+                Weight::MEDIUM,
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &hb,
+                &mut pixmap,
+                x0 + 8.0 * scale,
+                cur_y + 7.0 * scale,
+                theme::TEXT_SECONDARY,
+            );
+            cur_y += hint_h + gap;
+        }
+
+        cur_y += 4.0 * scale;
+        if input.confirm_clear_pack_memory {
+            let half_w = (inner_w - gap) * 0.5;
+            let btns = [
+                (
+                    ui.btn_confirm_clear,
+                    MenuAction::ClearPackMemory,
+                    [247, 118, 142, 68],
+                    [255, 168, 184],
+                ),
+                (
+                    ui.btn_cancel,
+                    MenuAction::CancelClearPackMemory,
+                    theme::SURFACE_TONAL,
+                    theme::TEXT_PRIMARY,
+                ),
+            ];
+            for (bi, (label, act, bg_c, fg_c)) in btns.iter().enumerate() {
+                let bx = x0 + (bi as f32) * (half_w + gap);
+                let bg = if input.hovered_idx == Some(idx_counter) {
+                    col(theme::SURFACE_TONAL_HOVER)
+                } else {
+                    col(*bg_c)
+                };
+                draw_filled_rounded(&mut pixmap, bx, cur_y, half_w, btn_h, 12.0 * scale, bg);
+                let (bt, btw, _) = self.shape_text(
+                    label,
+                    10.5 * scale,
+                    14.0 * scale,
+                    half_w - 8.0 * scale,
+                    Weight::BOLD,
+                );
+                draw_buffer_glyphs(
+                    &mut self.font_system,
+                    &mut self.swash_cache,
+                    &bt,
+                    &mut pixmap,
+                    bx + ((half_w - btw) * 0.5).max(4.0 * scale),
+                    cur_y + 10.0 * scale,
+                    *fg_c,
+                );
+                targets.push(MenuHitTarget::Click {
+                    rect: scaled_rect(bx, cur_y, half_w, btn_h, scale),
+                    action: *act,
+                });
+                idx_counter += 1;
+            }
+        } else {
+            let bg = if input.hovered_idx == Some(idx_counter) {
+                col([247, 118, 142, 68])
+            } else {
+                col(theme::SURFACE_TONAL)
+            };
+            draw_filled_rounded(&mut pixmap, x0, cur_y, inner_w, btn_h, 12.0 * scale, bg);
+            let (bt, btw, _) = self.shape_text(
+                ui.btn_reset_pack_memory,
+                11.0 * scale,
+                15.0 * scale,
+                inner_w - 16.0 * scale,
+                Weight::MEDIUM,
+            );
+            draw_buffer_glyphs(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                &bt,
+                &mut pixmap,
+                x0 + ((inner_w - btw) * 0.5).max(6.0 * scale),
+                cur_y + 9.5 * scale,
+                [255, 168, 184],
+            );
+            targets.push(MenuHitTarget::Click {
+                rect: scaled_rect(x0, cur_y, inner_w, btn_h, scale),
+                action: MenuAction::ClearPackMemory,
+            });
         }
 
         CachedMenu {

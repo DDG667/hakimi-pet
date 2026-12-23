@@ -3,6 +3,7 @@ pub mod config;
 pub mod i18n;
 pub mod ipc;
 pub mod mood;
+pub mod packs;
 pub mod pet;
 pub mod quips;
 pub mod status;
