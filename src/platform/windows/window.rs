@@ -80,6 +80,7 @@ enum WinMsg {
     AiCompleted(AiResult),
     UpdateChecked(UpdateStatus),
     UpdateProgress(UpdateStatus),
+    PackZipImported(Result<Option<crate::core::packs::ImportedPack>, String>),
     UpdateDeferredExit,
 }
 
@@ -606,6 +607,27 @@ impl WinApp {
             };
             self.apply_outcome(msg_out);
         }
+        if out.import_pack_zip {
+            let tx = self.tx.clone();
+            let hwnd_slot = self.hwnd_slot.clone();
+            let title = crate::core::i18n::msg_pack_picker_title(self.pet.lang()).to_string();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-pack-import".to_string())
+                .spawn(move || {
+                    let res = match crate::platform::pick_zip_file(&title) {
+                        Ok(Some(path)) => crate::core::packs::import_pack_from_zip(&path).map(Some),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(e),
+                    };
+                    let _ = tx.send(WinMsg::PackZipImported(res));
+                    let h = hwnd_slot.load(Ordering::Relaxed);
+                    if h != 0 {
+                        unsafe {
+                            PostMessageW(h as HWND, WM_APP_IPC, 0, 0);
+                        }
+                    }
+                });
+        }
         if out.cancel_bubble_timer {
             unsafe { KillTimer(self.hwnd, TIMER_BUBBLE) };
         }
@@ -813,6 +835,10 @@ impl WinApp {
                 }
                 WinMsg::UpdateProgress(status) => {
                     let out = self.pet.on_update_progress(status);
+                    self.apply_outcome(out);
+                }
+                WinMsg::PackZipImported(result) => {
+                    let out = self.pet.on_pack_zip_imported(result);
                     self.apply_outcome(out);
                 }
                 WinMsg::UpdateDeferredExit => {

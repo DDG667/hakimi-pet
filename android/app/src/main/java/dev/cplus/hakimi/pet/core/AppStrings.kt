@@ -103,6 +103,13 @@ data class UiStrings(
     val notifStealthWake: String,
     val notifStop: String,
     val langAutoLabel: String,
+    val serviceRunningPill: String,
+    val serviceStoppedPill: String,
+    val quickActionsTitle: String,
+    val chatEmptyHint: String,
+    val recommendedModelsLabel: String,
+    val bootAutoStartShort: String,
+    val activePackSubtitle: (String) -> String,
 )
 
 object AppStrings {
@@ -177,6 +184,13 @@ object AppStrings {
         notifStealthWake = "隐身/唤醒",
         notifStop = "停止",
         langAutoLabel = "跟随系统",
+        serviceRunningPill = "运行中",
+        serviceStoppedPill = "未启动",
+        quickActionsTitle = "快捷操作",
+        chatEmptyHint = "发条消息和当前角色聊聊天吧，对话记忆按图包隔离~",
+        recommendedModelsLabel = "推荐模型（点击快速填入）",
+        bootAutoStartShort = "开机自启",
+        activePackSubtitle = { "当前人设 · $it" },
     )
 
     val zhTw = UiStrings(
@@ -250,6 +264,13 @@ object AppStrings {
         notifStealthWake = "隱身/喚醒",
         notifStop = "停止",
         langAutoLabel = "跟隨系統",
+        serviceRunningPill = "運作中",
+        serviceStoppedPill = "未啟動",
+        quickActionsTitle = "快捷操作",
+        chatEmptyHint = "傳訊息和目前角色聊聊吧，對話記憶按圖包隔離~",
+        recommendedModelsLabel = "推薦模型（點擊快速填入）",
+        bootAutoStartShort = "開機自啟",
+        activePackSubtitle = { "目前人設 · $it" },
     )
 
     val en = UiStrings(
@@ -323,6 +344,13 @@ object AppStrings {
         notifStealthWake = "Stealth/Wake",
         notifStop = "Stop",
         langAutoLabel = "Auto",
+        serviceRunningPill = "Active",
+        serviceStoppedPill = "Stopped",
+        quickActionsTitle = "Quick Actions",
+        chatEmptyHint = "Say hi to your active pack. Chat memory is isolated per pack.",
+        recommendedModelsLabel = "Recommended models",
+        bootAutoStartShort = "Auto-start",
+        activePackSubtitle = { "Active pack · $it" },
     )
 
     val ja = UiStrings(
@@ -396,6 +424,13 @@ object AppStrings {
         notifStealthWake = "ステルス/復帰",
         notifStop = "停止",
         langAutoLabel = "自動",
+        serviceRunningPill = "動作中",
+        serviceStoppedPill = "停止中",
+        quickActionsTitle = "クイック操作",
+        chatEmptyHint = "現在のパックと話しかけてみましょう。記憶はパックごとに分離されます。",
+        recommendedModelsLabel = "おすすめモデル",
+        bootAutoStartShort = "自動起動",
+        activePackSubtitle = { "使用中パック · $it" },
     )
 
     fun forCode(code: String?): UiStrings = when (AppLang.resolve(code)) {

@@ -99,6 +99,7 @@ enum LoopMsg {
         result: Result<String, String>,
     },
     ClipboardWriteFailed(String),
+    PackZipImported(Result<Option<crate::core::packs::ImportedPack>, String>),
 }
 
 #[derive(Default, Clone, Copy)]
@@ -491,6 +492,10 @@ impl App {
                     self.apply_outcome(out);
                 }
             }
+            LoopMsg::PackZipImported(result) => {
+                let out = self.pet.on_pack_zip_imported(result);
+                self.apply_outcome(out);
+            }
         }
     }
 
@@ -706,6 +711,20 @@ impl App {
                     .show_message(format!("open config failed: {e}"), Mood::Sweat, 5),
             };
             self.apply_outcome(msg_out);
+        }
+        if out.import_pack_zip {
+            let tx = self.msg_tx.clone();
+            let title = crate::core::i18n::msg_pack_picker_title(self.pet.lang()).to_string();
+            let _ = std::thread::Builder::new()
+                .name("hakimi-pack-import".to_string())
+                .spawn(move || {
+                    let res = match crate::platform::pick_zip_file(&title) {
+                        Ok(Some(path)) => crate::core::packs::import_pack_from_zip(&path).map(Some),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(e),
+                    };
+                    let _ = tx.send(LoopMsg::PackZipImported(res));
+                });
         }
         if out.cancel_bubble_timer {
             if let Some(tok) = self.bubble_timer_token.take() {

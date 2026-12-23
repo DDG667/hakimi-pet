@@ -389,3 +389,91 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
     shell_execute_open(url)
 }
+
+#[cfg(target_os = "linux")]
+pub fn pick_zip_file(title: &str) -> Result<Option<std::path::PathBuf>, String> {
+    use std::process::{Command, Stdio};
+    let candidates: &[(&str, Vec<String>)] = &[
+        (
+            "zenity",
+            vec![
+                "--file-selection".to_string(),
+                format!("--title={title}"),
+                "--file-filter=Character Pack (*.zip) | *.zip".to_string(),
+            ],
+        ),
+        (
+            "kdialog",
+            vec![
+                "--getopenfilename".to_string(),
+                ".".to_string(),
+                "*.zip | Character Pack".to_string(),
+                "--title".to_string(),
+                title.to_string(),
+            ],
+        ),
+        (
+            "yad",
+            vec![
+                "--file".to_string(),
+                format!("--title={title}"),
+                "--file-filter=*.zip".to_string(),
+            ],
+        ),
+    ];
+    for (bin, args) in candidates {
+        match Command::new(bin)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Ok(output) => {
+                if output.status.success() {
+                    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if chosen.is_empty() {
+                        return Ok(None);
+                    }
+                    return Ok(Some(std::path::PathBuf::from(chosen)));
+                }
+                return Ok(None);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{bin} failed: {e}")),
+        }
+    }
+    Err(
+        "no file picker found (install zenity/kdialog/yad, or use CLI: hakimi-pet pack import <zip>)"
+            .to_string(),
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_zip_file(title: &str) -> Result<Option<std::path::PathBuf>, String> {
+    use std::process::{Command, Stdio};
+    let safe_title = title.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.OpenFileDialog; \
+         $d.Title = '{safe_title}'; \
+         $d.Filter = 'Character Pack (*.zip)|*.zip|All files (*.*)|*.*'; \
+         if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("failed to launch file picker: {e}"))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if chosen.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(std::path::PathBuf::from(chosen)))
+    }
+}

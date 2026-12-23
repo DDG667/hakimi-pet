@@ -7,13 +7,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
-import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -39,22 +39,23 @@ class PetOverlayView(
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bubbleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F024283B")
+        color = Color.argb(240, 26, 29, 44)
         style = Paint.Style.FILL
     }
     private val bubbleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#7AA2F7")
+        color = Color.argb(178, 122, 162, 247)
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
+        strokeWidth = 1.3f * density
     }
     private val bubbleTailPath = Path()
+
+    // Proportions match PC desktop (src/render/text/bubble.rs):
+    // PC font_size=13.5 / avatar=136 (0.0993), max_text_w=248 / 136 (1.82x).
+    // Android uses dp (not sp) so system font scaling cannot bloat the pet bubble.
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E6ECFF")
-        textSize = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_SP,
-            15.5f,
-            resources.displayMetrics,
-        )
+        color = Color.rgb(230, 236, 255) // #e6ecff
+        textSize = 12.8f * density // 12.8 / 128 = 0.100
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private var downRawX = 0f
@@ -82,9 +83,9 @@ class PetOverlayView(
     }
 
     fun computeWindowSizePx(scale: Float): Pair<Int, Int> {
-        val avatarPx = (116f * scale.coerceIn(0.6f, 1.8f) * density).toInt()
-        val widthPx = maxOf(avatarPx + (40 * density).toInt(), (268 * density).toInt())
-        val heightPx = avatarPx + (136 * density).toInt()
+        val avatarPx = (128f * scale.coerceIn(0.6f, 1.8f) * density).toInt()
+        val widthPx = maxOf(avatarPx + (32 * density).toInt(), (268 * density).toInt())
+        val heightPx = avatarPx + (120 * density).toInt()
         return widthPx to heightPx
     }
 
@@ -100,59 +101,66 @@ class PetOverlayView(
         val w = width.toFloat()
         val h = height.toFloat()
 
-        val avatarSize = 116f * snap.scale.coerceIn(0.6f, 1.8f) * density
+        val avatarSize = 128f * snap.scale.coerceIn(0.6f, 1.8f) * density
         val avatarLeft = (w - avatarSize) / 2f
         val avatarTop = h - avatarSize - 6f * density + snap.floatOffsetY * density
 
-        // 1. Speech bubble (hidden in stealth mode), anchored right above avatar.
+        // 1. Speech bubble (hidden in stealth mode), styled to match PC Tokyo Night Storm.
         lastBubbleRect.setEmpty()
         val bubbleText = snap.bubbleText
         if (!snap.stealth && !bubbleText.isNullOrBlank() && snap.bubbleAlpha > 0.02f) {
-            val alpha = (snap.bubbleAlpha.coerceIn(0f, 1f) * 255).toInt()
-            val padH = 14f * density
+            val fade = snap.bubbleAlpha.coerceIn(0f, 1f)
+            val padH = 13f * density
             val padV = 9f * density
-            val tailH = 7f * density
-            val tailHalfW = 7f * density
-            val maxTextW = (w - padH * 2 - 12f * density).toInt().coerceAtLeast(80)
+            val tailH = 7.5f * density
+            val tailHalfW = 6.5f * density
+            val maxTextW = minOf(
+                (232f * density).toInt(),
+                (w - padH * 2 - 12f * density).toInt(),
+            ).coerceAtLeast(80)
+
             val layout = StaticLayout.Builder.obtain(bubbleText, 0, bubbleText.length, textPaint, maxTextW)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setLineSpacing(2f * density, 1.15f)
+                .setLineSpacing(2.5f * density, 1.12f)
                 .setMaxLines(4)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .build()
+
             val textW = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
-            val bw = (textW + padH * 2).coerceIn(72f * density, w - 8f * density)
+            val bw = (textW + padH * 2).coerceIn(64f * density, w - 8f * density)
             val bh = layout.height + padV * 2
             val bx = (w - bw) / 2f
-            val by = (avatarTop - bh - 12f * density).coerceAtLeast(4f * density)
+            val by = (avatarTop - bh - 10f * density).coerceAtLeast(4f * density)
             val rect = RectF(bx, by, bx + bw, by + bh)
             lastBubbleRect.set(rect)
 
-            bubbleFillPaint.alpha = (240 * snap.bubbleAlpha).toInt().coerceIn(0, 255)
-            bubbleStrokePaint.color = when (snap.bubbleStyle) {
-                "angry" -> Color.parseColor("#F7768E")
-                "roast" -> Color.parseColor("#BB9AF7")
-                else -> Color.parseColor("#7AA2F7")
+            val (fillColor, fillBaseA, strokeColor, strokeBaseA) = when (snap.bubbleStyle) {
+                "angry" -> arrayOf(Color.rgb(44, 24, 38), 244, Color.rgb(247, 118, 142), 224)
+                "roast" -> arrayOf(Color.rgb(34, 26, 48), 242, Color.rgb(187, 154, 247), 200)
+                else -> arrayOf(Color.rgb(26, 29, 44), 240, Color.rgb(122, 162, 247), 178)
             }
-            bubbleStrokePaint.alpha = alpha
-            textPaint.alpha = alpha
+            bubbleFillPaint.color = fillColor
+            bubbleFillPaint.alpha = (fillBaseA * fade).toInt().coerceIn(0, 255)
+            bubbleStrokePaint.color = strokeColor
+            bubbleStrokePaint.alpha = (strokeBaseA * fade).toInt().coerceIn(0, 255)
+            textPaint.alpha = (255 * fade).toInt().coerceIn(0, 255)
 
-            val radius = 16f * density
+            val radius = 18f * density
             canvas.drawRoundRect(rect, radius, radius, bubbleFillPaint)
             canvas.drawRoundRect(rect, radius, radius, bubbleStrokePaint)
 
-            // Downward pointer tail toward the avatar.
+            // Smooth downward pointer tail toward the avatar.
             val cxTail = w / 2f
             bubbleTailPath.reset()
-            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom - 1f * density)
+            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom - 1.2f * density)
             bubbleTailPath.lineTo(cxTail, rect.bottom + tailH)
-            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom - 1f * density)
+            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom - 1.2f * density)
             bubbleTailPath.close()
             canvas.drawPath(bubbleTailPath, bubbleFillPaint)
             bubbleTailPath.reset()
-            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom)
+            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom - 0.3f * density)
             bubbleTailPath.lineTo(cxTail, rect.bottom + tailH)
-            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom)
+            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom - 0.3f * density)
             canvas.drawPath(bubbleTailPath, bubbleStrokePaint)
 
             canvas.save()

@@ -4,7 +4,7 @@ use hakimi_pet::{core, platform};
 
 use crate::cli::ai_cmd::{cmd_ask, cmd_diagnose, DiagnoseArgs};
 use crate::cli::config_cmd::cmd_config;
-use crate::cli::pack_cmd::{cmd_pack_list, cmd_pack_use, cmd_pack_validate};
+use crate::cli::pack_cmd::{cmd_pack_import, cmd_pack_list, cmd_pack_use, cmd_pack_validate};
 use crate::core::config::load_config;
 use crate::core::i18n::Language;
 use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
@@ -184,6 +184,11 @@ enum PackCmd {
     Validate {
         /// Path to pack directory containing pack.toml
         path: std::path::PathBuf,
+    },
+    /// Import, validate, and activate a character pack from a .zip archive
+    Import {
+        /// Path to character pack .zip file
+        zip_path: std::path::PathBuf,
     },
 }
 
@@ -680,6 +685,7 @@ fn main() -> ExitCode {
             PackCmd::List { json } => cmd_pack_list(json),
             PackCmd::Use { id } => cmd_pack_use(&id),
             PackCmd::Validate { path } => cmd_pack_validate(&path),
+            PackCmd::Import { zip_path } => cmd_pack_import(&zip_path),
         },
         Cmd::Ask {
             new,

@@ -205,6 +205,7 @@ pub struct UiStrings {
     pub row_packs: &'static str,
     pub packs_title: &'static str,
     pub btn_reload_packs: &'static str,
+    pub btn_import_pack_zip: &'static str,
     pub badge_builtin: &'static str,
     pub badge_invalid: &'static str,
     pub btn_reset_pack_memory: &'static str,
@@ -308,6 +309,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             row_packs: "🎭 角色与图包",
             packs_title: "角色与图包",
             btn_reload_packs: "🔄 重载",
+            btn_import_pack_zip: "📦 导入 .zip 图包",
             badge_builtin: "内置",
             badge_invalid: "无效",
             btn_reset_pack_memory: "🧹 重置当前角色记忆",
@@ -408,6 +410,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             row_packs: "🎭 角色與圖包",
             packs_title: "角色與圖包",
             btn_reload_packs: "🔄 重載",
+            btn_import_pack_zip: "📦 匯入 .zip 圖包",
             badge_builtin: "內建",
             badge_invalid: "無效",
             btn_reset_pack_memory: "🧹 重置當前角色記憶",
@@ -508,6 +511,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             row_packs: "🎭 Character Packs",
             packs_title: "Character Packs",
             btn_reload_packs: "🔄 Reload",
+            btn_import_pack_zip: "📦 Import .zip Pack",
             badge_builtin: "Built-in",
             badge_invalid: "Invalid",
             btn_reset_pack_memory: "🧹 Reset Pack Memory",
@@ -608,6 +612,7 @@ pub fn ui_strings(lang: Language) -> UiStrings {
             row_packs: "🎭 キャラパック",
             packs_title: "キャラパック",
             btn_reload_packs: "🔄 再読込",
+            btn_import_pack_zip: "📦 .zip パック導入",
             badge_builtin: "内蔵",
             badge_invalid: "無効",
             btn_reset_pack_memory: "🧹 このキャラの記憶を消去",
@@ -1439,6 +1444,24 @@ pub fn msg_config_opened(lang: Language) -> String {
         Language::ZhTw => "📝 已開啟 config.toml，改完儲存後點重載即可，喵~".to_string(),
         Language::En => "📝 Opened config.toml — save & reload when done, nya~".to_string(),
         Language::Ja => "📝 config.toml を開いたにゃ。保存後にリロードしてにゃ〜".to_string(),
+    }
+}
+
+pub fn msg_pack_importing(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "正在选择 .zip 图包...",
+        Language::ZhTw => "正在選擇 .zip 圖包...",
+        Language::En => "Selecting .zip pack...",
+        Language::Ja => ".zip パックを選択中...",
+    }
+}
+
+pub fn msg_pack_picker_title(lang: Language) -> &'static str {
+    match lang {
+        Language::ZhCn => "选择角色图包 (.zip)",
+        Language::ZhTw => "選擇角色圖包 (.zip)",
+        Language::En => "Select Character Pack (.zip)",
+        Language::Ja => "キャラパック (.zip) を選択",
     }
 }
 

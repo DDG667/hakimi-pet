@@ -1,9 +1,11 @@
+mod import;
 mod loader;
 mod manifest;
 #[cfg(test)]
 mod tests;
 mod validate;
 
+pub use import::{import_pack_from_zip, import_pack_from_zip_in, ImportedPack};
 pub use loader::{load_builtin_pack, load_external_pack_from_dir, ActivePack, PackSpriteSource};
 pub use manifest::{
     embedded_default_pngs, parse_persona_sections, LocalizedQuips, PackManifest, PackQuips,

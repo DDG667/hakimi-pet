@@ -1,8 +1,8 @@
 use crate::core::config::{load_config, save_config};
 use crate::core::ipc::IpcRequest;
 use crate::core::packs::{
-    active_pack_id, discover_packs, load_and_activate_pack, packs_root_dir, reload_active_pack,
-    validate_pack_dir,
+    active_pack_id, discover_packs, import_pack_from_zip, load_and_activate_pack, packs_root_dir,
+    reload_active_pack, validate_pack_dir,
 };
 use crate::platform;
 use serde_json::json;
@@ -133,6 +133,49 @@ pub(crate) fn cmd_pack_validate(path: &Path) -> ExitCode {
             for err in &errs {
                 eprintln!("  error: {err}");
             }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub(crate) fn cmd_pack_import(zip_path: &Path) -> ExitCode {
+    match import_pack_from_zip(zip_path) {
+        Ok(imported) => {
+            for w in &imported.warnings {
+                eprintln!("warning: {w}");
+            }
+            match load_and_activate_pack(&imported.id) {
+                Ok((active, _)) => {
+                    let mut cfg = load_config();
+                    cfg.active_pack = active.id().to_string();
+                    if let Err(e) = save_config(&cfg) {
+                        eprintln!("failed to save config.toml: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    if platform::is_daemon_running().is_some() {
+                        if let Err(e) = platform::send_ipc(&IpcRequest::ReloadConfig) {
+                            eprintln!(
+                                "warning: imported '{}' ({}), but live reload IPC failed: {e}",
+                                active.id(),
+                                active_pack_id()
+                            );
+                        }
+                    }
+                    println!(
+                        "Imported and activated pack '{}' ({})",
+                        active.id(),
+                        active.name()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("imported '{}' but failed to activate: {e}", imported.id);
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("failed to import pack zip: {e}");
             ExitCode::FAILURE
         }
     }

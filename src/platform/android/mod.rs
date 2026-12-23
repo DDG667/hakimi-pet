@@ -52,3 +52,7 @@ pub fn open_config_file(_path: &Path) -> Result<(), String> {
 pub fn open_url(_url: &str) -> Result<(), String> {
     Err("Unsupported on Android: open URLs via Android Intent".to_string())
 }
+
+pub fn pick_zip_file(_title: &str) -> Result<Option<std::path::PathBuf>, String> {
+    Err("Unsupported on Android: use SAF OpenDocument".to_string())
+}

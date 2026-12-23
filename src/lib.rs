@@ -8,9 +8,9 @@ pub use crate::core::config::{
 pub use crate::core::i18n::Language;
 pub use crate::core::mood::Mood;
 pub use crate::core::packs::{
-    active_pack, active_pack_id, discover_packs, load_and_activate_pack, pack_revision,
-    packs_root_dir, reload_active_pack, validate_pack_dir, ActivePack, PackManifest, PackSummary,
-    PackValidationReport, DEFAULT_PACK_ID,
+    active_pack, active_pack_id, discover_packs, import_pack_from_zip, import_pack_from_zip_in,
+    load_and_activate_pack, pack_revision, packs_root_dir, reload_active_pack, validate_pack_dir,
+    ActivePack, ImportedPack, PackManifest, PackSummary, PackValidationReport, DEFAULT_PACK_ID,
 };
 pub use crate::core::pet::{PetState, StateOutcome};
 pub use crate::core::status::{HwStatus, TrackInfo};

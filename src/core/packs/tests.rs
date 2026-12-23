@@ -279,3 +279,135 @@ fn packs_memory_path_isolation_and_legacy_hakimi_compat() {
     );
     assert_ne!(legacy, custom);
 }
+
+fn build_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    use flate2::write::DeflateEncoder;
+    use flate2::{Compression, Crc};
+    use std::io::Write;
+
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+
+    for &(name, data, deflate) in entries {
+        let local_off = out.len() as u32;
+        let mut crc_h = Crc::new();
+        crc_h.update(data);
+        let crc = crc_h.sum();
+
+        let (method, payload): (u16, Vec<u8>) = if deflate {
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(data).unwrap();
+            (8, enc.finish().unwrap())
+        } else {
+            (0, data.to_vec())
+        };
+
+        let name_b = name.as_bytes();
+        // Local file header
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(&payload);
+
+        // Central directory header
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&method.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&crc.to_le_bytes());
+        cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&local_off.to_le_bytes());
+        cd.extend_from_slice(name_b);
+    }
+
+    let cd_off = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn packs_import_zip_supports_root_nested_and_rejects_unsafe() {
+    let root = make_temp_dir("zip_import");
+    let packs_root = root.join("packs");
+
+    let valid_toml = br#"
+schema_version = 1
+id = "zip_cat"
+name = "Zip Cat"
+version = "1.0.0"
+"#;
+
+    // 1. Deflated pack inside a single top-level folder
+    let nested_zip = root.join("nested.zip");
+    fs::write(
+        &nested_zip,
+        build_test_zip(&[
+            ("zip_cat/pack.toml", valid_toml, true),
+            ("zip_cat/persona.md", b"# zh-CN\nZip persona\n", false),
+        ]),
+    )
+    .unwrap();
+    let imported = import_pack_from_zip_in(&nested_zip, &packs_root).unwrap();
+    assert_eq!(imported.id, "zip_cat");
+    assert!(packs_root.join("zip_cat/pack.toml").is_file());
+
+    // 2. Zip-slip traversal rejected
+    let evil_zip = root.join("evil.zip");
+    fs::write(
+        &evil_zip,
+        build_test_zip(&[("../escape.toml", valid_toml, false)]),
+    )
+    .unwrap();
+    assert!(import_pack_from_zip_in(&evil_zip, &packs_root).is_err());
+
+    // 3. Reserved default id "hakimi" rejected
+    let reserved_zip = root.join("reserved.zip");
+    fs::write(
+        &reserved_zip,
+        build_test_zip(&[(
+            "pack.toml",
+            br#"schema_version = 1
+id = "hakimi"
+name = "Fake"
+"#,
+            false,
+        )]),
+    )
+    .unwrap();
+    assert!(import_pack_from_zip_in(&reserved_zip, &packs_root).is_err());
+
+    // 4. Missing pack.toml rejected
+    let empty_zip = root.join("empty.zip");
+    fs::write(&empty_zip, build_test_zip(&[("readme.txt", b"hi", false)])).unwrap();
+    assert!(import_pack_from_zip_in(&empty_zip, &packs_root).is_err());
+
+    let _ = fs::remove_dir_all(&root);
+}

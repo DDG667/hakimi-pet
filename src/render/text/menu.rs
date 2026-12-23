@@ -1766,6 +1766,8 @@ impl TextRenderer {
             + if hint_h > 0.0 { gap + hint_h } else { 0.0 }
             + 10.0 * scale
             + btn_h
+            + gap
+            + btn_h
             + pad;
 
         let (mut pixmap, logical_w, logical_h) = begin_card_pixmap(card_w, card_h, radius, scale);
@@ -2032,6 +2034,44 @@ impl TextRenderer {
         }
 
         cur_y += 4.0 * scale;
+        // Import .zip pack button
+        let import_bg = if input.hovered_idx == Some(idx_counter) {
+            col(theme::PRIMARY_CONTAINER_HOVER)
+        } else {
+            col(theme::PRIMARY_CONTAINER)
+        };
+        draw_filled_rounded(
+            &mut pixmap,
+            x0,
+            cur_y,
+            inner_w,
+            btn_h,
+            12.0 * scale,
+            import_bg,
+        );
+        let (ib, ibw, _) = self.shape_text(
+            ui.btn_import_pack_zip,
+            11.0 * scale,
+            15.0 * scale,
+            inner_w - 16.0 * scale,
+            Weight::BOLD,
+        );
+        draw_buffer_glyphs(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &ib,
+            &mut pixmap,
+            x0 + ((inner_w - ibw) * 0.5).max(6.0 * scale),
+            cur_y + 9.5 * scale,
+            theme::TEXT_PRIMARY,
+        );
+        targets.push(MenuHitTarget::Click {
+            rect: scaled_rect(x0, cur_y, inner_w, btn_h, scale),
+            action: MenuAction::ImportPackZip,
+        });
+        idx_counter += 1;
+        cur_y += btn_h + gap;
+
         if input.confirm_clear_pack_memory {
             let half_w = (inner_w - gap) * 0.5;
             let btns = [

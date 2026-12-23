@@ -542,6 +542,15 @@ impl PetState {
                     ..Default::default()
                 };
             }
+            MenuAction::ImportPackZip => {
+                self.pack_status_hint =
+                    Some(crate::core::i18n::msg_pack_importing(self.lang()).to_string());
+                return StateOutcome {
+                    needs_redraw: true,
+                    import_pack_zip: true,
+                    ..Default::default()
+                };
+            }
             MenuAction::SelectPack(idx) => {
                 let Some(summary) = self.discovered_packs.get(idx).cloned() else {
                     return StateOutcome::default();
@@ -1149,6 +1158,50 @@ impl PetState {
                 ..Default::default()
             },
             _ => StateOutcome::default(),
+        }
+    }
+
+    pub fn on_pack_zip_imported(
+        &mut self,
+        result: Result<Option<crate::core::packs::ImportedPack>, String>,
+    ) -> StateOutcome {
+        self.discovered_packs = crate::core::packs::discover_packs();
+        match result {
+            Ok(None) => {
+                self.pack_status_hint = None;
+                StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
+            Ok(Some(imported)) => match crate::core::packs::load_and_activate_pack(&imported.id) {
+                Ok((active, _warnings)) => {
+                    self.config.active_pack = active.id().to_string();
+                    self.cancel_pending_ai();
+                    self.pack_status_hint = Some(format!("✓ {}", active.name()));
+                    StateOutcome {
+                        needs_redraw: true,
+                        save_config: true,
+                        reload_pack: true,
+                        reload_ai_memory: true,
+                        ..Default::default()
+                    }
+                }
+                Err(e) => {
+                    self.pack_status_hint = Some(format!("❌ {e}"));
+                    StateOutcome {
+                        needs_redraw: true,
+                        ..Default::default()
+                    }
+                }
+            },
+            Err(e) => {
+                self.pack_status_hint = Some(format!("❌ {e}"));
+                StateOutcome {
+                    needs_redraw: true,
+                    ..Default::default()
+                }
+            }
         }
     }
 
