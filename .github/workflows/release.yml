@@ -17,8 +17,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
+          if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --generate-notes
           fi
 
   linux:
@@ -39,7 +39,7 @@ jobs:
           tar -C dist-linux -czf hakimi-pet-linux-x86_64.tar.gz .
           sha256sum hakimi-pet-linux-x86_64.tar.gz > hakimi-pet-linux-x86_64.tar.gz.sha256
           for i in 1 2 3 4 5; do
-            if gh release upload "${GITHUB_REF_NAME}" hakimi-pet-linux-x86_64.tar.gz hakimi-pet-linux-x86_64.tar.gz.sha256 --clobber; then
+            if gh release upload "${GITHUB_REF_NAME}" hakimi-pet-linux-x86_64.tar.gz hakimi-pet-linux-x86_64.tar.gz.sha256 --repo "${GITHUB_REPOSITORY}" --clobber; then
               exit 0
             fi
             sleep 5
@@ -74,7 +74,7 @@ jobs:
             [System.Text.UTF8Encoding]::new($false)
           )
           for ($i = 0; $i -lt 5; $i++) {
-            gh release upload "$env:GITHUB_REF_NAME" hakimi-pet-windows-x86_64.zip hakimi-pet-windows-x86_64.zip.sha256 --clobber
+            gh release upload "$env:GITHUB_REF_NAME" hakimi-pet-windows-x86_64.zip hakimi-pet-windows-x86_64.zip.sha256 --repo "$env:GITHUB_REPOSITORY" --clobber
             if ($LASTEXITCODE -eq 0) { exit 0 }
             Start-Sleep -Seconds 5
           }

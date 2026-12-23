@@ -25,14 +25,14 @@ pub struct Renderer {
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn release_heap_to_os() {
+pub fn release_heap_to_os() {
     unsafe {
         libc::malloc_trim(0);
     }
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn release_heap_to_os() {}
+pub fn release_heap_to_os() {}
 
 impl Renderer {
     #[cfg(test)]

@@ -10,8 +10,9 @@ use crate::core::i18n::Language;
 use crate::core::ipc::{FailedCmdContext, IpcRequest, StatusResponse};
 use crate::core::mood::Mood;
 use crate::core::update::{
-    check_latest_release, perform_self_update, run_windows_update_helper, UpdateOutcome,
-    UpdateStage, UpdateStatus, APP_VERSION,
+    acquire_update_lock, check_latest_release, perform_self_update_locked,
+    resolve_current_exe_for_update, run_windows_update_helper, UpdateOutcome, UpdateStage,
+    UpdateStatus, APP_VERSION,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use std::process::ExitCode;
@@ -388,8 +389,24 @@ fn main() -> ExitCode {
                     _ => ExitCode::SUCCESS,
                 };
             }
+            let update_lock = match acquire_update_lock() {
+                Ok(guard) => guard,
+                Err(e) => {
+                    eprintln!("hakimi-pet update failed: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let target_exe = match resolve_current_exe_for_update() {
+                Ok(path) => path,
+                Err(e) => {
+                    eprintln!("hakimi-pet update failed: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let was_running = platform::is_daemon_running().is_some();
-            match perform_self_update(
+            match perform_self_update_locked(
+                &update_lock,
+                &target_exe,
                 |st| match st {
                     UpdateStatus::Updating { latest, stage } => {
                         let s = match stage {
@@ -415,15 +432,21 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Ok(UpdateOutcome::UpdatedAndRestarting { latest, .. }) => {
-                    println!("🐾 Updated hakimi-pet to {latest} (SHA-256 verified)!");
+                    println!(
+                        "🐾 Updated hakimi-pet to {latest} (HTTPS + SHA-256 verified; offline signature not yet enabled)!"
+                    );
                     if was_running {
                         if let Err(e) = platform::stop_daemon() {
                             eprintln!("warning: failed to stop old daemon: {e}");
                         }
-                        if let Ok(exe) = std::env::current_exe() {
-                            if let Err(e) = std::process::Command::new(exe).arg("start").status() {
-                                eprintln!("warning: failed to restart daemon: {e}");
-                            }
+                        if let Err(e) = std::process::Command::new(&target_exe)
+                            .arg("start")
+                            .status()
+                        {
+                            eprintln!(
+                                "warning: failed to restart daemon at {}: {e}",
+                                target_exe.display()
+                            );
                         }
                     }
                     ExitCode::SUCCESS

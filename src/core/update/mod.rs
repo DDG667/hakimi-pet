@@ -3,7 +3,8 @@ mod archive;
 mod sha256;
 
 pub use apply::{
-    cleanup_stale_update_artifacts, run_windows_update_helper, spawn_detached_restart, ReplaceMode,
+    acquire_update_lock, cleanup_stale_update_artifacts, resolve_current_exe_for_update,
+    run_windows_update_helper, spawn_detached_restart, ReplaceMode, UpdateLockGuard,
 };
 pub use sha256::{parse_sha256sums, sha256_bytes};
 
@@ -13,6 +14,7 @@ use archive::{extract_binary_from_tar_gz, extract_binary_from_zip};
 use serde_json::Value;
 use std::fs;
 use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
 
 const MAX_UPDATE_RESPONSE_BYTES: u64 = 256 * 1024;
@@ -27,6 +29,9 @@ pub const APP_REPO_URL: &str = "https://github.com/DDG667/hakimi-pet";
 pub const APP_RELEASES_URL: &str = "https://github.com/DDG667/hakimi-pet/releases/latest";
 const GITHUB_LATEST_API: &str = "https://api.github.com/repos/DDG667/hakimi-pet/releases/latest";
 
+const ALLOWED_REPO_PATH_PREFIX: &str = "/DDG667/hakimi-pet/";
+const ALLOWED_API_PATH_PREFIX: &str = "/repos/DDG667/hakimi-pet/";
+
 const ALLOWED_UPDATE_HOSTS: &[&str] = &[
     "api.github.com",
     "github.com",
@@ -34,6 +39,32 @@ const ALLOWED_UPDATE_HOSTS: &[&str] = &[
     "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com",
 ];
+
+/// Security boundary for release verification:
+/// Currently, updates verify **HTTPS to allowlisted GitHub hosts/repo path + Release SHA-256
+/// checksums** (`SHA256SUMS` or `.sha256`). This protects against download corruption and mirror
+/// tampering, but is **not** yet equivalent to independent offline cryptographic signatures
+/// (such as Ed25519 / minisign / Sigstore).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureVerification {
+    /// Verified via HTTPS + Release SHA-256 checksum only; offline signature verification is not
+    /// yet configured for this release format.
+    Sha256OnlyNotSigned,
+    /// Reserved extension point for future offline signature verification.
+    #[allow(dead_code)]
+    Verified,
+}
+
+/// Extension point for verifying a detached offline cryptographic signature over `SHA256SUMS`.
+///
+/// Current releases do not ship detached signature files yet, so this returns
+/// `SignatureVerification::Sha256OnlyNotSigned` without breaking existing Release assets.
+pub fn verify_release_signature(
+    _checksum_bytes: &[u8],
+    _signature_bytes: Option<&[u8]>,
+) -> Result<SignatureVerification, String> {
+    Ok(SignatureVerification::Sha256OnlyNotSigned)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UpdateStage {
@@ -115,17 +146,45 @@ fn is_prerelease(raw: &str) -> bool {
     core.contains('-')
 }
 
+fn extract_https_host_and_path(url: &str) -> Option<(String, &str)> {
+    let trimmed = url.trim();
+    if !trimmed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
+    {
+        return None;
+    }
+    let host = extract_url_host(trimmed)?;
+    let rest = &trimmed[8..];
+    if rest.contains('\\') || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let path_start = rest.find('/').unwrap_or(rest.len());
+    let path = &rest[path_start..];
+    let path_no_query = path.split(['?', '#']).next().unwrap_or(path);
+    if path_no_query.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    Some((host, path))
+}
+
 /// Strictly validates that a download/redirect URL uses HTTPS, has no embedded userinfo,
-/// and targets an exact allowlisted GitHub release host.
+/// targets an exact allowlisted GitHub release host, and (for `github.com`/`api.github.com`)
+/// stays under the `DDG667/hakimi-pet` repository path prefix.
 pub fn validate_github_release_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
-    if !trimmed.to_ascii_lowercase().starts_with("https://") {
+    if !trimmed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
+    {
         return Err(format!(
             "refused non-HTTPS update URL: {}",
             redact_url_secrets(trimmed)
         ));
     }
-    let Some(host) = extract_url_host(trimmed) else {
+    let Some((host, path)) = extract_https_host_and_path(trimmed) else {
         return Err(format!(
             "invalid update URL (bad host or embedded credentials): {}",
             redact_url_secrets(trimmed)
@@ -133,6 +192,34 @@ pub fn validate_github_release_url(url: &str) -> Result<(), String> {
     };
     if !ALLOWED_UPDATE_HOSTS.contains(&host.as_str()) {
         return Err(format!("refused untrusted update host: {host}"));
+    }
+    if host == "github.com" && !path.starts_with(ALLOWED_REPO_PATH_PREFIX) {
+        return Err(format!(
+            "refused github.com update URL outside {ALLOWED_REPO_PATH_PREFIX}: {}",
+            redact_url_secrets(trimmed)
+        ));
+    }
+    if host == "api.github.com" && !path.starts_with(ALLOWED_API_PATH_PREFIX) {
+        return Err(format!(
+            "refused api.github.com update URL outside {ALLOWED_API_PATH_PREFIX}: {}",
+            redact_url_secrets(trimmed)
+        ));
+    }
+    Ok(())
+}
+
+fn validate_release_asset_download_url(url: &str) -> Result<(), String> {
+    let Some((host, path)) = extract_https_host_and_path(url) else {
+        return Err(format!(
+            "invalid release asset URL: {}",
+            redact_url_secrets(url)
+        ));
+    };
+    if host != "github.com" || !path.starts_with(ALLOWED_REPO_PATH_PREFIX) {
+        return Err(format!(
+            "refused release asset URL outside https://github.com{ALLOWED_REPO_PATH_PREFIX}: {}",
+            redact_url_secrets(url)
+        ));
     }
     Ok(())
 }
@@ -257,6 +344,9 @@ pub fn parse_release_json(bytes: &[u8], os: &str, arch: &str) -> Result<ReleaseI
             else {
                 continue;
             };
+            if validate_release_asset_download_url(url).is_err() {
+                continue;
+            }
             if let Some(target_asset) = expected {
                 if name == target_asset {
                     asset_name = Some(name.to_string());
@@ -308,7 +398,27 @@ pub fn check_latest_release() -> UpdateStatus {
 }
 
 /// Download, SHA-256 verify, safely extract, atomically replace, and trigger restart.
+///
+/// Security note: this currently enforces HTTPS + repository path allowlisting + Release SHA-256
+/// verification (see [`verify_release_signature`]). Offline cryptographic signatures are not yet
+/// embedded in Release assets.
 pub fn perform_self_update<F>(
+    on_stage: F,
+    launched_from_daemon: bool,
+) -> Result<UpdateOutcome, String>
+where
+    F: FnMut(UpdateStatus),
+{
+    let lock = acquire_update_lock()?;
+    let target_exe = resolve_current_exe_for_update()?;
+    perform_self_update_locked(&lock, &target_exe, on_stage, launched_from_daemon)
+}
+
+/// Same as [`perform_self_update`], using a caller-held cross-process lock and a pre-captured
+/// `target_exe` path (so CLI restart never re-reads `/proc/self/exe` after replacement).
+pub fn perform_self_update_locked<F>(
+    _lock: &UpdateLockGuard,
+    target_exe: &Path,
     mut on_stage: F,
     launched_from_daemon: bool,
 ) -> Result<UpdateOutcome, String>
@@ -343,13 +453,10 @@ where
             info.tag_name
         )
     })?;
-    validate_github_release_url(&asset_url)?;
-    validate_github_release_url(&checksum_url)?;
+    validate_release_asset_download_url(&asset_url)?;
+    validate_release_asset_download_url(&checksum_url)?;
 
-    let target_exe = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .map_err(|e| format!("cannot locate current executable: {e}"))?;
-    check_install_dir_writable(&target_exe)?;
+    check_install_dir_writable(target_exe)?;
 
     on_stage(UpdateStatus::Updating {
         latest: info.tag_name.clone(),
@@ -361,6 +468,7 @@ where
         MAX_CHECKSUM_BYTES,
         Duration::from_secs(15),
     )?;
+    let _sig_status = verify_release_signature(&checksum_bytes, None)?;
     let checksum_text = String::from_utf8(checksum_bytes)
         .map_err(|_| "checksum file is not valid UTF-8".to_string())?;
     let expected_hash = parse_sha256sums(&checksum_text, expected_asset)?;
@@ -403,7 +511,7 @@ where
         }
     };
 
-    let replace_res = replace_binary_at(&target_exe, &staged_bin, launched_from_daemon);
+    let replace_res = replace_binary_at(target_exe, &staged_bin, launched_from_daemon);
     let _ = fs::remove_dir_all(&staging_dir);
     let mode = replace_res?;
 
@@ -411,7 +519,7 @@ where
         on_stage(UpdateStatus::Restarting {
             latest: info.tag_name.clone(),
         });
-        spawn_detached_restart(&target_exe)?;
+        spawn_detached_restart(target_exe)?;
     }
 
     Ok(UpdateOutcome::UpdatedAndRestarting {
@@ -636,6 +744,84 @@ mod tests {
         assert!(replace_binary_at(&target, &tmp.join("missing"), false).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"new-binary");
 
+        // Multi-chunk streaming copy (> 64 KiB buffer)
+        let large_payload = vec![0xA5u8; 192 * 1024 + 13];
+        fs::write(&staged, &large_payload).unwrap();
+        let mode = replace_binary_at(&target, &staged, false).unwrap();
+        assert_eq!(mode, ReplaceMode::Immediate);
+        assert_eq!(fs::read(&target).unwrap(), large_payload);
+
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn update_hotfixes_exe_guard_lock_repo_prefix_sig_and_tar_overflow() {
+        // H1: reject (deleted) executable path
+        assert!(apply::validate_update_exe_path(Path::new("/usr/local/bin/hakimi-pet")).is_ok());
+        assert!(
+            apply::validate_update_exe_path(Path::new("/usr/local/bin/hakimi-pet (deleted)"))
+                .is_err()
+        );
+
+        // M2: non-blocking exclusive update lock released on Drop
+        let tmp = create_private_staging_dir("hakimi-lock-test").unwrap();
+        let lock_path = tmp.join("update.lock");
+        let guard = apply::acquire_update_lock_at(&lock_path).unwrap();
+        assert!(apply::acquire_update_lock_at(&lock_path).is_err());
+        drop(guard);
+        let guard2 = apply::acquire_update_lock_at(&lock_path).unwrap();
+        drop(guard2);
+        let _ = fs::remove_dir_all(&tmp);
+
+        // M3: signature extension point reports SHA-256-only status
+        assert_eq!(
+            verify_release_signature(b"checksums", None).unwrap(),
+            SignatureVerification::Sha256OnlyNotSigned
+        );
+
+        // L1: repo path prefix enforcement on github.com / api.github.com and release JSON
+        assert!(validate_github_release_url(
+            "https://github.com/other/repo/releases/download/v0.6.0/hakimi-pet-linux-x86_64.tar.gz"
+        )
+        .is_err());
+        assert!(validate_github_release_url(
+            "https://github.com/DDG667/hakimi-pet/../other/repo/releases/download/v0.6.0/a"
+        )
+        .is_err());
+        assert!(validate_github_release_url(
+            "https://api.github.com/repos/other/repo/releases/latest"
+        )
+        .is_err());
+        let bad_json = br#"{
+            "tag_name": "v0.6.0",
+            "html_url": "https://github.com/DDG667/hakimi-pet/releases/tag/v0.6.0",
+            "assets": [
+                {"name": "hakimi-pet-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/other/repo/releases/download/v0.6.0/hakimi-pet-linux-x86_64.tar.gz"},
+                {"name": "SHA256SUMS", "browser_download_url": "https://github.com/DDG667/hakimi-pet/../evil/SHA256SUMS"}
+            ]
+        }"#;
+        let bad_info = parse_release_json(bad_json, "linux", "x86_64").unwrap();
+        assert_eq!(bad_info.asset_url, None);
+        assert_eq!(bad_info.checksum_url, None);
+
+        let good_json = br#"{
+            "tag_name": "v0.6.0",
+            "html_url": "https://github.com/DDG667/hakimi-pet/releases/tag/v0.6.0",
+            "assets": [
+                {"name": "hakimi-pet-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/DDG667/hakimi-pet/releases/download/v0.6.0/hakimi-pet-linux-x86_64.tar.gz"},
+                {"name": "SHA256SUMS", "browser_download_url": "https://github.com/DDG667/hakimi-pet/releases/download/v0.6.0/SHA256SUMS"}
+            ]
+        }"#;
+        let good_info = parse_release_json(good_json, "linux", "x86_64").unwrap();
+        assert!(good_info.asset_url.is_some());
+        assert!(good_info.checksum_url.is_some());
+
+        // L3: checked tar block alignment overflow handling
+        assert_eq!(archive::tar_padded_size(0).unwrap(), 0);
+        assert_eq!(archive::tar_padded_size(1).unwrap(), 512);
+        assert_eq!(archive::tar_padded_size(512).unwrap(), 512);
+        assert_eq!(archive::tar_padded_size(513).unwrap(), 1024);
+        assert!(archive::tar_padded_size(u64::MAX).is_err());
+        assert!(archive::tar_padded_size((usize::MAX - 10) as u64).is_err());
     }
 }

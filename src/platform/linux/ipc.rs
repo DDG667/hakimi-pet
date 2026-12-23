@@ -489,7 +489,11 @@ pub(crate) fn autostart_enable_in(
         return Err(format!("failed to install {}: {e}", desktop_path.display()));
     }
     // Unify with any legacy systemd user unit so disabling later won't leave two sources.
-    let _ = cleanup_legacy_systemd_unit(xdg_cfg);
+    if let Err(e) = cleanup_legacy_systemd_unit(xdg_cfg) {
+        eprintln!(
+            "[hakimi-pet] warning: failed to clean up legacy systemd unit while enabling XDG autostart: {e}"
+        );
+    }
     Ok(())
 }
 

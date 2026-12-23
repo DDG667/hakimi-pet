@@ -705,26 +705,46 @@ fn memory_gen_path(scope: &str) -> std::path::PathBuf {
     dir.join(format!(".hakimi-ai-{scope}.gen"))
 }
 
-fn read_memory_gen_unlocked(scope: &str) -> u64 {
-    let gen_file = read_file_nofollow(&memory_gen_path(scope))
+#[derive(Deserialize)]
+struct MemoryFileHeader {
+    #[serde(default)]
+    schema_version: Option<u64>,
+    #[serde(default)]
+    generation: Option<u64>,
+}
+
+fn read_gen_file_unlocked(scope: &str) -> u64 {
+    read_file_nofollow(&memory_gen_path(scope))
         .ok()
         .flatten()
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    let json_gen = read_file_nofollow(&ai_memory_path(scope))
+        .unwrap_or(0)
+}
+
+fn read_memory_header_nofollow(path: &Path) -> Option<MemoryFileHeader> {
+    read_file_nofollow(path)
         .ok()
         .flatten()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("generation").and_then(Value::as_u64))
+        .and_then(|raw| serde_json::from_str::<MemoryFileHeader>(&raw).ok())
+}
+
+fn write_memory_gen_unlocked(scope: &str, next_gen: u64) -> Result<u64, String> {
+    let path = memory_gen_path(scope);
+    write_atomic_private_memory(&path, next_gen.to_string().as_bytes())?;
+    Ok(next_gen)
+}
+
+fn read_memory_gen_unlocked(scope: &str) -> u64 {
+    let gen_file = read_gen_file_unlocked(scope);
+    let json_gen = read_memory_header_nofollow(&ai_memory_path(scope))
+        .and_then(|h| h.generation)
         .unwrap_or(0);
     gen_file.max(json_gen)
 }
 
 fn bump_memory_gen_unlocked(scope: &str) -> Result<u64, String> {
     let next = read_memory_gen_unlocked(scope).wrapping_add(1);
-    let path = memory_gen_path(scope);
-    write_atomic_private_memory(&path, next.to_string().as_bytes())?;
-    Ok(next)
+    write_memory_gen_unlocked(scope, next)
 }
 
 pub fn memory_generation(scope: &str) -> u64 {
@@ -737,9 +757,9 @@ pub fn memory_generation(scope: &str) -> u64 {
     }
 }
 
-fn parse_memory_value(path: &Path, raw: &str) -> (AiMemoryStore, bool) {
-    let val: Value = match serde_json::from_str(raw) {
-        Ok(v) => v,
+fn parse_memory_typed(path: &Path, raw: &str) -> (AiMemoryStore, Option<u64>, bool) {
+    let header: MemoryFileHeader = match serde_json::from_str(raw) {
+        Ok(h) => h,
         Err(e) => {
             eprintln!(
                 "[hakimi-pet] warning: corrupted AI memory file {} ({e}); quarantining and starting fresh",
@@ -749,22 +769,23 @@ fn parse_memory_value(path: &Path, raw: &str) -> (AiMemoryStore, bool) {
             if fs::rename(path, &corrupt).is_err() {
                 let _ = fs::remove_file(path);
             }
-            return (AiMemoryStore::default(), false);
+            return (AiMemoryStore::default(), None, false);
         }
     };
-    if let Some(ver) = val.get("schema_version").and_then(Value::as_u64) {
+    if let Some(ver) = header.schema_version {
         if ver > CURRENT_MEMORY_SCHEMA_VERSION as u64 {
             eprintln!(
                 "[hakimi-pet] warning: AI memory file {} has unsupported schema_version {ver} (> {CURRENT_MEMORY_SCHEMA_VERSION}); preserving read-only",
                 path.display()
             );
-            return (AiMemoryStore::default(), true);
+            return (AiMemoryStore::default(), header.generation, true);
         }
     }
-    match serde_json::from_value::<AiMemoryStore>(val) {
+    match serde_json::from_str::<AiMemoryStore>(raw) {
         Ok(mut store) => {
             store.schema_version = CURRENT_MEMORY_SCHEMA_VERSION;
-            (store, false)
+            let json_gen = Some(store.generation);
+            (store, json_gen, false)
         }
         Err(e) => {
             eprintln!(
@@ -775,17 +796,14 @@ fn parse_memory_value(path: &Path, raw: &str) -> (AiMemoryStore, bool) {
             if fs::rename(path, &corrupt).is_err() {
                 let _ = fs::remove_file(path);
             }
-            (AiMemoryStore::default(), false)
+            (AiMemoryStore::default(), None, false)
         }
     }
 }
 
 fn file_has_future_schema(path: &Path) -> bool {
-    read_file_nofollow(path)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("schema_version").and_then(Value::as_u64))
+    read_memory_header_nofollow(path)
+        .and_then(|h| h.schema_version)
         .is_some_and(|ver| ver > CURRENT_MEMORY_SCHEMA_VERSION as u64)
 }
 
@@ -796,23 +814,25 @@ fn load_memory_store_unlocked(
     max_chars: usize,
     max_summary_chars: usize,
     compact_ratio: u8,
-) -> AiMemoryStore {
+) -> (AiMemoryStore, u64) {
     let path = ai_memory_path(scope);
     let now = unix_now_secs();
+    let gen_file = read_gen_file_unlocked(scope);
     let (raw_opt, existed) = match read_file_nofollow(&path) {
         Ok(Some(raw)) => (Some(raw), true),
         Ok(None) => (None, false),
         Err(e) => {
             eprintln!("[hakimi-pet] warning: {e}");
-            return AiMemoryStore::default();
+            return (AiMemoryStore::default(), gen_file);
         }
     };
-    let (mut store, is_future_schema) = match raw_opt {
-        Some(raw) => parse_memory_value(&path, &raw),
-        None => (AiMemoryStore::default(), false),
+    let (mut store, json_gen, is_future_schema) = match raw_opt {
+        Some(raw) => parse_memory_typed(&path, &raw),
+        None => (AiMemoryStore::default(), None, false),
     };
+    let gen = gen_file.max(json_gen.unwrap_or(0));
     if is_future_schema {
-        return AiMemoryStore::default();
+        return (AiMemoryStore::default(), gen);
     }
     compact_memory_store_with_ratio(
         &mut store,
@@ -833,7 +853,8 @@ fn load_memory_store_unlocked(
             }
         }
     }
-    store
+    store.generation = gen;
+    (store, gen)
 }
 
 fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore, gen: u64) -> Result<(), String> {
@@ -904,17 +925,14 @@ pub fn load_memory_store_with_gen(
     let Ok(_guard) = acquire_memory_lock(scope) else {
         return (AiMemoryStore::default(), 0);
     };
-    let gen = read_memory_gen_unlocked(scope);
-    let mut store = load_memory_store_unlocked(
+    load_memory_store_unlocked(
         scope,
         max_turns,
         ttl_mins,
         max_chars,
         max_summary_chars,
         compact_ratio,
-    );
-    store.generation = gen;
-    (store, gen)
+    )
 }
 
 pub fn cleanup_memory_scopes_if_disabled_or_expired(cfg: &AiConfig, scopes: &[&str]) {
@@ -924,8 +942,23 @@ pub fn cleanup_memory_scopes_if_disabled_or_expired(cfg: &AiConfig, scopes: &[&s
                 continue;
             };
             let path = ai_memory_path(scope);
-            if check_not_symlink(&path).is_err() || file_has_future_schema(&path) {
+            if check_not_symlink(&path).is_err() {
                 continue;
+            }
+            let header = read_memory_header_nofollow(&path);
+            if header
+                .as_ref()
+                .and_then(|h| h.schema_version)
+                .is_some_and(|ver| ver > CURRENT_MEMORY_SCHEMA_VERSION as u64)
+            {
+                continue;
+            }
+            let prev_gen =
+                read_gen_file_unlocked(scope).max(header.and_then(|h| h.generation).unwrap_or(0));
+            if let Err(e) = write_memory_gen_unlocked(scope, prev_gen.wrapping_add(1)) {
+                eprintln!(
+                    "[hakimi-pet] warning: failed to bump AI memory generation ({scope}): {e}"
+                );
             }
             if let Err(e) = fs::remove_file(&path) {
                 if e.kind() != std::io::ErrorKind::NotFound {
@@ -952,8 +985,36 @@ pub fn cleanup_memory_scopes_if_disabled_or_expired(cfg: &AiConfig, scopes: &[&s
     }
 }
 
-pub fn cleanup_memory_if_disabled_or_expired(cfg: &AiConfig) {
-    cleanup_memory_scopes_if_disabled_or_expired(cfg, &["ambient", "chat"]);
+pub(crate) fn sync_and_load_scope_memory(
+    cfg: &AiConfig,
+    primary_scope: &str,
+    other_scopes: &[&str],
+) -> (AiMemoryStore, u64) {
+    if !cfg.persist_context || !cfg.memory_enabled() {
+        let mut all_scopes = Vec::with_capacity(1 + other_scopes.len());
+        all_scopes.push(primary_scope);
+        all_scopes.extend_from_slice(other_scopes);
+        cleanup_memory_scopes_if_disabled_or_expired(cfg, &all_scopes);
+        return (AiMemoryStore::default(), memory_generation(primary_scope));
+    }
+    if !other_scopes.is_empty() {
+        cleanup_memory_scopes_if_disabled_or_expired(cfg, other_scopes);
+    }
+    let (max_chars, max_summary, ratio) = cfg.effective_context_limits(primary_scope);
+    load_memory_store_with_gen(
+        primary_scope,
+        cfg.effective_memory_turns(),
+        cfg.memory_ttl_mins,
+        max_chars,
+        max_summary,
+        ratio,
+    )
+}
+
+/// Cleans up expired/disabled memory scopes and loads the `"ambient"` scope in a single pass
+/// so startup and config reload never read/parse `ambient` twice.
+pub fn sync_and_load_ambient_memory(cfg: &AiConfig) -> (AiMemoryStore, u64) {
+    sync_and_load_scope_memory(cfg, "ambient", &["chat"])
 }
 
 pub fn save_memory_store_if_gen(
@@ -1042,8 +1103,7 @@ pub fn append_memory_turn_with_session(
     let Ok(_guard) = acquire_memory_lock(scope) else {
         return AiMemoryStore::default();
     };
-    let cur_gen = read_memory_gen_unlocked(scope);
-    let mut store = load_memory_store_unlocked(
+    let (mut store, cur_gen) = load_memory_store_unlocked(
         scope,
         max_turns,
         ttl_mins,
@@ -1100,11 +1160,7 @@ pub fn append_memory_turn_if_gen(
     expected_gen: u64,
 ) -> Option<AiMemoryStore> {
     let _guard = acquire_memory_lock(scope).ok()?;
-    let cur_gen = read_memory_gen_unlocked(scope);
-    if cur_gen != expected_gen {
-        return None;
-    }
-    let mut store = load_memory_store_unlocked(
+    let (mut store, cur_gen) = load_memory_store_unlocked(
         scope,
         max_turns,
         ttl_mins,
@@ -1112,6 +1168,9 @@ pub fn append_memory_turn_if_gen(
         max_summary_chars,
         compact_ratio,
     );
+    if cur_gen != expected_gen {
+        return None;
+    }
     if max_turns == 0 {
         return Some(store);
     }

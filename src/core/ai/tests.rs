@@ -736,13 +736,39 @@ fn persist_context_restart_corrupt_future_schema_clock_rollback_and_cleanup() {
     assert_eq!(reloaded.messages[0].content, "remember alpha");
     assert_eq!(reloaded.messages[1].content, "got alpha");
 
-    // 2. Disabled cleanup deletes file
+    // 2. Disabled cleanup deletes file and bumps generation (L4)
     let disabled_cfg = AiConfig {
         persist_context: false,
         ..Default::default()
     };
     cleanup_memory_scopes_if_disabled_or_expired(&disabled_cfg, &[&scope]);
     assert!(!path.exists(), "disabled persist_context must delete file");
+    assert!(
+        memory_generation(&scope) > g0,
+        "disabled cleanup must bump generation"
+    );
+    assert_eq!(save_memory_store_if_gen(&scope, &saved, g0), Ok(false));
+
+    // 2b. Single-pass sync_and_load_scope_memory loads when enabled and clears + bumps gen when disabled
+    let enabled_cfg = AiConfig {
+        persist_context: true,
+        memory_turns: 10,
+        memory_ttl_mins: 60,
+        ..Default::default()
+    };
+    let g_before_sync = memory_generation(&scope);
+    assert_eq!(
+        save_memory_store_if_gen(&scope, &saved, g_before_sync),
+        Ok(true)
+    );
+    let (synced_store, synced_gen) = sync_and_load_scope_memory(&enabled_cfg, &scope, &[]);
+    assert_eq!(synced_gen, g_before_sync);
+    assert_eq!(synced_store.messages.len(), 2);
+    assert_eq!(synced_store.generation, g_before_sync);
+    let (disabled_store, disabled_gen) = sync_and_load_scope_memory(&disabled_cfg, &scope, &[]);
+    assert!(disabled_store.messages.is_empty());
+    assert!(disabled_gen > g_before_sync);
+    assert!(!path.exists());
 
     // 3. Corrupted JSON quarantines without panic
     std::fs::write(&path, "{not valid json").unwrap();

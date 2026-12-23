@@ -1,7 +1,134 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+const STREAM_COPY_BUF_BYTES: usize = 64 * 1024;
+
+/// Holds an exclusive cross-process lock file for the duration of an update.
+pub struct UpdateLockGuard {
+    _file: File,
+}
+
+pub(crate) fn validate_update_exe_path(path: &Path) -> Result<(), String> {
+    let text = path.to_string_lossy();
+    if text.ends_with(" (deleted)") {
+        return Err(format!(
+            "current executable path is already deleted ({text}); please restart or reinstall hakimi-pet manually"
+        ));
+    }
+    Ok(())
+}
+
+/// Captures and validates the current executable path before any in-place replacement.
+pub fn resolve_current_exe_for_update() -> Result<PathBuf, String> {
+    let raw =
+        std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
+    validate_update_exe_path(&raw)?;
+    let canon =
+        fs::canonicalize(&raw).map_err(|e| format!("cannot locate current executable: {e}"))?;
+    validate_update_exe_path(&canon)?;
+    Ok(canon)
+}
+
+pub(crate) fn acquire_update_lock_at(lock_path: &Path) -> Result<UpdateLockGuard, String> {
+    if let Some(dir) = lock_path.parent() {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("failed to create update lock dir {}: {e}", dir.display()))?;
+    }
+
+    #[cfg(unix)]
+    let file = {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        match fs::symlink_metadata(lock_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "refusing to follow symlink update lock {}",
+                    lock_path.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "failed to stat update lock {}: {e}",
+                    lock_path.display()
+                ));
+            }
+        }
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(lock_path)
+            .map_err(|e| format!("failed to open update lock {}: {e}", lock_path.display()))?;
+        let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::WouldBlock {
+                return Err(
+                    "another update process is already running (另一个更新进程正在运行)"
+                        .to_string(),
+                );
+            }
+            return Err(format!(
+                "failed to lock update file {}: {err}",
+                lock_path.display()
+            ));
+        }
+        f
+    };
+
+    #[cfg(target_os = "windows")]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(lock_path)
+        {
+            Ok(f) => f,
+            Err(e)
+                if e.raw_os_error() == Some(32) || e.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                return Err(
+                    "another update process is already running (另一个更新进程正在运行)"
+                        .to_string(),
+                );
+            }
+            Err(e) => {
+                return Err(format!(
+                    "failed to open update lock {}: {e}",
+                    lock_path.display()
+                ));
+            }
+        }
+    };
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|e| format!("failed to open update lock {}: {e}", lock_path.display()))?;
+
+    Ok(UpdateLockGuard { _file: file })
+}
+
+/// Acquires a non-blocking exclusive cross-process lock for self-updates.
+pub fn acquire_update_lock() -> Result<UpdateLockGuard, String> {
+    let lock_path = crate::core::config::config_dir().join("update.lock");
+    acquire_update_lock_at(&lock_path)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplaceMode {
@@ -96,8 +223,9 @@ fn copy_to_same_dir_temp(target_exe: &Path, staged_bin: &Path) -> Result<PathBuf
         std::process::id(),
         fastrand::u32(..)
     ));
-    let bytes = fs::read(staged_bin)
-        .map_err(|e| format!("failed to read {}: {e}", staged_bin.display()))?;
+    let src_file = File::open(staged_bin)
+        .map_err(|e| format!("failed to open {}: {e}", staged_bin.display()))?;
+    let mut reader = BufReader::with_capacity(STREAM_COPY_BUF_BYTES, src_file);
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -108,7 +236,11 @@ fn copy_to_same_dir_temp(target_exe: &Path, staged_bin: &Path) -> Result<PathBuf
     let mut f = opts
         .open(&tmp)
         .map_err(|e| format!("failed to create {}: {e}", tmp.display()))?;
-    if let Err(e) = f.write_all(&bytes).and_then(|()| f.sync_all()) {
+    let copy_res = {
+        let mut writer = BufWriter::with_capacity(STREAM_COPY_BUF_BYTES, &mut f);
+        io::copy(&mut reader, &mut writer).and_then(|_| writer.flush())
+    };
+    if let Err(e) = copy_res.and_then(|()| f.sync_all()) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("failed to write {}: {e}", tmp.display()));
     }

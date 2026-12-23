@@ -78,6 +78,14 @@ fn parse_pax_path(data: &[u8]) -> Option<String> {
     None
 }
 
+pub(crate) fn tar_padded_size(size_u64: u64) -> Result<usize, String> {
+    let size =
+        usize::try_from(size_u64).map_err(|_| "tar archive entry size overflow".to_string())?;
+    size.checked_add(511)
+        .map(|n| n & !511)
+        .ok_or_else(|| "tar archive entry size overflow".to_string())
+}
+
 fn write_staged_binary(out_path: &Path, data: &[u8]) -> Result<(), String> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
@@ -124,8 +132,10 @@ pub fn extract_binary_from_tar_gz(
             break;
         }
         let typeflag = header[156];
-        let size = parse_tar_octal(&header[124..136])? as usize;
-        let padded = (size + 511) & !511;
+        let size_u64 = parse_tar_octal(&header[124..136])?;
+        let size =
+            usize::try_from(size_u64).map_err(|_| "tar archive entry size overflow".to_string())?;
+        let padded = tar_padded_size(size_u64)?;
         if pos
             .checked_add(padded)
             .is_none_or(|end| end > tar_data.len())
