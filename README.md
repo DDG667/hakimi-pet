@@ -2,19 +2,19 @@
 
 # 🐾 hakimi-pet
 
-**超轻量跨平台透明桌面宠物 · 原生 Rust 打造（Linux Wayland / Windows Win32）**
+**超轻量跨平台透明桌宠 · 原生 Rust 核心（Linux Wayland / Windows Win32 / Android）**
 
 融合 **Tokyo Night Storm + Material 3 Expressive 现代控制中心**，支持 **19 种心情 / 21 套立绘随机切换**、**180Hz 丝滑拖动**、**全栈媒体联动** 与 **Zsh / PowerShell 智能终端排错吐槽**。
 
 <p>
-  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.5.10">
-    <img src="https://img.shields.io/badge/Release-v0.5.10-7aa2f7?style=for-the-badge" alt="Release v0.5.10" />
+  <a href="https://github.com/DDG667/hakimi-pet/releases/tag/v0.6.0">
+    <img src="https://img.shields.io/badge/Release-v0.6.0-7aa2f7?style=for-the-badge" alt="Release v0.6.0" />
   </a>
   <a href="https://github.com/DDG667/hakimi-pet/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/DDG667/hakimi-pet/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/Rust-2021-bb9af7?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2021" />
-  <img src="https://img.shields.io/badge/Platform-Wayland%20%7C%20Windows-7dcfff?style=for-the-badge" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Wayland%20%7C%20Windows%20%7C%20Android-7dcfff?style=for-the-badge" alt="Platform" />
   <img src="https://img.shields.io/badge/i18n-简体%20%7C%20繁體%20%7C%20EN%20%7C%20日本語-9ece6a?style=for-the-badge" alt="i18n" />
 </p>
 
@@ -87,7 +87,7 @@
   </tr>
 </table>
 
-> **自定义扩充随机动作**：只要在可执行文件同级或仓库 `sprites/` 目录放入 `<mood>.png` 或 `<mood>_2.png`…`<mood>_8.png`（如 `wink_2.png`、`love_2.png`），重启后即可热覆盖原图或自动加入该心情的随机变体池。
+> **自定义人设与图包**：内置默认哈基米位于 `packs/hakimi/` 并编译期嵌入二进制；外部图包放入 `<config_dir>/packs/<id>/` 即可局部覆盖立绘、台词与 AI 人设（缺失项自动回退内置默认包），详见 [docs/CUSTOM_PACKS.md](docs/CUSTOM_PACKS.md)。
 
 ---
 
@@ -127,6 +127,26 @@ cargo build --release
 install -Dm755 target/release/hakimi-pet ~/.local/bin/hakimi-pet
 hakimi-pet start
 ```
+
+### Android 客户端（`dev.cplus.hakimi.pet`）
+
+Android 端采用 **Rust `cdylib` (`libhakimi_pet.so`) + Kotlin / Jetpack Compose 薄壳**，复用同一套状态机、AI 对话、记忆隔离与图包校验核心：
+
+- **安装**：从 [GitHub Releases](https://github.com/DDG667/hakimi-pet/releases/latest) 下载 `hakimi-pet-android-arm64-v8a.apk` 并安装（Android 8.0+ / `arm64-v8a`）。
+- **权限说明**：
+  - `SYSTEM_ALERT_WINDOW`（悬浮窗）：用于在其他应用上方显示桌宠，应用内提供一键跳转系统授权。
+  - `FOREGROUND_SERVICE_SPECIAL_USE` + `POST_NOTIFICATIONS`：前台服务常驻通知，含快捷隐身/唤醒与停止按钮。
+  - `RECEIVE_BOOT_COMPLETED`：可选开机自启（仅在用户开启且已授权悬浮窗时拉起）。
+  - `REQUEST_INSTALL_PACKAGES`：可选应用内检查 GitHub Release 并通过 `FileProvider` 拉起系统安装器更新 APK（校验 SHA-256，不走二进制自替换；构建时传 `-PdisableSelfUpdate` 可关闭）。
+- **外部图包导入**：在 **Packs** 标签页选择 `.zip` 图包即可自动校验（防 zip-slip / 路径穿越 / 符号链接 / PNG 尺寸限制）并导入 `<filesDir>/packs/<id>/`。
+- **本地构建**：
+
+```bash
+cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --lib
+cd android && ./gradlew assembleDebug
+```
+
+> 说明：Android 端不包含终端 hook、MPRIS/SMTC 与硬件温度监控，专注悬浮宠、拖拽/戳一戳、AI 对话与自定义图包。
 
 ### Niri 快捷键（可选）
 
@@ -214,6 +234,9 @@ hakimi-pet say "台词内容" sparkle 6
 hakimi-pet stealth [on|off|toggle]
 hakimi-pet pomodoro [start|stop|toggle|status] [分钟数]
 hakimi-pet autostart [enable|disable|status]
+hakimi-pet pack list [--json]
+hakimi-pet pack use <id>
+hakimi-pet pack validate <path>
 hakimi-pet update
 hakimi-pet config [show|path|reset|reload|scale <0.6..1.8>|lang <zh-CN|zh-TW|en|ja|auto>]
 hakimi-pet config ai [status|on|off|providers|provider <id>|format <auto|openai|openai-responses|anthropic|gemini|ollama>|model <name>|url <base_url>|key <key>|memory [status|<0..500|unlimited>|turns <0..500|unlimited>|context <4000..512000>|summary <400..32000>|ratio <50..100>|ttl <mins>|clear [chat|ambient|all]]|test]
@@ -283,12 +306,15 @@ react_to_late_night = true              # 允许深夜关怀触发 AI
 hakimi-pet/
 ├── src/
 │   ├── cli/         # CLI 子命令拆分 (config_cmd.rs / ai_cmd.rs) 与管道 stdin 处理
-│   ├── core/        # 状态机 (pet/)、AI 接口与记忆 (ai/)、自动更新 (update/)、配置 (config.rs)、i18n、IPC 协议、19 种心情与台词
+│   ├── core/        # 状态机 (pet/)、图包系统 (packs/)、AI 接口与记忆 (ai/)、自动更新 (update/)、配置 (config.rs)、i18n、IPC 协议、19 种心情与台词
 │   ├── render/      # tiny-skia + 精简 cosmic-text 渲染器 (text/)、懒加载立绘缓存、Tokyo Night M3 卡片
 │   └── platform/
 │       ├── linux/   # Wayland Layer-Shell (Niri/Hyprland/Sway)、MPRIS + PipeWire/Pulse、NVML/hwmon、XDG 自启
-│       └── windows/ # Win32 UpdateLayeredWindow、系统托盘、SMTC + WASAPI、Named Pipe、注册表自启
-├── sprites/         # 20 套内嵌透明立绘 PNG
+│       ├── windows/ # Win32 UpdateLayeredWindow、系统托盘、SMTC + WASAPI、Named Pipe、注册表自启
+│       └── android/ # Android JNI 桥接 (cdylib) 与无桌面依赖状态封装
+├── android/         # Kotlin + Jetpack Compose 悬浮窗壳层 (dev.cplus.hakimi.pet)
+├── packs/hakimi/    # 内置默认人设、台词表与 21 套透明立绘 PNG（编译期嵌入）
+├── docs/            # CUSTOM_PACKS.md 自定义人设与图包规范
 ├── zsh/             # Zsh 终端翻车嘲讽 & 长耗时提醒钩子
 ├── powershell/      # Windows PowerShell 终端联动钩子
 └── scripts/         # 立绘批处理与抠图合成脚本 (generate_sprites.py)

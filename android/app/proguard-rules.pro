@@ -1,0 +1,1 @@
+-keep class dev.cplus.hakimi.pet.core.HakimiNative { *; }

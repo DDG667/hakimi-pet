@@ -4,3 +4,13 @@ __pycache__/
 .DS_Store
 assets/raw/
 /target/
+
+# Android build outputs & local signing secrets
+*.jks
+*.keystore
+android/local.properties
+android/keystore.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/

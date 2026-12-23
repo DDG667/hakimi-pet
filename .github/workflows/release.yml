@@ -84,8 +84,58 @@ jobs:
           name: sha256-windows
           path: hakimi-pet-windows-x86_64.zip.sha256
 
+  android:
+    needs: ensure-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: taiki-e/install-action@cargo-ndk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build Rust cdylib (arm64-v8a)
+        run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --lib
+      - name: Build Android APK (signed if secrets configured)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ] && [ -n "${KEYSTORE_PASSWORD}" ] && [ -n "${KEY_ALIAS}" ] && [ -n "${KEY_PASSWORD}" ]; then
+            KS_PATH="${RUNNER_TEMP}/android-release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KS_PATH}"
+            export ANDROID_KEYSTORE_PATH="${KS_PATH}"
+            (cd android && ./gradlew --no-daemon assembleRelease)
+            rm -f "${KS_PATH}"
+            cp android/app/build/outputs/apk/release/app-release.apk hakimi-pet-android-arm64-v8a.apk
+            sha256sum hakimi-pet-android-arm64-v8a.apk > hakimi-pet-android-arm64-v8a.apk.sha256
+            echo "SIGNED_APK=true" >> "${GITHUB_ENV}"
+            for i in 1 2 3 4 5; do
+              if gh release upload "${GITHUB_REF_NAME}" hakimi-pet-android-arm64-v8a.apk hakimi-pet-android-arm64-v8a.apk.sha256 --repo "${GITHUB_REPOSITORY}" --clobber; then
+                exit 0
+              fi
+              sleep 5
+            done
+            exit 1
+          else
+            echo "::notice::Android signing secrets not configured; running unsigned assembleDebug verification only."
+            (cd android && ./gradlew --no-daemon assembleDebug)
+            echo "SIGNED_APK=false" >> "${GITHUB_ENV}"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: env.SIGNED_APK == 'true'
+        with:
+          name: sha256-android
+          path: hakimi-pet-android-arm64-v8a.apk.sha256
+
   checksums:
-    needs: [linux, windows]
+    needs: [linux, windows, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -95,7 +145,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cat checksums/sha256-linux/hakimi-pet-linux-x86_64.tar.gz.sha256 checksums/sha256-windows/hakimi-pet-windows-x86_64.zip.sha256 > SHA256SUMS
+          find checksums -name '*.sha256' -type f | sort | xargs cat > SHA256SUMS
           for i in 1 2 3 4 5; do
             if gh release upload "${GITHUB_REF_NAME}" SHA256SUMS --repo "${GITHUB_REPOSITORY}" --clobber; then
               exit 0

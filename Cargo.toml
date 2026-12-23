@@ -1,14 +1,15 @@
 [package]
 name = "hakimi-pet"
-version = "0.5.10"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.88"
 license = "LGPL-3.0-or-later"
-description = "Lightweight cross-platform desktop pet for Wayland (Niri/Layer-Shell) and Windows"
+description = "Lightweight cross-platform floating pet for Wayland (Niri/Layer-Shell), Windows, and Android"
 
 [lib]
 name = "hakimi_pet"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -25,6 +26,9 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "gzip", 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }

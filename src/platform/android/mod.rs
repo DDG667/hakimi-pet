@@ -1,3 +1,7 @@
+pub mod bridge;
+#[cfg(target_os = "android")]
+mod jni_exports;
+
 use crate::core::ipc::IpcRequest;
 use std::path::Path;
 
