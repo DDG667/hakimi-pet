@@ -6,6 +6,10 @@ rust-version = "1.88"
 license = "LGPL-3.0-or-later"
 description = "Lightweight cross-platform desktop pet for Wayland (Niri/Layer-Shell) and Windows"
 
+[lib]
+name = "hakimi_pet"
+path = "src/lib.rs"
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +23,9 @@ fastrand = "2"
 flate2 = "1"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip", "json", "proxy-from-env", "socks-proxy"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }
 wayland-client = "0.31"
@@ -27,7 +34,6 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 calloop = { version = "0.13", features = ["signals"] }
 calloop-wayland-source = "0.3"
 zbus = "5"
-libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = [

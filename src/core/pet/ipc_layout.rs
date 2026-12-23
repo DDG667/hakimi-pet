@@ -27,7 +27,7 @@ impl PetState {
                 self.config = crate::core::config::load_config();
                 self.roast_disabled = crate::core::config::is_roast_disabled();
                 if !self.config.hw_monitor {
-                    self.hw_status = crate::platform::HwStatus::default();
+                    self.hw_status = crate::core::status::HwStatus::default();
                 }
                 self.cancel_pending_ai();
                 self.compact_ambient_state();

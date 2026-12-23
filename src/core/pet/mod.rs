@@ -12,8 +12,8 @@ use crate::core::i18n::{
 };
 use crate::core::ipc::FailedCmdContext;
 use crate::core::mood::{BubbleStyle, Mood};
+use crate::core::status::{HwStatus, TrackInfo};
 use crate::core::update::UpdateStatus;
-use crate::platform::{HwStatus, TrackInfo};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

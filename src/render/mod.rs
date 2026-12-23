@@ -24,15 +24,12 @@ pub struct Renderer {
     canvas: Pixmap,
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn release_heap_to_os() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::malloc_trim(0);
     }
 }
-
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-pub fn release_heap_to_os() {}
 
 impl Renderer {
     #[cfg(test)]
@@ -316,6 +313,13 @@ impl Renderer {
         }
 
         self.canvas.data()
+    }
+}
+
+#[cfg(test)]
+impl Default for Renderer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

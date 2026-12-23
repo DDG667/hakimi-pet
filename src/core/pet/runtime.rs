@@ -8,7 +8,7 @@ use crate::core::i18n::{
     msg_gpu_hot, msg_late_night, msg_now_playing, msg_pomo_done, msg_ram_high,
 };
 use crate::core::mood::{Mood, AWAKE_IDLE_MOODS};
-use crate::platform::{HwStatus, TrackInfo};
+use crate::core::status::{HwStatus, TrackInfo};
 use std::time::{Duration, Instant};
 
 impl PetState {

@@ -1,11 +1,14 @@
 mod ai_settings;
 mod bubble;
 mod dialog;
+mod fonts;
 mod markdown;
 mod menu;
 mod primitives;
 #[cfg(test)]
 mod tests;
+
+pub use fonts::{font_config, init_font_config, try_load_font_system, FontConfig, FontSource};
 
 use crate::core::config::AppConfig;
 use crate::core::i18n::Language;
@@ -13,14 +16,14 @@ use crate::core::mood::BubbleStyle;
 use crate::core::pet::{
     AiDialogAction, AiDialogState, AiDialogTurn, MenuAction, MenuPage, Rect, SliderKind,
 };
+use crate::core::status::HwStatus;
 use crate::core::update::UpdateStatus;
-use crate::platform::HwStatus;
 use crate::render::theme;
 use ai_settings::{ai_react_mask, key_src_code};
 use bubble::clip_bubble_text;
 use cosmic_text::{
-    fontdb, Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping,
-    Style as CtStyle, SwashCache, Weight, Wrap,
+    Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, Style as CtStyle,
+    SwashCache, Weight, Wrap,
 };
 use markdown::{parse_inline_markdown, MdSpanKind};
 use menu::format_status_pill;
@@ -156,83 +159,6 @@ pub struct MenuRenderInput<'a> {
     pub update_status: &'a UpdateStatus,
 }
 
-fn load_essential_font_system(lang: Language) -> FontSystem {
-    let mut db = fontdb::Database::new();
-    let mut has_latin = false;
-    let mut has_cjk = false;
-
-    #[cfg(not(target_os = "windows"))]
-    let (latin_candidates, cjk_candidates, emoji_candidates): (&[&str], &[&str], &[&str]) = (
-        &[
-            "/usr/share/fonts/noto/NotoSans-Medium.ttf",
-            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-        ],
-        &[
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
-        ],
-        &[
-            "/usr/share/fonts/noto/NotoColorEmoji.ttf",
-            "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
-        ],
-    );
-
-    #[cfg(target_os = "windows")]
-    let (latin_candidates, cjk_candidates, emoji_candidates): (&[&str], &[&str], &[&str]) = (
-        &[
-            r"C:\Windows\Fonts\segoeui.ttf",
-            r"C:\Windows\Fonts\segoeuib.ttf",
-        ],
-        &[
-            r"C:\Windows\Fonts\msyh.ttc",
-            r"C:\Windows\Fonts\msyhbd.ttc",
-            r"C:\Windows\Fonts\YuGothM.ttc",
-            r"C:\Windows\Fonts\meiryo.ttc",
-        ],
-        &[r"C:\Windows\Fonts\seguiemj.ttf"],
-    );
-
-    for path in latin_candidates {
-        if std::path::Path::new(path).exists() && db.load_font_file(path).is_ok() {
-            has_latin = true;
-        }
-    }
-    for path in cjk_candidates {
-        if std::path::Path::new(path).exists() && db.load_font_file(path).is_ok() {
-            has_cjk = true;
-        }
-    }
-    for path in emoji_candidates {
-        if std::path::Path::new(path).exists() {
-            let _ = db.load_font_file(path);
-        }
-    }
-
-    if !has_latin || !has_cjk {
-        db.load_system_fonts();
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    if has_latin {
-        db.set_sans_serif_family("Noto Sans");
-    }
-    #[cfg(target_os = "windows")]
-    if has_cjk {
-        db.set_sans_serif_family(match lang {
-            Language::Ja => "Yu Gothic",
-            _ => "Microsoft YaHei",
-        });
-    }
-
-    FontSystem::new_with_locale_and_db(lang.code().to_string(), db)
-}
-
 pub struct TextRenderer {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -246,7 +172,7 @@ pub struct TextRenderer {
 impl TextRenderer {
     pub fn new_with_lang(lang: Language) -> Self {
         Self {
-            font_system: load_essential_font_system(lang),
+            font_system: fonts::load_essential_font_system(lang),
             swash_cache: SwashCache::new(),
             bubble_cache: HashMap::new(),
             menu_cache: HashMap::new(),
@@ -254,6 +180,18 @@ impl TextRenderer {
             dialog_cache: HashMap::new(),
             last_dialog_key: None,
         }
+    }
+
+    pub fn new_with_fonts(lang: Language, config: &FontConfig) -> Result<Self, String> {
+        Ok(Self {
+            font_system: fonts::try_load_font_system(lang, config)?,
+            swash_cache: SwashCache::new(),
+            bubble_cache: HashMap::new(),
+            menu_cache: HashMap::new(),
+            last_menu_key: None,
+            dialog_cache: HashMap::new(),
+            last_dialog_key: None,
+        })
     }
 
     pub fn trim_unused_caches(

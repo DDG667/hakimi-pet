@@ -996,7 +996,83 @@ impl Default for SavedPos {
     }
 }
 
+static CONFIG_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+static STATE_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+fn set_dir_override(cell: &OnceLock<PathBuf>, path: PathBuf) -> Result<(), PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(path);
+    }
+    if let Some(existing) = cell.get() {
+        return if existing == &path { Ok(()) } else { Err(path) };
+    }
+    cell.set(path)
+}
+
+/// Inject an explicit configuration directory (e.g. Android `Context.filesDir`).
+pub fn init_config_dir(path: PathBuf) -> Result<(), PathBuf> {
+    set_dir_override(&CONFIG_DIR_OVERRIDE, path)
+}
+
+/// Inject an explicit state/data directory (defaults to injected `config_dir` when set).
+pub fn init_state_dir(path: PathBuf) -> Result<(), PathBuf> {
+    set_dir_override(&STATE_DIR_OVERRIDE, path)
+}
+
+#[cfg(any(all(unix, not(target_os = "android")), test))]
+fn resolve_state_dir_with(
+    injected: Option<&PathBuf>,
+    xdg_state_home: Option<&str>,
+    home: Option<&str>,
+    fallback: PathBuf,
+) -> PathBuf {
+    if let Some(dir) = injected {
+        return dir.clone();
+    }
+    if let Some(xdg) = xdg_state_home {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg);
+        }
+    }
+    if let Some(home) = home {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".local").join("state");
+        }
+    }
+    fallback
+}
+
+#[cfg(any(all(unix, not(target_os = "android")), test))]
+fn resolve_config_dir_with(
+    injected: Option<&PathBuf>,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+    fallback: PathBuf,
+) -> PathBuf {
+    if let Some(dir) = injected {
+        return dir.clone();
+    }
+    if let Some(xdg) = xdg_config_home {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("hakimi-pet");
+        }
+    }
+    if let Some(home) = home {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".config").join("hakimi-pet");
+        }
+    }
+    fallback
+}
+
 pub fn state_dir() -> PathBuf {
+    if let Some(dir) = STATE_DIR_OVERRIDE
+        .get()
+        .or_else(|| CONFIG_DIR_OVERRIDE.get())
+    {
+        return dir.clone();
+    }
+
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -1008,35 +1084,57 @@ pub fn state_dir() -> PathBuf {
                 .join("Local")
                 .join("hakimi-pet");
         }
-        PathBuf::from(".")
+        std::env::temp_dir().join("hakimi-pet")
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
     {
-        if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
-            if !xdg.trim().is_empty() {
-                return PathBuf::from(xdg);
-            }
-        }
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        PathBuf::from(home).join(".local").join("state")
+        std::env::temp_dir().join("hakimi-pet")
+    }
+
+    #[cfg(all(unix, not(target_os = "android")))]
+    {
+        let xdg = std::env::var("XDG_STATE_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        resolve_state_dir_with(None, xdg.as_deref(), home.as_deref(), std::env::temp_dir())
+    }
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        std::env::temp_dir().join("hakimi-pet")
     }
 }
 
 pub fn config_dir() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR_OVERRIDE.get() {
+        return dir.clone();
+    }
+
     #[cfg(target_os = "windows")]
     {
         state_dir()
     }
-    #[cfg(not(target_os = "windows"))]
+
+    #[cfg(target_os = "android")]
     {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.trim().is_empty() {
-                return PathBuf::from(xdg).join("hakimi-pet");
-            }
-        }
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        PathBuf::from(home).join(".config").join("hakimi-pet")
+        std::env::temp_dir().join("hakimi-pet")
+    }
+
+    #[cfg(all(unix, not(target_os = "android")))]
+    {
+        let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        resolve_config_dir_with(
+            None,
+            xdg.as_deref(),
+            home.as_deref(),
+            std::env::temp_dir().join("hakimi-pet"),
+        )
+    }
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        std::env::temp_dir().join("hakimi-pet")
     }
 }
 
@@ -1504,20 +1602,27 @@ pub fn ai_diagnose_hint_seen_path() -> PathBuf {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(unix)]
 fn current_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(unix)]
 fn runtime_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        let path = PathBuf::from(dir);
-        if !path.as_os_str().is_empty() && path.is_dir() {
-            return path;
-        }
+    #[cfg(target_os = "android")]
+    {
+        config_dir()
     }
-    PathBuf::from("/tmp")
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let path = PathBuf::from(dir);
+            if !path.as_os_str().is_empty() && path.is_dir() {
+                return path;
+            }
+        }
+        std::env::temp_dir()
+    }
 }
 
 #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -1526,9 +1631,13 @@ pub fn pid_path() -> PathBuf {
     {
         state_dir().join("hakimi_pet.pid")
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     {
         runtime_dir().join(format!("hakimi_pet_{}.pid", current_uid()))
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        state_dir().join("hakimi_pet.pid")
     }
 }
 
@@ -1545,9 +1654,13 @@ pub fn sock_path() -> PathBuf {
         let suffix = if user.is_empty() { "user" } else { &user };
         PathBuf::from(format!(r"\\.\pipe\hakimi_pet_{suffix}"))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     {
         runtime_dir().join(format!("hakimi_pet_{}.sock", current_uid()))
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        state_dir().join("hakimi_pet.sock")
     }
 }
 
@@ -1557,9 +1670,13 @@ pub fn log_path() -> PathBuf {
     {
         state_dir().join("hakimi-pet.log")
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     {
         runtime_dir().join(format!("hakimi_pet_{}.log", current_uid()))
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        state_dir().join("hakimi-pet.log")
     }
 }
 
@@ -1633,7 +1750,7 @@ pub fn toggle_roast_disabled() -> bool {
 }
 
 pub fn local_hour_minute() -> (u32, u32) {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -1652,10 +1769,15 @@ pub fn local_hour_minute() -> (u32, u32) {
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
         (st.wHour as u32, st.wMinute as u32)
     }
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        (12, 0)
+    }
 }
 
 pub fn local_date_key() -> u32 {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -1673,6 +1795,11 @@ pub fn local_date_key() -> u32 {
         let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
         (st.wYear as u32) * 10_000 + (st.wMonth as u32) * 100 + (st.wDay as u32)
+    }
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        0
     }
 }
 
@@ -1988,5 +2115,69 @@ mod tests {
         assert!(format_insecure_http_key_warning(&ai).is_none());
         ai.base_url = "http://[::1]:11434/v1".to_string();
         assert!(format_insecure_http_key_warning(&ai).is_none());
+    }
+
+    #[test]
+    fn dir_override_rejects_empty_is_idempotent_and_rejects_conflict() {
+        let cell: OnceLock<PathBuf> = OnceLock::new();
+        assert!(set_dir_override(&cell, PathBuf::new()).is_err());
+
+        let first = PathBuf::from("/data/user/0/hakimi/files");
+        assert!(set_dir_override(&cell, first.clone()).is_ok());
+        assert!(set_dir_override(&cell, first.clone()).is_ok());
+
+        let other = PathBuf::from("/data/user/0/other/files");
+        assert_eq!(set_dir_override(&cell, other.clone()), Err(other));
+        assert_eq!(cell.get(), Some(&first));
+    }
+
+    #[test]
+    fn resolve_dirs_respects_priority_order() {
+        let injected = PathBuf::from("/injected");
+        let fallback = PathBuf::from("/fallback");
+
+        assert_eq!(
+            resolve_config_dir_with(
+                Some(&injected),
+                Some("/xdg"),
+                Some("/home/u"),
+                fallback.clone()
+            ),
+            injected
+        );
+        assert_eq!(
+            resolve_config_dir_with(None, Some("/xdg"), Some("/home/u"), fallback.clone()),
+            PathBuf::from("/xdg/hakimi-pet")
+        );
+        assert_eq!(
+            resolve_config_dir_with(None, Some("   "), Some("/home/u"), fallback.clone()),
+            PathBuf::from("/home/u/.config/hakimi-pet")
+        );
+        assert_eq!(
+            resolve_config_dir_with(None, None, None, fallback.clone()),
+            fallback
+        );
+
+        assert_eq!(
+            resolve_state_dir_with(
+                Some(&injected),
+                Some("/xdg-state"),
+                Some("/home/u"),
+                fallback.clone()
+            ),
+            injected
+        );
+        assert_eq!(
+            resolve_state_dir_with(None, Some("/xdg-state"), Some("/home/u"), fallback.clone()),
+            PathBuf::from("/xdg-state")
+        );
+        assert_eq!(
+            resolve_state_dir_with(None, None, Some("/home/u"), fallback.clone()),
+            PathBuf::from("/home/u/.local/state")
+        );
+        assert_eq!(
+            resolve_state_dir_with(None, Some(""), Some(""), fallback.clone()),
+            fallback
+        );
     }
 }

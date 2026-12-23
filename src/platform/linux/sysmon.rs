@@ -133,6 +133,12 @@ impl LinuxSysMon {
     }
 }
 
+impl Default for LinuxSysMon {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn read_ram_pct() -> Option<u8> {
     let content = fs::read_to_string("/proc/meminfo").ok()?;
     let mut total: u64 = 0;

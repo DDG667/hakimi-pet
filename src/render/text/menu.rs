@@ -5,8 +5,8 @@ use super::primitives::{
 use super::{CachedGraphic, CachedMenu, MenuHitTarget, MenuRenderInput, TextRenderer, SHADOW_PAD};
 use crate::core::i18n::{format_about_update_status, format_pomo_tile_sub, ui_strings, Language};
 use crate::core::pet::{MenuAction, SliderKind};
+use crate::core::status::HwStatus;
 use crate::core::update::{UpdateStatus, APP_AUTHOR, APP_REPO_SHORT, APP_VERSION};
-use crate::platform::HwStatus;
 use crate::render::theme::{self, col};
 use cosmic_text::Weight;
 use tiny_skia::{Color, Pixmap};

@@ -1,7 +1,7 @@
 use crate::core::config::AppConfig;
 use crate::core::i18n::{pick_localized_quip, Language};
 use crate::core::mood::Mood;
-use crate::platform::{HwStatus, TrackInfo};
+use crate::core::status::{HwStatus, TrackInfo};
 
 pub fn pick_short_click_quip(
     hw: &HwStatus,

@@ -725,7 +725,7 @@ impl PetState {
             MenuAction::ToggleHwMonitor => {
                 self.config.hw_monitor = !self.config.hw_monitor;
                 if !self.config.hw_monitor {
-                    self.hw_status = crate::platform::HwStatus::default();
+                    self.hw_status = crate::core::status::HwStatus::default();
                 }
                 return StateOutcome {
                     needs_redraw: true,

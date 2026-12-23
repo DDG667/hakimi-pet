@@ -1,7 +1,6 @@
 mod cli;
-mod core;
-mod platform;
-mod render;
+
+use hakimi_pet::{core, platform};
 
 use crate::cli::ai_cmd::{cmd_ask, cmd_diagnose, DiagnoseArgs};
 use crate::cli::config_cmd::cmd_config;

@@ -4,8 +4,8 @@ use crate::core::config::AppConfig;
 use crate::core::i18n::msg_bubble_ask_ai_hint;
 use crate::core::ipc::IpcRequest;
 use crate::core::mood::Mood;
+use crate::core::status::{HwStatus, TrackInfo};
 use crate::core::update::{UpdateStatus, APP_REPO_URL};
-use crate::platform::TrackInfo;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -1005,7 +1005,7 @@ fn hw_settings_page_sliders_toggles_and_reset_work() {
     pet.execute_menu_action(MenuAction::ToggleHwRamAlert);
     assert!(!pet.config.hw_gpu_alert);
     assert!(!pet.config.hw_ram_alert);
-    let suppressed = pet.on_hw_updated(crate::platform::HwStatus {
+    let suppressed = pet.on_hw_updated(HwStatus {
         gpu_temp: Some(110),
         cpu_temp: Some(90),
         ram_pct: Some(99),

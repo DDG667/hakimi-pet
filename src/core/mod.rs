@@ -5,4 +5,5 @@ pub mod ipc;
 pub mod mood;
 pub mod pet;
 pub mod quips;
+pub mod status;
 pub mod update;
