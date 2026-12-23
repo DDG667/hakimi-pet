@@ -49,12 +49,11 @@ class PetOverlayView(
     }
     private val bubbleTailPath = Path()
 
-    // Proportions match PC desktop (src/render/text/bubble.rs):
-    // PC font_size=13.5 / avatar=136 (0.0993), max_text_w=248 / 136 (1.82x).
-    // Android uses dp (not sp) so system font scaling cannot bloat the pet bubble.
+    // Proportions calibrated for mobile viewing (~midpoint of 12.8dp and 15.5dp).
+    // Uses dp so system font scaling cannot bloat the pet bubble unexpectedly.
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(230, 236, 255) // #e6ecff
-        textSize = 12.8f * density // 12.8 / 128 = 0.100
+        textSize = 14.3f * density
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
@@ -84,8 +83,8 @@ class PetOverlayView(
 
     fun computeWindowSizePx(scale: Float): Pair<Int, Int> {
         val avatarPx = (128f * scale.coerceIn(0.6f, 1.8f) * density).toInt()
-        val widthPx = maxOf(avatarPx + (32 * density).toInt(), (268 * density).toInt())
-        val heightPx = avatarPx + (120 * density).toInt()
+        val widthPx = maxOf(avatarPx + (36 * density).toInt(), (280 * density).toInt())
+        val heightPx = avatarPx + (132 * density).toInt()
         return widthPx to heightPx
     }
 
@@ -110,18 +109,18 @@ class PetOverlayView(
         val bubbleText = snap.bubbleText
         if (!snap.stealth && !bubbleText.isNullOrBlank() && snap.bubbleAlpha > 0.02f) {
             val fade = snap.bubbleAlpha.coerceIn(0f, 1f)
-            val padH = 13f * density
-            val padV = 9f * density
+            val padH = 14f * density
+            val padV = 9.5f * density
             val tailH = 7.5f * density
             val tailHalfW = 6.5f * density
             val maxTextW = minOf(
-                (232f * density).toInt(),
+                (244f * density).toInt(),
                 (w - padH * 2 - 12f * density).toInt(),
             ).coerceAtLeast(80)
 
             val layout = StaticLayout.Builder.obtain(bubbleText, 0, bubbleText.length, textPaint, maxTextW)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setLineSpacing(2.5f * density, 1.12f)
+                .setLineSpacing(2.5f * density, 1.14f)
                 .setMaxLines(4)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .build()
