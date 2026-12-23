@@ -1,6 +1,6 @@
 use super::protocol::pick_first_str;
 use super::{AiReply, AiTrigger};
-use crate::core::config::{ai_memory_path, AiConfig};
+use crate::core::config::{ai_memory_path, ai_memory_path_for_pack, AiConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -1234,6 +1234,39 @@ pub fn clear_memory(scope: &str) {
 pub fn clear_all_memory() {
     clear_memory("ambient");
     clear_memory("chat");
+}
+
+pub fn clear_memory_for_pack(pack_id: &str) {
+    let _in_proc = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+    for scope in ["ambient", "chat"] {
+        let path = ai_memory_path_for_pack(pack_id, scope);
+        if let Some(dir) = path.parent() {
+            if dir.exists() {
+                let gen_path = dir.join(format!(".hakimi-ai-{scope}.gen"));
+                let gen_file = read_file_nofollow(&gen_path)
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let json_gen = read_memory_header_nofollow(&path)
+                    .and_then(|h| h.generation)
+                    .unwrap_or(0);
+                let next_gen = gen_file.max(json_gen).wrapping_add(1);
+                if write_atomic_private_memory(&gen_path, next_gen.to_string().as_bytes()).is_err()
+                {
+                    let _ = fs::remove_file(&gen_path);
+                }
+            }
+        }
+        if let Err(e) = fs::remove_file(&path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "[hakimi-pet] warning: failed to remove {}: {e}",
+                    path.display()
+                );
+            }
+        }
+    }
 }
 pub fn format_ambient_reply_memory(reply: &AiReply) -> String {
     json!({

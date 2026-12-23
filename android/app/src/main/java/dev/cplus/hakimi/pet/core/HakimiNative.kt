@@ -70,6 +70,7 @@ data class ProviderPreset(
 data class PetConfigSnapshot(
     val version: String,
     val activePack: String,
+    val packRevision: Long,
     val aiConfigured: Boolean,
     val language: String,
     val scale: Float,
@@ -108,22 +109,26 @@ object HakimiNative {
     @Volatile
     private var initialized = false
 
-    private val spriteCache = object : LruCache<String, Bitmap>(24) {}
+    private const val SPRITE_CACHE_MAX_BYTES = 12 * 1024 * 1024
 
-    private external fun nativeInit(configDir: String, activePackId: String?): String
-    private external fun nativeOnPointerEvent(kind: Int, x: Float, y: Float): String
-    private external fun nativeTick(dtMs: Long): String
-    private external fun nativeGetSpritePng(mood: String, variantIndex: Int): ByteArray
-    private external fun nativeSendUserMessage(text: String): String
-    private external fun nativePollReply(): String
-    private external fun nativeTestAiConnection(): String
-    private external fun nativeListPacks(): String
-    private external fun nativeSelectPack(packId: String): String
-    private external fun nativeValidatePack(path: String): String
-    private external fun nativeResetMemory(packId: String?): String
-    private external fun nativeGetConfig(): String
-    private external fun nativeUpdateConfig(patchJson: String): String
-    private external fun nativeGetProviders(): String
+    private val spriteCache = object : LruCache<String, Bitmap>(SPRITE_CACHE_MAX_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }
+
+    private external fun nativeInit(configDir: String, activePackId: String?): String?
+    private external fun nativeOnPointerEvent(kind: Int, x: Float, y: Float): String?
+    private external fun nativeTick(dtMs: Long): String?
+    private external fun nativeGetSpritePng(mood: String, variantIndex: Int): ByteArray?
+    private external fun nativeSendUserMessage(text: String): String?
+    private external fun nativePollReply(): String?
+    private external fun nativeTestAiConnection(): String?
+    private external fun nativeListPacks(): String?
+    private external fun nativeSelectPack(packId: String): String?
+    private external fun nativeValidatePack(path: String): String?
+    private external fun nativeResetMemory(packId: String?): String?
+    private external fun nativeGetConfig(): String?
+    private external fun nativeUpdateConfig(patchJson: String): String?
+    private external fun nativeGetProviders(): String?
 
     @Synchronized
     fun ensureInitialized(context: Context): FrameSnapshot {
@@ -141,11 +146,19 @@ object HakimiNative {
     fun tick(dtMs: Long): FrameSnapshot =
         parseSnapshot(nativeTick(dtMs))
 
-    fun getSpriteBitmap(snapshot: FrameSnapshot): Bitmap? {
-        val key = snapshot.spriteKey
+    fun getSpriteBitmap(snapshot: FrameSnapshot): Bitmap? =
+        getSpriteBitmapForMood(snapshot.packId, snapshot.packRevision, snapshot.mood, snapshot.variantIndex)
+
+    fun getSpriteBitmapForMood(
+        packId: String,
+        packRevision: Long,
+        mood: String,
+        variantIndex: Int = 0,
+    ): Bitmap? {
+        val key = "$packId:$packRevision:$mood:$variantIndex"
         spriteCache.get(key)?.let { return it }
-        val bytes = nativeGetSpritePng(snapshot.mood, snapshot.variantIndex)
-        if (bytes.isEmpty()) return null
+        val bytes = nativeGetSpritePng(mood, variantIndex)
+        if (bytes == null || bytes.isEmpty()) return null
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
         spriteCache.put(key, bmp)
         return bmp
@@ -155,8 +168,14 @@ object HakimiNative {
         spriteCache.evictAll()
     }
 
+    private fun parseJsonObject(raw: String?): JSONObject? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching { JSONObject(raw) }.getOrNull()
+    }
+
     fun sendUserMessage(text: String): Result<Long> {
-        val obj = JSONObject(nativeSendUserMessage(text))
+        val obj = parseJsonObject(nativeSendUserMessage(text))
+            ?: return Result.failure(IllegalStateException("Empty or invalid native response"))
         return if (obj.optBoolean("ok", false)) {
             Result.success(obj.optLong("id", 0L))
         } else {
@@ -165,9 +184,7 @@ object HakimiNative {
     }
 
     fun pollReply(): ChatReply? {
-        val raw = nativePollReply()
-        if (raw.isBlank()) return null
-        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val obj = parseJsonObject(nativePollReply()) ?: return null
         if (!obj.has("id")) return null
         return ChatReply(
             id = obj.optLong("id", 0L),
@@ -180,7 +197,8 @@ object HakimiNative {
     }
 
     fun testAiConnection(): Pair<Boolean, String> {
-        val obj = JSONObject(nativeTestAiConnection())
+        val obj = parseJsonObject(nativeTestAiConnection())
+            ?: return false to "Empty or invalid native response"
         return if (obj.optBoolean("ok", false)) {
             true to obj.optString("bubble", "OK")
         } else {
@@ -189,7 +207,9 @@ object HakimiNative {
     }
 
     fun listPacks(): List<PackInfo> {
-        val arr = runCatching { JSONArray(nativeListPacks()) }.getOrNull() ?: return emptyList()
+        val raw = nativeListPacks()
+        if (raw.isNullOrBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -212,7 +232,8 @@ object HakimiNative {
     }
 
     fun selectPack(packId: String): Pair<Boolean, String> {
-        val obj = JSONObject(nativeSelectPack(packId))
+        val obj = parseJsonObject(nativeSelectPack(packId))
+            ?: return false to "Empty or invalid native response"
         val ok = obj.optBoolean("ok", false)
         if (ok) {
             clearSpriteCache()
@@ -224,7 +245,8 @@ object HakimiNative {
     }
 
     fun validatePack(path: String): PackValidationResult {
-        val obj = JSONObject(nativeValidatePack(path))
+        val obj = parseJsonObject(nativeValidatePack(path))
+            ?: return PackValidationResult(false, null, null, emptyList(), listOf("Empty or invalid native response"))
         return PackValidationResult(
             valid = obj.optBoolean("valid", false),
             id = obj.optString("id").takeIf { !obj.isNull("id") && it.isNotBlank() },
@@ -235,17 +257,18 @@ object HakimiNative {
     }
 
     fun resetMemory(packId: String? = null): Boolean {
-        val obj = JSONObject(nativeResetMemory(packId))
+        val obj = parseJsonObject(nativeResetMemory(packId)) ?: return false
         return obj.optBoolean("ok", false)
     }
 
     fun getConfig(): PetConfigSnapshot {
-        val root = JSONObject(nativeGetConfig())
+        val root = parseJsonObject(nativeGetConfig()) ?: JSONObject()
         val cfg = root.optJSONObject("config") ?: JSONObject()
         val ai = cfg.optJSONObject("ai") ?: JSONObject()
         return PetConfigSnapshot(
-            version = root.optString("version", "0.6.0"),
+            version = root.optString("version", "0.6.1"),
             activePack = root.optString("active_pack", "hakimi"),
+            packRevision = root.optLong("pack_revision", 1L),
             aiConfigured = root.optBoolean("ai_configured", false),
             language = cfg.optString("language", "zh-CN"),
             scale = cfg.optDouble("scale", 1.0).toFloat(),
@@ -267,12 +290,12 @@ object HakimiNative {
     }
 
     fun updateConfig(patch: JSONObject): Boolean {
-        val obj = JSONObject(nativeUpdateConfig(patch.toString()))
+        val obj = parseJsonObject(nativeUpdateConfig(patch.toString())) ?: return false
         return obj.optBoolean("ok", false)
     }
 
     fun getProviders(): Pair<List<ProviderPreset>, List<String>> {
-        val root = JSONObject(nativeGetProviders())
+        val root = parseJsonObject(nativeGetProviders()) ?: return emptyList<ProviderPreset>() to emptyList()
         val pArr = root.optJSONArray("providers")
         val providers = buildList {
             if (pArr != null) {
@@ -295,8 +318,8 @@ object HakimiNative {
         return providers to formats
     }
 
-    private fun parseSnapshot(raw: String): FrameSnapshot {
-        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+    private fun parseSnapshot(raw: String?): FrameSnapshot {
+        val obj = parseJsonObject(raw) ?: JSONObject()
         return FrameSnapshot(
             mood = obj.optString("mood", "wink"),
             spriteKey = obj.optString("sprite_key", "hakimi:1:wink:0"),

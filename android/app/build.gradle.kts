@@ -37,11 +37,11 @@ android {
         applicationId = "dev.cplus.hakimi.pet"
         minSdk = 26
         targetSdk = 35
-        versionCode = 60
-        versionName = "0.6.0"
+        versionCode = 61
+        versionName = "0.6.1"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a")
         }
 
         buildConfigField("boolean", "ENABLE_SELF_UPDATE", enableSelfUpdate.toString())
@@ -60,8 +60,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -72,6 +72,17 @@ android {
         }
         debug {
             isMinifyEnabled = false
+        }
+    }
+
+    if (!enableSelfUpdate) {
+        sourceSets {
+            getByName("debug") {
+                manifest.srcFile("src/noSelfUpdate/AndroidManifest.xml")
+            }
+            getByName("release") {
+                manifest.srcFile("src/noSelfUpdate/AndroidManifest.xml")
+            }
         }
     }
 

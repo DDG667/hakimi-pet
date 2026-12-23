@@ -82,10 +82,29 @@ object PackImporter {
             }
 
             val dest = File(packsRoot, report.id)
-            if (dest.exists()) dest.deleteRecursively()
-            if (!packDir.renameTo(dest)) {
-                packDir.copyRecursively(dest, overwrite = true)
+            val backup = if (dest.exists()) {
+                val b = File(packsRoot, ".backup-${report.id}-${System.nanoTime()}")
+                if (!dest.renameTo(b)) {
+                    return ImportResult(false, message = "Failed to back up existing pack '${report.id}'")
+                }
+                b
+            } else {
+                null
             }
+            val moveOk = runCatching {
+                if (packDir.renameTo(dest)) {
+                    true
+                } else {
+                    packDir.copyRecursively(dest, overwrite = true)
+                    true
+                }
+            }.getOrDefault(false)
+            if (!moveOk) {
+                runCatching { dest.deleteRecursively() }
+                backup?.let { runCatching { it.renameTo(dest) } }
+                return ImportResult(false, message = "Failed to move imported pack '${report.id}' into place")
+            }
+            backup?.let { runCatching { it.deleteRecursively() } }
             val warnSuffix = if (report.warnings.isNotEmpty()) {
                 " (${report.warnings.size} warning(s))"
             } else {

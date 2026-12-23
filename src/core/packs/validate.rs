@@ -138,7 +138,7 @@ pub fn resolve_safe_pack_entry(
     Ok(Some(canon))
 }
 
-fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let meta = reject_symlink(path)?
         .ok_or_else(|| format!("missing required file: {}", path.display()))?;
     if !meta.is_file() {

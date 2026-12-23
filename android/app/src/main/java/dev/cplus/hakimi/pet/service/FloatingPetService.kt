@@ -5,17 +5,23 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import dev.cplus.hakimi.pet.R
 import dev.cplus.hakimi.pet.core.AppStrings
 import dev.cplus.hakimi.pet.core.FrameSnapshot
@@ -36,16 +42,19 @@ class FloatingPetService : Service() {
         const val ACTION_RESET_POSITION = "dev.cplus.hakimi.pet.action.RESET_POSITION"
         const val ACTION_REFRESH = "dev.cplus.hakimi.pet.action.REFRESH"
 
-        fun start(context: Context) {
-            if (!Settings.canDrawOverlays(context)) return
+        fun start(context: Context): Boolean {
+            if (!Settings.canDrawOverlays(context)) return false
             val intent = Intent(context, FloatingPetService::class.java).apply {
                 action = ACTION_START
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            }.getOrDefault(false)
         }
 
         fun sendAction(context: Context, action: String) {
@@ -53,7 +62,9 @@ class FloatingPetService : Service() {
             val intent = Intent(context, FloatingPetService::class.java).apply {
                 this.action = action
             }
-            context.startService(intent)
+            runCatching {
+                context.startService(intent)
+            }
         }
 
         fun stop(context: Context) {
@@ -64,13 +75,38 @@ class FloatingPetService : Service() {
     private lateinit var windowManager: WindowManager
     private var overlayView: PetOverlayView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var bubbleView: PetBubbleOverlayView? = null
+    private var bubbleLayoutParams: WindowManager.LayoutParams? = null
+    private var lastSnapshot: FrameSnapshot? = null
     private val handler = Handler(Looper.getMainLooper())
     private var lastTickMs = System.currentTimeMillis()
     private var running = false
+    private var screenOn = true
+    private var foregroundStarted = false
+    private var screenReceiverRegistered = false
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOn = false
+                    handler.removeCallbacks(tickRunnable)
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOn = true
+                    if (running) {
+                        lastTickMs = System.currentTimeMillis()
+                        handler.removeCallbacks(tickRunnable)
+                        handler.post(tickRunnable)
+                    }
+                }
+            }
+        }
+    }
 
     private val tickRunnable = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!running || !screenOn) return
             val now = System.currentTimeMillis()
             val dt = (now - lastTickMs).coerceAtLeast(0L)
             lastTickMs = now
@@ -85,7 +121,24 @@ class FloatingPetService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        screenOn = runCatching {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            pm.isInteractive
+        }.getOrDefault(true)
         createNotificationChannel()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            screenReceiverRegistered = true
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -95,72 +148,142 @@ class FloatingPetService : Service() {
             return START_NOT_STICKY
         }
 
-        when (intent?.action) {
-            ACTION_STOP -> {
-                PetPreferences.setServiceActive(this, false)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_TOGGLE_STEALTH -> {
-                ensureOverlayAttached()
-                applySnapshot(HakimiNative.onPointerEvent(HakimiNative.POINTER_TOGGLE_STEALTH))
-                return START_STICKY
-            }
-            ACTION_RANDOM_POSE -> {
-                ensureOverlayAttached()
-                applySnapshot(HakimiNative.onPointerEvent(HakimiNative.POINTER_RANDOM_POSE))
-                return START_STICKY
-            }
-            ACTION_RESET_POSITION -> {
-                ensureOverlayAttached()
-                val (defX, defY) = defaultPosition()
-                PetPreferences.setOverlayPosition(this, defX, defY)
-                layoutParams?.let { lp ->
-                    lp.x = defX
-                    lp.y = defY
-                    overlayView?.let { windowManager.updateViewLayout(it, lp) }
-                }
-                return START_STICKY
-            }
-            ACTION_REFRESH -> {
-                ensureOverlayAttached()
-                applySnapshot(HakimiNative.tick(0L))
-                val nm = getSystemService(NotificationManager::class.java)
-                nm.notify(NOTIFICATION_ID, buildNotification())
-                return START_STICKY
-            }
+        if (intent?.action == ACTION_STOP) {
+            PetPreferences.setServiceActive(this, false)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
-        startForeground(NOTIFICATION_ID, buildNotification())
         val initial = HakimiNative.ensureInitialized(this)
+        if (!foregroundStarted) {
+            startForeground(NOTIFICATION_ID, buildNotification())
+            foregroundStarted = true
+        }
         ensureOverlayAttached()
-        applySnapshot(initial)
         PetPreferences.setServiceActive(this, true)
+
+        when (intent?.action) {
+            ACTION_TOGGLE_STEALTH -> {
+                applySnapshot(HakimiNative.onPointerEvent(HakimiNative.POINTER_TOGGLE_STEALTH))
+            }
+            ACTION_RANDOM_POSE -> {
+                applySnapshot(HakimiNative.onPointerEvent(HakimiNative.POINTER_RANDOM_POSE))
+            }
+            ACTION_RESET_POSITION -> {
+                val (defX, defY) = defaultPosition()
+                val (clampedX, clampedY) = clampToVisibleScreen(defX, defY)
+                PetPreferences.setOverlayPosition(this, clampedX, clampedY)
+                layoutParams?.let { lp ->
+                    lp.x = clampedX
+                    lp.y = clampedY
+                    overlayView?.let { v ->
+                        runCatching { windowManager.updateViewLayout(v, lp) }
+                    }
+                    syncBubbleWindow(lastSnapshot)
+                }
+            }
+            ACTION_REFRESH -> {
+                val snap = HakimiNative.tick(0L)
+                applySnapshot(snap)
+                clampOverlayPosition(persist = true)
+                syncBubbleWindow(lastSnapshot)
+                val nm = getSystemService(NotificationManager::class.java)
+                runCatching { nm.notify(NOTIFICATION_ID, buildNotification()) }
+            }
+            else -> {
+                applySnapshot(initial)
+            }
+        }
 
         if (!running) {
             running = true
             lastTickMs = System.currentTimeMillis()
-            handler.postDelayed(tickRunnable, initial.nextDelayMs.coerceIn(16L, 450L))
+            if (screenOn) {
+                handler.postDelayed(tickRunnable, initial.nextDelayMs.coerceIn(16L, 450L))
+            }
         }
         return START_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        clampOverlayPosition(persist = true)
+    }
+
     override fun onDestroy() {
         running = false
+        foregroundStarted = false
         handler.removeCallbacks(tickRunnable)
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            screenReceiverRegistered = false
+        }
+        bubbleView?.let {
+            runCatching { windowManager.removeView(it) }
+        }
+        bubbleView = null
+        bubbleLayoutParams = null
         overlayView?.let {
             runCatching { windowManager.removeView(it) }
         }
         overlayView = null
         layoutParams = null
+        lastSnapshot = null
         PetPreferences.setServiceActive(this, false)
         super.onDestroy()
     }
 
+    private fun screenBoundsPx(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    private fun estimatedOverlaySizePx(): Pair<Int, Int> {
+        val view = overlayView
+        if (view != null && view.measuredWidth > 0 && view.measuredHeight > 0) {
+            return view.measuredWidth to view.measuredHeight
+        }
+        val scale = runCatching { HakimiNative.getConfig().scale }.getOrDefault(1.0f)
+        val dp = resources.displayMetrics.density
+        val sizePx = (128f * scale.coerceIn(0.6f, 1.8f) * dp).toInt() + (12 * dp).toInt()
+        return sizePx to sizePx
+    }
+
+    private fun clampToVisibleScreen(x: Int, y: Int): Pair<Int, Int> {
+        val (screenW, screenH) = screenBoundsPx()
+        val (viewW, viewH) = estimatedOverlaySizePx()
+        val maxX = (screenW - viewW).coerceAtLeast(0)
+        val maxY = (screenH - viewH).coerceAtLeast(0)
+        return x.coerceIn(0, maxX) to y.coerceIn(0, maxY)
+    }
+
+    private fun clampOverlayPosition(persist: Boolean) {
+        val lp = layoutParams ?: return
+        val view = overlayView ?: return
+        val (clampedX, clampedY) = clampToVisibleScreen(lp.x, lp.y)
+        if (clampedX != lp.x || clampedY != lp.y) {
+            lp.x = clampedX
+            lp.y = clampedY
+            if (persist) {
+                PetPreferences.setOverlayPosition(this, lp.x, lp.y)
+            }
+            runCatching { windowManager.updateViewLayout(view, lp) }
+            syncBubbleWindow(lastSnapshot)
+        }
+    }
+
     private fun defaultPosition(): Pair<Int, Int> {
-        val dm = resources.displayMetrics
-        val x = (dm.widthPixels - (220 * dm.density).toInt()).coerceAtLeast(16)
-        val y = (dm.heightPixels - (320 * dm.density).toInt()).coerceAtLeast(80)
+        val (screenW, screenH) = screenBoundsPx()
+        val (viewW, viewH) = estimatedOverlaySizePx()
+        val margin = (16 * resources.displayMetrics.density).toInt()
+        val bottomMargin = (88 * resources.displayMetrics.density).toInt()
+        val x = (screenW - viewW - margin).coerceAtLeast(0)
+        val y = (screenH - viewH - bottomMargin).coerceAtLeast(0)
         return x to y
     }
 
@@ -168,30 +291,25 @@ class FloatingPetService : Service() {
         if (overlayView != null) return
         val (defX, defY) = defaultPosition()
         val (savedX, savedY) = PetPreferences.getOverlayPosition(this, defX, defY)
+        val (initX, initY) = clampToVisibleScreen(savedX, savedY)
 
         val view = PetOverlayView(
             context = this,
             onMoveBy = { dx, dy ->
                 layoutParams?.let { lp ->
-                    val dm = resources.displayMetrics
-                    lp.x = (lp.x + dx).coerceIn(-60, dm.widthPixels - 80)
-                    lp.y = (lp.y + dy).coerceIn(0, dm.heightPixels - 80)
+                    val (nx, ny) = clampToVisibleScreen(lp.x + dx, lp.y + dy)
+                    lp.x = nx
+                    lp.y = ny
                     overlayView?.let { v ->
                         runCatching { windowManager.updateViewLayout(v, lp) }
                     }
+                    syncBubbleWindow(lastSnapshot)
                 }
             },
             onDragEnded = {
                 layoutParams?.let { lp ->
                     PetPreferences.setOverlayPosition(this, lp.x, lp.y)
                 }
-            },
-            onOpenChat = {
-                val i = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra(MainActivity.EXTRA_INITIAL_TAB, 1)
-                }
-                startActivity(i)
             },
             onSnapshotChanged = { snap -> applySnapshot(snap) },
         )
@@ -205,17 +323,96 @@ class FloatingPetService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = savedX
-            y = savedY
+            x = initX
+            y = initY
         }
 
         overlayView = view
         layoutParams = lp
-        windowManager.addView(view, lp)
+        runCatching { windowManager.addView(view, lp) }
+
+        if (bubbleView == null) {
+            val bView = PetBubbleOverlayView(this).apply {
+                visibility = View.GONE
+            }
+            val bLp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = initX
+                y = initY
+            }
+            bubbleView = bView
+            bubbleLayoutParams = bLp
+            runCatching { windowManager.addView(bView, bLp) }
+        }
+    }
+
+    private fun syncBubbleWindow(snapshot: FrameSnapshot?) {
+        val bView = bubbleView ?: return
+        val bLp = bubbleLayoutParams ?: return
+        val petLp = layoutParams ?: return
+        val text = snapshot?.bubbleText
+        if (snapshot == null || snapshot.stealth || text.isNullOrBlank() || snapshot.bubbleAlpha <= 0.02f) {
+            if (bView.visibility != View.GONE) {
+                bView.visibility = View.GONE
+                bView.updateBubble(null, "normal", 0f, 0f, false, 120)
+            }
+            return
+        }
+
+        val dp = resources.displayMetrics.density
+        val (screenW, screenH) = screenBoundsPx()
+        val (petW, petH) = estimatedOverlaySizePx()
+        val margin = (8 * dp).toInt()
+        val maxBubbleW = (screenW - margin * 2).coerceAtLeast(120)
+        val (bw, bh) = bView.measureBubble(text, maxBubbleW)
+
+        val petCenterX = petLp.x + petW / 2
+        val bx = (petCenterX - bw / 2).coerceIn(margin, (screenW - bw - margin).coerceAtLeast(margin))
+        val avatarSize = (128f * snapshot.scale.coerceIn(0.6f, 1.8f) * dp).toInt()
+        val avatarTop = petLp.y + (petH - avatarSize) / 2 + (snapshot.floatOffsetY * dp).toInt()
+        val avatarBottom = avatarTop + avatarSize
+        val gap = (4 * dp).toInt()
+        val aboveY = avatarTop - bh - gap
+        val tailOnTop = aboveY < margin
+        val by = if (!tailOnTop) {
+            aboveY
+        } else {
+            (avatarBottom + gap).coerceAtMost((screenH - bh - margin).coerceAtLeast(margin))
+        }
+        val tailCenterX = (petCenterX - bx).toFloat()
+
+        bView.updateBubble(
+            text = text,
+            style = snapshot.bubbleStyle,
+            alpha = snapshot.bubbleAlpha,
+            tailCenterX = tailCenterX,
+            tailOnTop = tailOnTop,
+            maxWidthPx = maxBubbleW,
+        )
+        if (bView.visibility != View.VISIBLE) {
+            bView.visibility = View.VISIBLE
+        }
+        if (bLp.x != bx || bLp.y != by || bLp.width != bw || bLp.height != bh) {
+            bLp.x = bx
+            bLp.y = by
+            bLp.width = bw
+            bLp.height = bh
+            runCatching { windowManager.updateViewLayout(bView, bLp) }
+        }
     }
 
     private fun applySnapshot(snapshot: FrameSnapshot) {
+        lastSnapshot = snapshot
         overlayView?.updateSnapshot(snapshot)
+        syncBubbleWindow(snapshot)
     }
 
     private fun createNotificationChannel() {
@@ -256,7 +453,7 @@ class FloatingPetService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_hakimi)
             .setContentTitle(s.appTitle)
             .setContentText(s.notifRunningText)
             .setOngoing(true)

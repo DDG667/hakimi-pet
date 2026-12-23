@@ -3,17 +3,10 @@ package dev.cplus.hakimi.pet.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -26,7 +19,6 @@ class PetOverlayView(
     context: Context,
     private val onMoveBy: (dx: Int, dy: Int) -> Unit,
     private val onDragEnded: () -> Unit,
-    private val onOpenChat: () -> Unit,
     private val onSnapshotChanged: (FrameSnapshot) -> Unit,
 ) : View(context) {
 
@@ -35,28 +27,7 @@ class PetOverlayView(
     private val handler = Handler(Looper.getMainLooper())
 
     private var snapshot: FrameSnapshot? = null
-    private var lastBubbleRect = RectF()
-
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val bubbleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(240, 26, 29, 44)
-        style = Paint.Style.FILL
-    }
-    private val bubbleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(178, 122, 162, 247)
-        style = Paint.Style.STROKE
-        strokeWidth = 1.3f * dp
-    }
-    private val bubbleTailPath = Path()
-
-    // PC desktop proportion (src/render/text/bubble.rs): font 13.5 / avatar 136 (0.0993).
-    // NOTE: TextPaint defines its own `density = 1.0f` field; use `dp` to avoid shadowing.
-    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.density = dp
-        color = Color.rgb(230, 236, 255) // #e6ecff
-        textSize = 13.2f * dp // 13.2 / 128 = 0.103
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    }
 
     private var downRawX = 0f
     private var downRawY = 0f
@@ -64,10 +35,9 @@ class PetOverlayView(
     private var lastRawY = 0f
     private var lastTapMs = 0L
     private var isDragging = false
-    private var downOnBubble = false
 
     private val longPressRunnable = Runnable {
-        if (!isDragging && !downOnBubble) {
+        if (!isDragging) {
             isDragging = true
             onSnapshotChanged(HakimiNative.onPointerEvent(HakimiNative.POINTER_DRAG_START))
         }
@@ -84,9 +54,8 @@ class PetOverlayView(
 
     fun computeWindowSizePx(scale: Float): Pair<Int, Int> {
         val avatarPx = (128f * scale.coerceIn(0.6f, 1.8f) * dp).toInt()
-        val widthPx = maxOf(avatarPx + (32 * dp).toInt(), (276 * dp).toInt())
-        val heightPx = avatarPx + (120 * dp).toInt()
-        return widthPx to heightPx
+        val sizePx = avatarPx + (12 * dp).toInt()
+        return sizePx to sizePx
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -103,74 +72,8 @@ class PetOverlayView(
 
         val avatarSize = 128f * snap.scale.coerceIn(0.6f, 1.8f) * dp
         val avatarLeft = (w - avatarSize) / 2f
-        val avatarTop = h - avatarSize - 6f * dp + snap.floatOffsetY * dp
+        val avatarTop = (h - avatarSize) / 2f + snap.floatOffsetY * dp
 
-        // 1. Speech bubble (hidden in stealth mode), styled to match PC Tokyo Night Storm.
-        lastBubbleRect.setEmpty()
-        val bubbleText = snap.bubbleText
-        if (!snap.stealth && !bubbleText.isNullOrBlank() && snap.bubbleAlpha > 0.02f) {
-            val fade = snap.bubbleAlpha.coerceIn(0f, 1f)
-            val padH = 13.5f * dp
-            val padV = 9.5f * dp
-            val tailH = 7.5f * dp
-            val tailHalfW = 6.5f * dp
-            val maxTextW = minOf(
-                (236f * dp).toInt(),
-                (w - padH * 2 - 12f * dp).toInt(),
-            ).coerceAtLeast(80)
-
-            val layout = StaticLayout.Builder.obtain(bubbleText, 0, bubbleText.length, textPaint, maxTextW)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setIncludePad(false)
-                .setLineSpacing(2.5f * dp, 1.12f)
-                .setMaxLines(4)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .build()
-
-            val textW = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
-            val bw = (textW + padH * 2).coerceIn(64f * dp, w - 8f * dp)
-            val bh = layout.height + padV * 2
-            val bx = (w - bw) / 2f
-            val by = (avatarTop - bh - 6f * dp).coerceAtLeast(4f * dp)
-            val rect = RectF(bx, by, bx + bw, by + bh)
-            lastBubbleRect.set(rect)
-
-            val (fillColor, fillBaseA, strokeColor, strokeBaseA) = when (snap.bubbleStyle) {
-                "angry" -> arrayOf(Color.rgb(44, 24, 38), 244, Color.rgb(247, 118, 142), 224)
-                "roast" -> arrayOf(Color.rgb(34, 26, 48), 242, Color.rgb(187, 154, 247), 200)
-                else -> arrayOf(Color.rgb(26, 29, 44), 240, Color.rgb(122, 162, 247), 178)
-            }
-            bubbleFillPaint.color = fillColor
-            bubbleFillPaint.alpha = (fillBaseA * fade).toInt().coerceIn(0, 255)
-            bubbleStrokePaint.color = strokeColor
-            bubbleStrokePaint.alpha = (strokeBaseA * fade).toInt().coerceIn(0, 255)
-            textPaint.alpha = (255 * fade).toInt().coerceIn(0, 255)
-
-            val radius = 18f * dp
-            canvas.drawRoundRect(rect, radius, radius, bubbleFillPaint)
-            canvas.drawRoundRect(rect, radius, radius, bubbleStrokePaint)
-
-            // Smooth downward pointer tail toward the avatar.
-            val cxTail = w / 2f
-            bubbleTailPath.reset()
-            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom - 1.2f * dp)
-            bubbleTailPath.lineTo(cxTail, rect.bottom + tailH)
-            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom - 1.2f * dp)
-            bubbleTailPath.close()
-            canvas.drawPath(bubbleTailPath, bubbleFillPaint)
-            bubbleTailPath.reset()
-            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom - 0.3f * dp)
-            bubbleTailPath.lineTo(cxTail, rect.bottom + tailH)
-            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom - 0.3f * dp)
-            canvas.drawPath(bubbleTailPath, bubbleStrokePaint)
-
-            canvas.save()
-            canvas.translate(bx + (bw - maxTextW) / 2f, by + padV)
-            layout.draw(canvas)
-            canvas.restore()
-        }
-
-        // 2. Pet sprite.
         val bmp = HakimiNative.getSpriteBitmap(snap) ?: return
         val cx = avatarLeft + avatarSize / 2f
         val cy = avatarTop + avatarSize / 2f
@@ -194,11 +97,8 @@ class PetOverlayView(
                 lastRawX = event.rawX
                 lastRawY = event.rawY
                 isDragging = false
-                downOnBubble = !lastBubbleRect.isEmpty && lastBubbleRect.contains(event.x, event.y)
                 handler.removeCallbacks(longPressRunnable)
-                if (!downOnBubble) {
-                    handler.postDelayed(longPressRunnable, 220L)
-                }
+                handler.postDelayed(longPressRunnable, 220L)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -206,7 +106,7 @@ class PetOverlayView(
                     (event.rawX - downRawX).toDouble(),
                     (event.rawY - downRawY).toDouble(),
                 ).toFloat()
-                if (!isDragging && !downOnBubble && totalDist > touchSlop) {
+                if (!isDragging && totalDist > touchSlop) {
                     handler.removeCallbacks(longPressRunnable)
                     isDragging = true
                     onSnapshotChanged(HakimiNative.onPointerEvent(HakimiNative.POINTER_DRAG_START))
@@ -235,8 +135,6 @@ class PetOverlayView(
                     isDragging = false
                     onSnapshotChanged(HakimiNative.onPointerEvent(HakimiNative.POINTER_DRAG_END))
                     onDragEnded()
-                } else if (downOnBubble && snapshot?.stealth != true) {
-                    onOpenChat()
                 } else {
                     val now = System.currentTimeMillis()
                     if (now - lastTapMs <= 300L) {
@@ -259,5 +157,11 @@ class PetOverlayView(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        handler.removeCallbacks(longPressRunnable)
+        isDragging = false
+        super.onDetachedFromWindow()
     }
 }

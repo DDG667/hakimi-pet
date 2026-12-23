@@ -12,6 +12,8 @@ pub use manifest::{
     QuipLine, CURRENT_PACK_SCHEMA_VERSION, DEFAULT_PACK_ID,
 };
 pub(crate) use validate::decode_external_png;
+#[cfg(any(target_os = "android", test))]
+pub(crate) use validate::read_regular_file_bounded;
 pub use validate::{
     parse_sprite_filename, validate_pack_dir, validate_pack_id, validate_png_file,
     validate_relative_subpath, PackValidationReport, MAX_PACK_PNG_BYTES, MAX_PACK_PNG_DIM,

@@ -409,3 +409,83 @@ name = "Fake"
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn packs_import_zip_rejects_lying_uncomp_size_over_quota() {
+    use flate2::write::DeflateEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    let root = make_temp_dir("zip_quota_bypass");
+    let packs_root = root.join("packs");
+
+    let chunk = vec![0u8; 13 * 1024 * 1024];
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+
+    for name in ["a.bin", "b.bin"] {
+        let local_off = out.len() as u32;
+        let mut crc_h = flate2::Crc::new();
+        crc_h.update(&chunk);
+        let crc = crc_h.sum();
+
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&chunk).unwrap();
+        let payload = enc.finish().unwrap();
+        let name_b = name.as_bytes();
+
+        // Local header lies: uncomp_size = 0.
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&8u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(&payload);
+
+        // Central directory lies: uncomp_size = 0.
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&8u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&crc.to_le_bytes());
+        cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&local_off.to_le_bytes());
+        cd.extend_from_slice(name_b);
+    }
+
+    let cd_off = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+
+    let bomb_zip = root.join("bomb.zip");
+    fs::write(&bomb_zip, out).unwrap();
+    let err = import_pack_from_zip_in(&bomb_zip, &packs_root).unwrap_err();
+    assert!(err.contains("24 MiB"), "expected quota error, got: {err}");
+
+    let _ = fs::remove_dir_all(&root);
+}

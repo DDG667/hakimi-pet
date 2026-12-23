@@ -108,11 +108,10 @@ private data class ChatEntry(
 )
 
 @Composable
-private fun rememberPreviewBitmap(packId: String, mood: String = "wink") =
-    remember(packId, mood) {
+private fun rememberPreviewBitmap(packId: String, packRevision: Long, mood: String = "wink") =
+    remember(packId, packRevision, mood) {
         runCatching {
-            val snap = HakimiNative.tick(0L).copy(mood = mood, spriteKey = "$packId:preview:$mood")
-            HakimiNative.getSpriteBitmap(snap)?.asImageBitmap()
+            HakimiNative.getSpriteBitmapForMood(packId, packRevision, mood)?.asImageBitmap()
         }.getOrNull()
     }
 
@@ -130,6 +129,40 @@ private fun HakimiApp(initialTab: Int) {
     var packs by remember { mutableStateOf(HakimiNative.listPacks()) }
     val (providers, formats) = remember { HakimiNative.getProviders() }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    var chatInput by remember { mutableStateOf("") }
+    var chatSending by remember { mutableStateOf(false) }
+    var chatMessages by remember { mutableStateOf(listOf<ChatEntry>()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val leftover = HakimiNative.pollReply() ?: break
+            chatSending = false
+            chatMessages = chatMessages + ChatEntry(
+                isUser = false,
+                mood = leftover.mood,
+                title = if (leftover.ok) leftover.bubble else (leftover.error ?: leftover.bubble),
+                detail = leftover.detail,
+            )
+        }
+    }
+
+    LaunchedEffect(chatSending) {
+        while (chatSending) {
+            val reply = HakimiNative.pollReply()
+            if (reply != null) {
+                chatSending = false
+                chatMessages = chatMessages + ChatEntry(
+                    isUser = false,
+                    mood = reply.mood,
+                    title = if (reply.ok) reply.bubble else (reply.error ?: reply.bubble),
+                    detail = reply.detail,
+                )
+                break
+            }
+            delay(150L)
+        }
+    }
 
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var notifGranted by remember {
@@ -170,7 +203,7 @@ private fun HakimiApp(initialTab: Int) {
         serviceRunning = PetPreferences.isServiceActive(context)
     }
 
-    val miniAvatar = rememberPreviewBitmap(config.activePack, "wink")
+    val miniAvatar = rememberPreviewBitmap(config.activePack, config.packRevision, "wink")
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -327,9 +360,9 @@ private fun HakimiApp(initialTab: Int) {
                             serviceRunning = false
                             statusBanner = strings.petStopped
                         } else {
-                            FloatingPetService.start(context)
-                            serviceRunning = true
-                            statusBanner = strings.petStarted
+                            val started = FloatingPetService.start(context)
+                            serviceRunning = started
+                            statusBanner = if (started) strings.petStarted else strings.petStopped
                         }
                     },
                     onAction = { action ->
@@ -349,6 +382,31 @@ private fun HakimiApp(initialTab: Int) {
                     s = strings,
                     aiConfigured = config.aiConfigured,
                     activePack = config.activePack,
+                    packRevision = config.packRevision,
+                    input = chatInput,
+                    onInputChange = { chatInput = it },
+                    sending = chatSending,
+                    messages = chatMessages,
+                    onSend = { prompt ->
+                        chatInput = ""
+                        chatMessages = chatMessages + ChatEntry(true, null, prompt, null)
+                        scope.launch {
+                            val res = HakimiNative.sendUserMessage(prompt)
+                            if (res.isSuccess) {
+                                chatSending = true
+                            } else {
+                                chatMessages = chatMessages + ChatEntry(
+                                    false,
+                                    "sweat",
+                                    res.exceptionOrNull()?.message ?: strings.sendFailed,
+                                    null,
+                                )
+                            }
+                        }
+                    },
+                    onClearMessages = {
+                        chatMessages = emptyList()
+                    },
                     onGoAiSettings = { selectedTab = 3 },
                     onMemoryCleared = { statusBanner = strings.memoryClearedBanner },
                 )
@@ -497,7 +555,7 @@ private fun PetTab(
     onToggleAutoStart: (Boolean) -> Unit,
     onUpdateConfig: (JSONObject) -> Unit,
 ) {
-    val heroBitmap = rememberPreviewBitmap(config.activePack, "sparkle")
+    val heroBitmap = rememberPreviewBitmap(config.activePack, config.packRevision, "sparkle")
 
     Column(
         modifier = Modifier
@@ -786,31 +844,17 @@ private fun ChatTab(
     s: UiStrings,
     aiConfigured: Boolean,
     activePack: String,
+    packRevision: Long,
+    input: String,
+    onInputChange: (String) -> Unit,
+    sending: Boolean,
+    messages: List<ChatEntry>,
+    onSend: (String) -> Unit,
+    onClearMessages: () -> Unit,
     onGoAiSettings: () -> Unit,
     onMemoryCleared: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var input by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    var messages by remember { mutableStateOf(listOf<ChatEntry>()) }
-    val emptyBitmap = rememberPreviewBitmap(activePack, "paw")
-
-    LaunchedEffect(sending) {
-        while (sending) {
-            val reply = HakimiNative.pollReply()
-            if (reply != null) {
-                sending = false
-                messages = messages + ChatEntry(
-                    isUser = false,
-                    mood = reply.mood,
-                    title = if (reply.ok) reply.bubble else (reply.error ?: reply.bubble),
-                    detail = reply.detail,
-                )
-                break
-            }
-            delay(150L)
-        }
-    }
+    val emptyBitmap = rememberPreviewBitmap(activePack, packRevision, "paw")
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -831,7 +875,7 @@ private fun ChatTab(
             }
             TextButton(onClick = {
                 HakimiNative.resetMemory(activePack)
-                messages = emptyList()
+                onClearMessages()
                 onMemoryCleared()
             }) {
                 Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -943,7 +987,7 @@ private fun ChatTab(
         ) {
             OutlinedTextField(
                 value = input,
-                onValueChange = { input = it },
+                onValueChange = onInputChange,
                 placeholder = { Text(s.chatPlaceholder) },
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.weight(1f),
@@ -954,20 +998,8 @@ private fun ChatTab(
                 modifier = Modifier.size(48.dp),
                 onClick = {
                     val prompt = input.trim()
-                    input = ""
-                    messages = messages + ChatEntry(true, null, prompt, null)
-                    scope.launch {
-                        val res = HakimiNative.sendUserMessage(prompt)
-                        if (res.isSuccess) {
-                            sending = true
-                        } else {
-                            messages = messages + ChatEntry(
-                                false,
-                                "sweat",
-                                res.exceptionOrNull()?.message ?: s.sendFailed,
-                                null,
-                            )
-                        }
+                    if (prompt.isNotEmpty()) {
+                        onSend(prompt)
                     }
                 },
             ) {
@@ -1128,7 +1160,7 @@ private fun AiAndAboutTab(
     var formatMenuOpen by remember { mutableStateOf(false) }
     val useZhLabel = resolvedLang == AppLang.ZH_CN || resolvedLang == AppLang.ZH_TW
     val currentPreset = providers.find { it.id == providerId }
-    val aboutBitmap = rememberPreviewBitmap(config.activePack, "love")
+    val aboutBitmap = rememberPreviewBitmap(config.activePack, config.packRevision, "love")
 
     Column(
         modifier = Modifier

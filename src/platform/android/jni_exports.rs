@@ -1,6 +1,6 @@
 use super::bridge::{
-    get_providers_json, get_sprite_png, init_global, list_packs_json, validate_pack_json,
-    with_runtime,
+    get_providers_json, get_sprite_png, init_global, list_packs_json, test_ai_connection_global,
+    validate_pack_json, with_runtime,
 };
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jfloat, jint, jlong, jstring};
@@ -102,7 +102,8 @@ pub extern "system" fn Java_dev_cplus_hakimi_pet_core_HakimiNative_nativeGetSpri
     let bytes =
         catch_unwind(AssertUnwindSafe(|| get_sprite_png(&mood_str, idx))).unwrap_or_default();
     env.byte_array_from_slice(&bytes)
-        .unwrap_or_else(|_| env.new_byte_array(0).expect("empty byte array"))
+        .or_else(|_| env.new_byte_array(0))
+        .unwrap_or_default()
 }
 
 #[no_mangle]
@@ -139,7 +140,7 @@ pub extern "system" fn Java_dev_cplus_hakimi_pet_core_HakimiNative_nativeTestAiC
     env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    guard_json(&env, || match with_runtime(|rt| rt.test_ai_connection()) {
+    guard_json(&env, || match test_ai_connection_global() {
         Ok(v) => v.to_string(),
         Err(err) => json!({ "ok": false, "error": err }).to_string(),
     })

@@ -1,25 +1,26 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use crate::core::ai::{
-    append_memory_turn_if_gen, ask, clear_all_memory, execute_ambient_request,
-    format_chat_reply_memory, load_memory_store_with_limits, memory_generation,
-    save_memory_store_if_gen, sync_and_load_ambient_memory, test_connection, AiResult,
+    append_memory_turn_if_gen, ask, clear_all_memory, clear_memory_for_pack,
+    execute_ambient_request, format_chat_reply_memory, load_memory_store_with_limits,
+    memory_generation, save_memory_store_if_gen, sync_and_load_ambient_memory, test_connection,
+    AiResult,
 };
 use crate::core::config::{
-    ai_memory_path_for_pack, init_config_dir, init_state_dir, load_config, save_config, AppConfig,
+    init_config_dir, init_state_dir, load_config, save_config, AiConfig, AppConfig,
     AI_FORMAT_OPTIONS, AI_PROVIDERS,
 };
-use crate::core::i18n::{msg_ai_test_failed, msg_ai_thinking};
+use crate::core::i18n::{msg_ai_test_failed, msg_ai_thinking, Language};
 use crate::core::mood::{BubbleStyle, Mood};
 use crate::core::packs::{
     active_pack, active_pack_id, discover_packs, embedded_default_pngs, load_and_activate_pack,
-    pack_revision, validate_pack_dir, validate_pack_id, PackSpriteSource, DEFAULT_PACK_ID,
+    pack_revision, read_regular_file_bounded, validate_pack_dir, validate_pack_id,
+    PackSpriteSource, DEFAULT_PACK_ID, MAX_PACK_PNG_BYTES,
 };
 use crate::core::pet::{PetState, StateOutcome};
 use crate::core::update::APP_VERSION;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -383,6 +384,9 @@ impl AndroidRuntime {
         if !self.state.config.ai.is_configured() {
             return Err("AI provider is not configured (missing API key or URL)".to_string());
         }
+        if self.chat_in_flight_id.is_some() {
+            return Err("a chat request is already in progress".to_string());
+        }
 
         self.chat_seq = self.chat_seq.wrapping_add(1);
         let id = self.chat_seq;
@@ -392,15 +396,9 @@ impl AndroidRuntime {
         let lang = self.state.lang();
         let prompt = trimmed.to_string();
         let tx = self.chat_tx.clone();
+        let timeout_ms = cfg.timeout_ms;
 
-        if !self.state.stealth {
-            let dur = (cfg.timeout_ms / 1000 + 4).clamp(6, 60);
-            let _ = self
-                .state
-                .show_message(msg_ai_thinking(lang), Mood::Think, dur);
-        }
-
-        std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("hakimi-android-chat".to_string())
             .spawn(move || {
                 let mem_enabled = cfg.persist_context && cfg.memory_enabled();
@@ -465,7 +463,17 @@ impl AndroidRuntime {
                 };
                 let _ = tx.send(event);
             })
-            .map_err(|e| format!("failed to spawn chat thread: {e}"))?;
+        {
+            self.chat_in_flight_id = None;
+            return Err(format!("failed to spawn chat thread: {e}"));
+        }
+
+        if !self.state.stealth {
+            let dur = (timeout_ms / 1000 + 4).clamp(6, 60);
+            let _ = self
+                .state
+                .show_message(msg_ai_thinking(lang), Mood::Think, dur);
+        }
 
         Ok(id)
     }
@@ -540,10 +548,7 @@ impl AndroidRuntime {
                 return json!({ "ok": false, "pack_id": target, "error": err });
             }
         }
-        for scope in ["ambient", "chat"] {
-            let path = ai_memory_path_for_pack(&target, scope);
-            let _ = fs::remove_file(&path);
-        }
+        clear_memory_for_pack(&target);
         json!({ "ok": true, "pack_id": target })
     }
 
@@ -552,6 +557,7 @@ impl AndroidRuntime {
             "version": APP_VERSION,
             "config": self.state.config,
             "active_pack": active_pack_id(),
+            "pack_revision": pack_revision(),
             "ai_configured": self.state.config.ai.is_configured(),
         });
         serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string())
@@ -632,12 +638,30 @@ impl AndroidRuntime {
         }
 
         cfg.clamp();
+        let prev_ai = &self.state.config.ai;
+        let ai_memory_changed = prev_ai.enabled != cfg.ai.enabled
+            || prev_ai.memory_turns != cfg.ai.memory_turns
+            || prev_ai.memory_unlimited != cfg.ai.memory_unlimited
+            || prev_ai.memory_context_chars != cfg.ai.memory_context_chars
+            || prev_ai.memory_summary_chars != cfg.ai.memory_summary_chars
+            || prev_ai.memory_compact_ratio != cfg.ai.memory_compact_ratio
+            || prev_ai.memory_ttl_mins != cfg.ai.memory_ttl_mins
+            || prev_ai.persist_context != cfg.ai.persist_context;
         let save_err = if self.persist_to_disk {
             save_config(&cfg).err()
         } else {
             None
         };
         self.state.config = cfg;
+        if ai_memory_changed {
+            if self.persist_to_disk {
+                let (store, gen) = sync_and_load_ambient_memory(&self.state.config.ai);
+                self.state.load_ai_memory_store_with_gen(store, gen);
+            } else if !self.state.config.ai.memory_enabled() {
+                self.state
+                    .load_ai_memory_store_with_gen(Default::default(), self.state.ai_ambient_gen);
+            }
+        }
         json!({
             "ok": save_err.is_none(),
             "error": save_err,
@@ -647,21 +671,30 @@ impl AndroidRuntime {
     }
 
     pub fn test_ai_connection(&self) -> Value {
-        match test_connection(&self.state.config.ai, self.state.lang()) {
-            Ok(reply) => json!({
-                "ok": true,
-                "mood": reply.mood.as_str(),
-                "bubble": reply.bubble,
-                "error": Value::Null,
-            }),
-            Err(err) => json!({
-                "ok": false,
-                "mood": Mood::Sweat.as_str(),
-                "bubble": msg_ai_test_failed(self.state.lang()),
-                "error": err,
-            }),
-        }
+        run_ai_connection_test(&self.state.config.ai, self.state.lang())
     }
+}
+
+fn run_ai_connection_test(cfg: &AiConfig, lang: Language) -> Value {
+    match test_connection(cfg, lang) {
+        Ok(reply) => json!({
+            "ok": true,
+            "mood": reply.mood.as_str(),
+            "bubble": reply.bubble,
+            "error": Value::Null,
+        }),
+        Err(err) => json!({
+            "ok": false,
+            "mood": Mood::Sweat.as_str(),
+            "bubble": msg_ai_test_failed(lang),
+            "error": err,
+        }),
+    }
+}
+
+pub fn test_ai_connection_global() -> Result<Value, String> {
+    let (cfg, lang) = with_runtime(|rt| (rt.state.config.ai.clone(), rt.state.lang()))?;
+    Ok(run_ai_connection_test(&cfg, lang))
 }
 
 pub fn get_sprite_png(mood_str: &str, variant_index: usize) -> Vec<u8> {
@@ -673,7 +706,7 @@ pub fn get_sprite_png(mood_str: &str, variant_index: usize) -> Vec<u8> {
         match entry {
             PackSpriteSource::Embedded(bytes) => return (*bytes).to_vec(),
             PackSpriteSource::External(path) => {
-                if let Ok(bytes) = fs::read(path) {
+                if let Ok(bytes) = read_regular_file_bounded(path, MAX_PACK_PNG_BYTES) {
                     return bytes;
                 }
             }
@@ -849,5 +882,34 @@ mod tests {
         assert!((parsed["config"]["scale"].as_f64().unwrap() - 1.25).abs() < 0.01);
         assert_eq!(parsed["config"]["animations"], false);
         assert_eq!(parsed["config"]["ai"]["provider"], "deepseek");
+        assert!(parsed["pack_revision"].as_u64().unwrap_or(0) >= 1);
+    }
+
+    #[test]
+    fn android_bridge_rejects_concurrent_chat_and_resets_pack_memory_gen() {
+        let mut rt = AndroidRuntime::new_in_memory();
+        rt.chat_in_flight_id = Some(42);
+        rt.state.config.ai.api_key = "test-key".to_string();
+        rt.state.config.ai.base_url = "https://api.openai.com/v1".to_string();
+        let err = rt.send_user_message("hello").unwrap_err();
+        assert!(err.contains("already in progress"), "got: {err}");
+        assert_eq!(rt.chat_in_flight_id, Some(42));
+
+        // Verify clear_memory_for_pack removes memory file and bumps .gen.
+        let pack_id = format!("test-gen-{}-{:08x}", std::process::id(), fastrand::u32(..));
+        let path = crate::core::config::ai_memory_path_for_pack(&pack_id, "chat");
+        let dir = path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let gen_path = dir.join(".hakimi-ai-chat.gen");
+        std::fs::write(
+            &path,
+            r#"{"schema_version":1,"generation":5,"messages":[]}"#,
+        )
+        .unwrap();
+        clear_memory_for_pack(&pack_id);
+        assert!(!path.exists());
+        let bumped = std::fs::read_to_string(&gen_path).unwrap();
+        assert_eq!(bumped.trim(), "6");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

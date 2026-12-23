@@ -26,15 +26,21 @@ impl Drop for StagingCleanup {
 }
 
 fn read_u16_le(bytes: &[u8], off: usize) -> Result<u16, String> {
+    let end = off
+        .checked_add(2)
+        .ok_or_else(|| "zip header offset overflow".to_string())?;
     let slice = bytes
-        .get(off..off + 2)
+        .get(off..end)
         .ok_or_else(|| "truncated zip header".to_string())?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 fn read_u32_le(bytes: &[u8], off: usize) -> Result<u32, String> {
+    let end = off
+        .checked_add(4)
+        .ok_or_else(|| "zip header offset overflow".to_string())?;
     let slice = bytes
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or_else(|| "truncated zip header".to_string())?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
@@ -111,18 +117,22 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
     }
     let cd_size = read_u32_le(archive_bytes, eocd_pos + 12)? as usize;
     let cd_offset = read_u32_le(archive_bytes, eocd_pos + 16)? as usize;
-    if cd_offset
+    let cd_end = cd_offset
         .checked_add(cd_size)
-        .is_none_or(|end| end > eocd_pos)
-    {
+        .ok_or_else(|| "invalid zip central directory bounds".to_string())?;
+    if cd_end > eocd_pos {
         return Err("invalid zip central directory bounds".to_string());
     }
 
     let mut pos = cd_offset;
-    let mut total_uncompressed: u64 = 0;
+    let mut actual_total_uncompressed: u64 = 0;
 
     for _ in 0..total_entries {
-        if pos + 46 > archive_bytes.len() || archive_bytes[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02]
+        let name_start = pos
+            .checked_add(46)
+            .ok_or_else(|| "zip central directory offset overflow".to_string())?;
+        if name_start > archive_bytes.len()
+            || archive_bytes[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02]
         {
             return Err("invalid zip central directory header".to_string());
         }
@@ -130,17 +140,21 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
         let method = read_u16_le(archive_bytes, pos + 10)?;
         let expected_crc = read_u32_le(archive_bytes, pos + 16)?;
         let comp_size = read_u32_le(archive_bytes, pos + 20)? as usize;
-        let uncomp_size = read_u32_le(archive_bytes, pos + 24)? as u64;
+        let _uncomp_size = read_u32_le(archive_bytes, pos + 24)? as u64;
         let name_len = read_u16_le(archive_bytes, pos + 28)? as usize;
         let extra_len = read_u16_le(archive_bytes, pos + 30)? as usize;
         let comment_len = read_u16_le(archive_bytes, pos + 32)? as usize;
         let ext_attr = read_u32_le(archive_bytes, pos + 38)?;
         let local_off = read_u32_le(archive_bytes, pos + 42)? as usize;
 
-        let name_start = pos + 46;
-        let name_end = name_start + name_len;
-        let next_pos = name_end + extra_len + comment_len;
-        if next_pos > cd_offset + cd_size {
+        let name_end = name_start
+            .checked_add(name_len)
+            .ok_or_else(|| "zip central directory offset overflow".to_string())?;
+        let next_pos = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or_else(|| "zip central directory offset overflow".to_string())?;
+        if next_pos > cd_end {
             return Err("truncated zip central directory entry".to_string());
         }
         let raw_name = std::str::from_utf8(&archive_bytes[name_start..name_end])
@@ -165,21 +179,21 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
         }
 
         let rel = validate_zip_entry_path(raw_name)?;
-        total_uncompressed = total_uncompressed
-            .checked_add(uncomp_size)
-            .ok_or_else(|| "zip uncompressed size overflow".to_string())?;
-        if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES {
-            return Err("zip exceeds 24 MiB extracted limit".to_string());
-        }
 
-        if local_off + 30 > archive_bytes.len()
+        let lfh_end = local_off
+            .checked_add(30)
+            .ok_or_else(|| "zip local header offset overflow".to_string())?;
+        if lfh_end > archive_bytes.len()
             || archive_bytes[local_off..local_off + 4] != [0x50, 0x4b, 0x03, 0x04]
         {
             return Err("invalid zip local file header".to_string());
         }
         let l_name_len = read_u16_le(archive_bytes, local_off + 26)? as usize;
         let l_extra_len = read_u16_le(archive_bytes, local_off + 28)? as usize;
-        let data_start = local_off + 30 + l_name_len + l_extra_len;
+        let data_start = lfh_end
+            .checked_add(l_name_len)
+            .and_then(|v| v.checked_add(l_extra_len))
+            .ok_or_else(|| "zip local header offset overflow".to_string())?;
         let data_end = data_start
             .checked_add(comp_size)
             .ok_or_else(|| "zip entry size overflow".to_string())?;
@@ -187,8 +201,8 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
             return Err("truncated zip entry data".to_string());
         }
         let comp_data = &archive_bytes[data_start..data_end];
-        let remaining_budget = MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES
-            .saturating_sub(total_uncompressed.saturating_sub(uncomp_size));
+        let remaining_budget =
+            MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES.saturating_sub(actual_total_uncompressed);
         let payload = match method {
             0 => {
                 if comp_data.len() as u64 > remaining_budget {
@@ -208,6 +222,13 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
             }
             other => return Err(format!("unsupported zip compression method: {other}")),
         };
+
+        actual_total_uncompressed = actual_total_uncompressed
+            .checked_add(payload.len() as u64)
+            .ok_or_else(|| "zip uncompressed size overflow".to_string())?;
+        if actual_total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES {
+            return Err("zip exceeds 24 MiB extracted limit".to_string());
+        }
 
         if crc32_bytes(&payload) != expected_crc {
             return Err(format!("zip CRC-32 mismatch for '{raw_name}'"));
