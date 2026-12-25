@@ -163,7 +163,12 @@ fn extract_https_host_and_path(url: &str) -> Option<(String, &str)> {
     let path_start = rest.find('/').unwrap_or(rest.len());
     let path = &rest[path_start..];
     let path_no_query = path.split(['?', '#']).next().unwrap_or(path);
-    if path_no_query.split('/').any(|seg| seg == "..") {
+    let path_lower = path_no_query.to_ascii_lowercase();
+    if path_no_query.split('/').any(|seg| seg == "..")
+        || path_lower.contains("%2e")
+        || path_lower.contains("%2f")
+        || path_lower.contains("%5c")
+    {
         return None;
     }
     Some((host, path))
@@ -236,6 +241,9 @@ fn resolve_redirect_url(base: &str, location: &str) -> Result<String, String> {
     let loc = location.trim();
     if loc.starts_with("https://") || loc.starts_with("http://") {
         return Ok(loc.to_string());
+    }
+    if loc.starts_with("//") {
+        return Err("refused scheme-relative redirect URL".to_string());
     }
     if loc.starts_with('/') {
         let host = extract_url_host(base).ok_or_else(|| "invalid base URL".to_string())?;

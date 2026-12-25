@@ -175,6 +175,7 @@ pub struct TextRenderer {
     last_menu_key: Option<MenuKey>,
     dialog_cache: HashMap<AiDialogKey, CachedDialog>,
     last_dialog_key: Option<AiDialogKey>,
+    last_bubble_measure: Option<(String, u32, (i32, i32))>,
 }
 
 impl TextRenderer {
@@ -187,6 +188,7 @@ impl TextRenderer {
             last_menu_key: None,
             dialog_cache: HashMap::new(),
             last_dialog_key: None,
+            last_bubble_measure: None,
         }
     }
 
@@ -199,6 +201,7 @@ impl TextRenderer {
             last_menu_key: None,
             dialog_cache: HashMap::new(),
             last_dialog_key: None,
+            last_bubble_measure: None,
         })
     }
 
@@ -213,7 +216,10 @@ impl TextRenderer {
         if !keep_bubble && !self.bubble_cache.is_empty() {
             self.bubble_cache.clear();
             self.bubble_cache.shrink_to_fit();
+            self.last_bubble_measure = None;
             freed = true;
+        } else if !keep_bubble {
+            self.last_bubble_measure = None;
         }
         if !keep_menu && !self.menu_cache.is_empty() {
             self.menu_cache.clear();
@@ -241,6 +247,7 @@ impl TextRenderer {
         self.last_menu_key = None;
         self.dialog_cache.clear();
         self.last_dialog_key = None;
+        self.last_bubble_measure = None;
         self.swash_cache = SwashCache::new();
     }
 
@@ -283,17 +290,25 @@ impl TextRenderer {
 
     pub fn measure_bubble_size(&mut self, text: &str, scale: f64) -> (i32, i32) {
         let s = scale as f32;
+        let scale_120 = (scale * 120.0).round().max(60.0) as u32;
         let clipped = clip_bubble_text(text);
+        if let Some((ref c_text, c_scale, size)) = self.last_bubble_measure {
+            if c_scale == scale_120 && c_text == &clipped {
+                return size;
+            }
+        }
         let (_, text_w, text_h) =
             self.shape_text(&clipped, 13.5 * s, 19.5 * s, 248.0 * s, Weight::MEDIUM);
         let box_w = text_w + 28.0 * s;
         let box_h = text_h + 20.0 * s;
         let total_w = (box_w + SHADOW_PAD * 2.0 * s).ceil() as u32;
         let total_h = (box_h + (SHADOW_PAD * 2.0 + BUBBLE_TAIL_H) * s).ceil() as u32;
-        (
+        let size = (
             (total_w as f32 / s).ceil() as i32,
             (total_h as f32 / s).ceil() as i32,
-        )
+        );
+        self.last_bubble_measure = Some((clipped, scale_120, size));
+        size
     }
 
     pub fn get_bubble(

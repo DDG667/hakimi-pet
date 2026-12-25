@@ -1,5 +1,9 @@
 # 自定义人设与图包指南（Custom Character Packs）
 
+**简体中文** | [English](en/CUSTOM_PACKS.md)
+
+返回 [项目主页](../README.md) · [Linux 指南](LINUX.md) · [Windows 指南](WINDOWS.md) · [Android 指南](ANDROID.md)
+
 `hakimi-pet` 支持 **「内置默认哈基米兜底 + 外部 `packs/<id>/` 局部覆盖」** 的纯数据角色包机制。你可以只替换立绘、只替换人设/台词，或者同时替换两者；缺失的表情图或台词分类会自动逐项回退到内置 `hakimi` 默认包。
 
 > 安全原则：图包为**纯数据**（`TOML` / `Markdown` / `PNG`），**零脚本执行**。所有菜单、按钮、系统报错文案均由程序 `i18n` 管理，图包仅控制角色语气、台词与立绘。
@@ -143,8 +147,9 @@ hakimi-pet pack use hakimi
 
 - 纯数据，无任何脚本/模板代码/命令字段。
 - 禁止绝对路径、反斜杠 `\`、盘符前缀、`..` 路径穿越、控制字符。
-- 禁止任何符号链接（包根目录、`pack.toml`、`persona.md`、`quips.toml`、`sprites/` 及内部文件均不可为 symlink）。
-- PNG 必须含合法 8 字节文件头魔数 `\x89PNG\r\n\x1a\n`、单文件 `<= 2 MiB`、解码宽高 `1..=1024`。
+- 禁止任何符号链接与非常规文件（包根目录、`pack.toml`、`persona.md`、`quips.toml`、`sprites/`、`.zip` 及内部文件均使用 `O_NOFOLLOW | O_NONBLOCK` 打开并复核元数据以防 FIFO 阻塞与 TOCTOU）。
+- ZIP 导入自动兼容 Windows 反斜杠目录条目、跳过 macOS `__MACOSX/` 元数据、校验实际解压字节与声明的 `uncomp_size` 一致，并在 Android 端自动清理残留 `.backup-*` / `.import-*` 目录。
+- PNG 必须含合法 8 字节文件头魔数 `\x89PNG\r\n\x1a\n`、单文件 `<= 2 MiB`、解码宽高 `1..=1024`（列表发现使用轻量头校验，校验/导入/加载时执行完整解码）。
 - `pack.toml`、`quips.toml` 启用 `deny_unknown_fields`，拒绝拼写错误的未知键。
 
 ### 6. 一键复制给 AI Agent 的生成 Prompt 模板

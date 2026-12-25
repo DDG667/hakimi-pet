@@ -20,13 +20,13 @@ import kotlin.math.ceil
 @SuppressLint("ViewConstructor")
 class PetBubbleOverlayView(context: Context) : View(context) {
 
-    private val dp = resources.displayMetrics.density
-    private val padH = 13.5f * dp
-    private val padV = 9.5f * dp
-    private val tailH = 7.5f * dp
-    private val tailHalfW = 6.5f * dp
-    private val cornerRadius = 18f * dp
-    private val strokePad = 2f * dp
+    private var dp = 1f
+    private var padH = 0f
+    private var padV = 0f
+    private var tailH = 0f
+    private var tailHalfW = 0f
+    private var cornerRadius = 0f
+    private var strokePad = 0f
 
     private val bubbleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(240, 26, 29, 44)
@@ -35,20 +35,22 @@ class PetBubbleOverlayView(context: Context) : View(context) {
     private val bubbleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(178, 122, 162, 247)
         style = Paint.Style.STROKE
-        strokeWidth = 1.3f * dp
+        strokeJoin = Paint.Join.ROUND
     }
-    private val bubbleTailPath = Path()
+    private val bodyRect = RectF()
+    private val bubblePath = Path()
+    private val tailPath = Path()
 
     // NOTE: TextPaint defines its own `density = 1.0f` field; use `dp` to avoid shadowing.
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.density = dp
         color = Color.rgb(230, 236, 255) // #e6ecff
-        textSize = 13.2f * dp
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private var cachedText: String = ""
     private var cachedMaxWidthPx: Int = 0
+    private var cachedDensity: Float = 0f
+    private var cachedFontScale: Float = 0f
     private var cachedLayout: StaticLayout? = null
     private var bubbleStyle: String = "normal"
     private var bubbleAlpha: Float = 0f
@@ -59,10 +61,54 @@ class PetBubbleOverlayView(context: Context) : View(context) {
     private var bubbleWinW: Int = 0
     private var bubbleWinH: Int = 0
 
+    private var cachedPathW: Float = -1f
+    private var cachedPathH: Float = -1f
+    private var cachedPathTailX: Float = Float.NaN
+    private var cachedPathTailOnTop: Boolean = false
+    private var cachedPathDp: Float = -1f
+
+    private var cachedColorValid: Boolean = false
+    private var cachedIsDark: Boolean = false
+    private var cachedColorStyle: String = ""
+    private var cachedFillColor: Int = 0
+    private var cachedFillBaseA: Int = 240
+    private var cachedStrokeColor: Int = 0
+    private var cachedStrokeBaseA: Int = 180
+    private var cachedFgColor: Int = 0
+
+    init {
+        refreshMetrics(resources.displayMetrics.density, resources.configuration.fontScale)
+    }
+
+    private fun refreshMetrics(density: Float, fontScale: Float) {
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val safeFontScale = fontScale.coerceAtLeast(0.5f)
+        dp = safeDensity
+        padH = 13.5f * dp
+        padV = 9.5f * dp
+        tailH = 7.5f * dp
+        tailHalfW = 6.5f * dp
+        cornerRadius = 18f * dp
+        strokePad = 2f * dp
+        bubbleStrokePaint.strokeWidth = 1.3f * dp
+        textPaint.density = dp
+        textPaint.textSize = 13.2f * dp * safeFontScale
+    }
+
     private fun ensureLayout(text: String, maxWidthPx: Int): StaticLayout {
+        val currentDensity = resources.displayMetrics.density
+        val currentFontScale = resources.configuration.fontScale
         val existing = cachedLayout
-        if (existing != null && cachedText == text && cachedMaxWidthPx == maxWidthPx) {
+        if (existing != null &&
+            cachedText == text &&
+            cachedMaxWidthPx == maxWidthPx &&
+            cachedDensity == currentDensity &&
+            cachedFontScale == currentFontScale
+        ) {
             return existing
+        }
+        if (cachedDensity != currentDensity || cachedFontScale != currentFontScale) {
+            refreshMetrics(currentDensity, currentFontScale)
         }
         val maxTextW = minOf(
             (236f * dp).toInt(),
@@ -81,6 +127,8 @@ class PetBubbleOverlayView(context: Context) : View(context) {
         val bh = layout.height + padV * 2
         cachedText = text
         cachedMaxWidthPx = maxWidthPx
+        cachedDensity = currentDensity
+        cachedFontScale = currentFontScale
         cachedLayout = layout
         bodyWidthPx = bw
         bodyHeightPx = bh
@@ -128,92 +176,163 @@ class PetBubbleOverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val layout = cachedLayout ?: return
+        val existing = cachedLayout ?: return
         val fade = bubbleAlpha.coerceIn(0f, 1f)
         if (fade <= 0.02f) return
+        val layout = if (cachedDensity != resources.displayMetrics.density ||
+            cachedFontScale != resources.configuration.fontScale
+        ) {
+            ensureLayout(cachedText, cachedMaxWidthPx)
+        } else {
+            existing
+        }
 
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        val (fillColor, fillBaseA, strokeColor, strokeBaseA, fgColor) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (isDark) {
-                val bg = context.getColor(android.R.color.system_neutral1_900)
-                val fg = context.getColor(android.R.color.system_neutral1_50)
+        if (!cachedColorValid || cachedIsDark != isDark || cachedColorStyle != bubbleStyle) {
+            cachedColorValid = true
+            cachedIsDark = isDark
+            cachedColorStyle = bubbleStyle
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (isDark) {
+                    val bg = context.getColor(android.R.color.system_neutral1_900)
+                    cachedFgColor = context.getColor(android.R.color.system_neutral1_50)
+                    when (bubbleStyle) {
+                        "angry" -> {
+                            cachedFillColor = Color.rgb(68, 28, 38)
+                            cachedFillBaseA = 244
+                            cachedStrokeColor = Color.rgb(255, 138, 158)
+                            cachedStrokeBaseA = 224
+                        }
+                        "roast" -> {
+                            cachedFillColor = bg
+                            cachedFillBaseA = 240
+                            cachedStrokeColor = context.getColor(android.R.color.system_accent3_200)
+                            cachedStrokeBaseA = 210
+                        }
+                        else -> {
+                            cachedFillColor = bg
+                            cachedFillBaseA = 240
+                            cachedStrokeColor = context.getColor(android.R.color.system_accent1_200)
+                            cachedStrokeBaseA = 190
+                        }
+                    }
+                } else {
+                    val bg = context.getColor(android.R.color.system_neutral1_50)
+                    cachedFgColor = context.getColor(android.R.color.system_neutral1_900)
+                    when (bubbleStyle) {
+                        "angry" -> {
+                            cachedFillColor = Color.rgb(255, 232, 236)
+                            cachedFillBaseA = 246
+                            cachedStrokeColor = Color.rgb(186, 26, 26)
+                            cachedStrokeBaseA = 205
+                        }
+                        "roast" -> {
+                            cachedFillColor = bg
+                            cachedFillBaseA = 244
+                            cachedStrokeColor = context.getColor(android.R.color.system_accent3_600)
+                            cachedStrokeBaseA = 200
+                        }
+                        else -> {
+                            cachedFillColor = bg
+                            cachedFillBaseA = 244
+                            cachedStrokeColor = context.getColor(android.R.color.system_accent1_600)
+                            cachedStrokeBaseA = 180
+                        }
+                    }
+                }
+            } else if (isDark) {
+                cachedFgColor = Color.rgb(230, 236, 255)
                 when (bubbleStyle) {
-                    "angry" -> arrayOf(Color.rgb(68, 28, 38), 244, Color.rgb(255, 138, 158), 224, fg)
-                    "roast" -> arrayOf(bg, 240, context.getColor(android.R.color.system_accent3_200), 210, fg)
-                    else -> arrayOf(bg, 240, context.getColor(android.R.color.system_accent1_200), 190, fg)
+                    "angry" -> {
+                        cachedFillColor = Color.rgb(44, 24, 38)
+                        cachedFillBaseA = 244
+                        cachedStrokeColor = Color.rgb(247, 118, 142)
+                        cachedStrokeBaseA = 224
+                    }
+                    "roast" -> {
+                        cachedFillColor = Color.rgb(34, 26, 48)
+                        cachedFillBaseA = 242
+                        cachedStrokeColor = Color.rgb(187, 154, 247)
+                        cachedStrokeBaseA = 200
+                    }
+                    else -> {
+                        cachedFillColor = Color.rgb(26, 29, 44)
+                        cachedFillBaseA = 240
+                        cachedStrokeColor = Color.rgb(122, 162, 247)
+                        cachedStrokeBaseA = 178
+                    }
                 }
             } else {
-                val bg = context.getColor(android.R.color.system_neutral1_50)
-                val fg = context.getColor(android.R.color.system_neutral1_900)
+                cachedFgColor = Color.rgb(25, 27, 36)
                 when (bubbleStyle) {
-                    "angry" -> arrayOf(Color.rgb(255, 232, 236), 246, Color.rgb(186, 26, 26), 205, fg)
-                    "roast" -> arrayOf(bg, 244, context.getColor(android.R.color.system_accent3_600), 200, fg)
-                    else -> arrayOf(bg, 244, context.getColor(android.R.color.system_accent1_600), 180, fg)
+                    "angry" -> {
+                        cachedFillColor = Color.rgb(255, 232, 236)
+                        cachedFillBaseA = 246
+                        cachedStrokeColor = Color.rgb(186, 26, 26)
+                        cachedStrokeBaseA = 205
+                    }
+                    "roast" -> {
+                        cachedFillColor = Color.rgb(244, 240, 255)
+                        cachedFillBaseA = 244
+                        cachedStrokeColor = Color.rgb(111, 78, 179)
+                        cachedStrokeBaseA = 200
+                    }
+                    else -> {
+                        cachedFillColor = Color.rgb(248, 249, 255)
+                        cachedFillBaseA = 244
+                        cachedStrokeColor = Color.rgb(59, 102, 196)
+                        cachedStrokeBaseA = 180
+                    }
                 }
             }
-        } else if (isDark) {
-            val fg = Color.rgb(230, 236, 255)
-            when (bubbleStyle) {
-                "angry" -> arrayOf(Color.rgb(44, 24, 38), 244, Color.rgb(247, 118, 142), 224, fg)
-                "roast" -> arrayOf(Color.rgb(34, 26, 48), 242, Color.rgb(187, 154, 247), 200, fg)
-                else -> arrayOf(Color.rgb(26, 29, 44), 240, Color.rgb(122, 162, 247), 178, fg)
-            }
-        } else {
-            val fg = Color.rgb(25, 27, 36)
-            when (bubbleStyle) {
-                "angry" -> arrayOf(Color.rgb(255, 232, 236), 246, Color.rgb(186, 26, 26), 205, fg)
-                "roast" -> arrayOf(Color.rgb(244, 240, 255), 244, Color.rgb(111, 78, 179), 200, fg)
-                else -> arrayOf(Color.rgb(248, 249, 255), 244, Color.rgb(59, 102, 196), 180, fg)
-            }
         }
-        bubbleFillPaint.color = fillColor
-        bubbleFillPaint.alpha = (fillBaseA * fade).toInt().coerceIn(0, 255)
-        bubbleStrokePaint.color = strokeColor
-        bubbleStrokePaint.alpha = (strokeBaseA * fade).toInt().coerceIn(0, 255)
-        textPaint.color = fgColor
+        bubbleFillPaint.color = cachedFillColor
+        bubbleFillPaint.alpha = (cachedFillBaseA * fade).toInt().coerceIn(0, 255)
+        bubbleStrokePaint.color = cachedStrokeColor
+        bubbleStrokePaint.alpha = (cachedStrokeBaseA * fade).toInt().coerceIn(0, 255)
+        textPaint.color = cachedFgColor
         textPaint.alpha = (255 * fade).toInt().coerceIn(0, 255)
 
         val bodyTop = if (tailOnTop) strokePad + tailH else strokePad
-        val rect = RectF(strokePad, bodyTop, strokePad + bodyWidthPx, bodyTop + bodyHeightPx)
+        bodyRect.set(strokePad, bodyTop, strokePad + bodyWidthPx, bodyTop + bodyHeightPx)
 
-        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bubbleFillPaint)
-        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bubbleStrokePaint)
-
-        val minTailX = rect.left + cornerRadius * 0.7f + tailHalfW
-        val maxTailX = (rect.right - cornerRadius * 0.7f - tailHalfW).coerceAtLeast(minTailX)
+        val minTailX = bodyRect.left + cornerRadius * 0.7f + tailHalfW
+        val maxTailX = (bodyRect.right - cornerRadius * 0.7f - tailHalfW).coerceAtLeast(minTailX)
         val cxTail = tailCenterX.coerceIn(minTailX, maxTailX)
 
-        if (tailOnTop) {
-            bubbleTailPath.reset()
-            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.top + 1.2f * dp)
-            bubbleTailPath.lineTo(cxTail, rect.top - tailH)
-            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.top + 1.2f * dp)
-            bubbleTailPath.close()
-            canvas.drawPath(bubbleTailPath, bubbleFillPaint)
-
-            bubbleTailPath.reset()
-            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.top + 0.3f * dp)
-            bubbleTailPath.lineTo(cxTail, rect.top - tailH)
-            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.top + 0.3f * dp)
-            canvas.drawPath(bubbleTailPath, bubbleStrokePaint)
-        } else {
-            bubbleTailPath.reset()
-            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom - 1.2f * dp)
-            bubbleTailPath.lineTo(cxTail, rect.bottom + tailH)
-            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom - 1.2f * dp)
-            bubbleTailPath.close()
-            canvas.drawPath(bubbleTailPath, bubbleFillPaint)
-
-            bubbleTailPath.reset()
-            bubbleTailPath.moveTo(cxTail - tailHalfW, rect.bottom - 0.3f * dp)
-            bubbleTailPath.lineTo(cxTail, rect.bottom + tailH)
-            bubbleTailPath.lineTo(cxTail + tailHalfW, rect.bottom - 0.3f * dp)
-            canvas.drawPath(bubbleTailPath, bubbleStrokePaint)
+        if (cachedPathW != bodyWidthPx ||
+            cachedPathH != bodyHeightPx ||
+            cachedPathTailX != cxTail ||
+            cachedPathTailOnTop != tailOnTop ||
+            cachedPathDp != dp
+        ) {
+            bubblePath.reset()
+            bubblePath.addRoundRect(bodyRect, cornerRadius, cornerRadius, Path.Direction.CW)
+            tailPath.reset()
+            if (tailOnTop) {
+                tailPath.moveTo(cxTail - tailHalfW, bodyRect.top + 1.5f * dp)
+                tailPath.lineTo(cxTail, bodyRect.top - tailH)
+                tailPath.lineTo(cxTail + tailHalfW, bodyRect.top + 1.5f * dp)
+            } else {
+                tailPath.moveTo(cxTail - tailHalfW, bodyRect.bottom - 1.5f * dp)
+                tailPath.lineTo(cxTail, bodyRect.bottom + tailH)
+                tailPath.lineTo(cxTail + tailHalfW, bodyRect.bottom - 1.5f * dp)
+            }
+            tailPath.close()
+            bubblePath.op(tailPath, Path.Op.UNION)
+            cachedPathW = bodyWidthPx
+            cachedPathH = bodyHeightPx
+            cachedPathTailX = cxTail
+            cachedPathTailOnTop = tailOnTop
+            cachedPathDp = dp
         }
 
+        canvas.drawPath(bubblePath, bubbleFillPaint)
+        canvas.drawPath(bubblePath, bubbleStrokePaint)
+
         canvas.save()
-        canvas.translate(rect.left + (rect.width() - layout.width) / 2f, rect.top + padV)
+        canvas.translate(bodyRect.left + (bodyRect.width() - layout.width) / 2f, bodyRect.top + padV)
         layout.draw(canvas)
         canvas.restore()
     }

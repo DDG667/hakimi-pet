@@ -8,32 +8,53 @@ use jni::JNIEnv;
 use serde_json::json;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+fn clear_pending_exception(env: &JNIEnv<'_>) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
 fn read_jstring(env: &mut JNIEnv<'_>, s: JString<'_>) -> Result<String, String> {
     if s.is_null() {
         return Ok(String::new());
     }
-    env.get_string(&s)
-        .map(|js| js.into())
-        .map_err(|e| format!("JNI get_string failed: {e}"))
+    match env.get_string(&s) {
+        Ok(js) => Ok(js.into()),
+        Err(e) => {
+            clear_pending_exception(env);
+            Err(format!("JNI get_string failed: {e}"))
+        }
+    }
 }
 
 fn read_opt_jstring(env: &mut JNIEnv<'_>, s: JString<'_>) -> Option<String> {
     if s.is_null() {
         return None;
     }
-    env.get_string(&s)
-        .ok()
-        .map(|js| {
+    match env.get_string(&s) {
+        Ok(js) => {
             let st: String = js.into();
-            st
-        })
-        .filter(|st| !st.trim().is_empty())
+            if st.trim().is_empty() {
+                None
+            } else {
+                Some(st)
+            }
+        }
+        Err(_) => {
+            clear_pending_exception(env);
+            None
+        }
+    }
 }
 
 fn to_jstring(env: &JNIEnv<'_>, s: &str) -> jstring {
-    env.new_string(s)
-        .map(|js| js.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    match env.new_string(s) {
+        Ok(js) => js.into_raw(),
+        Err(_) => {
+            clear_pending_exception(env);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 fn guard_json(env: &JNIEnv<'_>, f: impl FnOnce() -> String) -> jstring {
@@ -101,9 +122,13 @@ pub extern "system" fn Java_dev_cplus_hakimi_pet_core_HakimiNative_nativeGetSpri
     let idx = variant_index.max(0) as usize;
     let bytes =
         catch_unwind(AssertUnwindSafe(|| get_sprite_png(&mood_str, idx))).unwrap_or_default();
-    env.byte_array_from_slice(&bytes)
-        .or_else(|_| env.new_byte_array(0))
-        .unwrap_or_default()
+    match env.byte_array_from_slice(&bytes) {
+        Ok(arr) => arr,
+        Err(_) => {
+            clear_pending_exception(&env);
+            JByteArray::default()
+        }
+    }
 }
 
 #[no_mangle]

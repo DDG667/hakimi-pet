@@ -201,16 +201,21 @@ pub fn create_private_staging_dir(prefix: &str) -> Result<PathBuf, String> {
         std::process::id(),
         fastrand::u32(..)
     ));
-    fs::create_dir(&dir)
-        .map_err(|e| format!("failed to create staging dir {}: {e}", dir.display()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("failed to create staging dir {}: {e}", dir.display()))?;
         if let Err(e) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
             let _ = fs::remove_dir_all(&dir);
             return Err(format!("failed to secure staging dir: {e}"));
         }
     }
+    #[cfg(not(unix))]
+    fs::create_dir(&dir)
+        .map_err(|e| format!("failed to create staging dir {}: {e}", dir.display()))?;
     Ok(dir)
 }
 

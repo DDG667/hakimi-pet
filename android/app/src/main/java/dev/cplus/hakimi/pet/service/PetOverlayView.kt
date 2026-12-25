@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -22,13 +23,14 @@ class PetOverlayView(
     private val onSnapshotChanged: (FrameSnapshot) -> Unit,
 ) : View(context) {
 
-    private val dp = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val handler = Handler(Looper.getMainLooper())
 
     private var snapshot: FrameSnapshot? = null
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val drawDst = RectF()
 
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var downRawX = 0f
     private var downRawY = 0f
     private var lastRawX = 0f
@@ -44,15 +46,33 @@ class PetOverlayView(
     }
 
     fun updateSnapshot(newSnapshot: FrameSnapshot) {
+        val prev = snapshot
         snapshot = newSnapshot
         val desiredSize = computeWindowSizePx(newSnapshot.scale)
         if (measuredWidth != desiredSize.first || measuredHeight != desiredSize.second) {
             requestLayout()
         }
-        invalidate()
+        val unchanged = prev != null &&
+            prev.mood == newSnapshot.mood &&
+            prev.spriteKey == newSnapshot.spriteKey &&
+            prev.variantIndex == newSnapshot.variantIndex &&
+            prev.packId == newSnapshot.packId &&
+            prev.packRevision == newSnapshot.packRevision &&
+            prev.floatOffsetY == newSnapshot.floatOffsetY &&
+            prev.scaleX == newSnapshot.scaleX &&
+            prev.scaleY == newSnapshot.scaleY &&
+            prev.tiltRad == newSnapshot.tiltRad &&
+            prev.opacity == newSnapshot.opacity &&
+            prev.scale == newSnapshot.scale &&
+            prev.stealth == newSnapshot.stealth &&
+            prev.dragging == newSnapshot.dragging
+        if (!unchanged) {
+            invalidate()
+        }
     }
 
     fun computeWindowSizePx(scale: Float): Pair<Int, Int> {
+        val dp = resources.displayMetrics.density
         val avatarPx = (128f * scale.coerceIn(0.6f, 1.8f) * dp).toInt()
         val sizePx = avatarPx + (12 * dp).toInt()
         return sizePx to sizePx
@@ -67,6 +87,7 @@ class PetOverlayView(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val snap = snapshot ?: return
+        val dp = resources.displayMetrics.density
         val w = width.toFloat()
         val h = height.toFloat()
 
@@ -83,8 +104,8 @@ class PetOverlayView(
         canvas.translate(cx, cy)
         canvas.rotate(Math.toDegrees(snap.tiltRad.toDouble()).toFloat())
         canvas.scale(snap.scaleX, snap.scaleY)
-        val dst = RectF(-avatarSize / 2f, -avatarSize / 2f, avatarSize / 2f, avatarSize / 2f)
-        canvas.drawBitmap(bmp, null, dst, bitmapPaint)
+        drawDst.set(-avatarSize / 2f, -avatarSize / 2f, avatarSize / 2f, avatarSize / 2f)
+        canvas.drawBitmap(bmp, null, drawDst, bitmapPaint)
         canvas.restore()
     }
 
@@ -92,6 +113,7 @@ class PetOverlayView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
                 downRawX = event.rawX
                 downRawY = event.rawY
                 lastRawX = event.rawX
@@ -102,6 +124,9 @@ class PetOverlayView(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (activePointerId == MotionEvent.INVALID_POINTER_ID) return true
+                val pointerIndex = event.findPointerIndex(activePointerId)
+                if (pointerIndex < 0) return true
                 val totalDist = hypot(
                     (event.rawX - downRawX).toDouble(),
                     (event.rawY - downRawY).toDouble(),
@@ -111,7 +136,7 @@ class PetOverlayView(
                     isDragging = true
                     onSnapshotChanged(HakimiNative.onPointerEvent(HakimiNative.POINTER_DRAG_START))
                 }
-                if (isDragging) {
+                if (isDragging && event.pointerCount == 1) {
                     val dx = (event.rawX - lastRawX).toInt()
                     val dy = (event.rawY - lastRawY).toInt()
                     if (dx != 0 || dy != 0) {
@@ -129,14 +154,30 @@ class PetOverlayView(
                 }
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upIndex = event.actionIndex
+                val upId = event.getPointerId(upIndex)
+                if (upId == activePointerId) {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    handler.removeCallbacks(longPressRunnable)
+                    if (isDragging) {
+                        isDragging = false
+                        onSnapshotChanged(HakimiNative.onPointerEvent(HakimiNative.POINTER_DRAG_END))
+                        onDragEnded()
+                    }
+                }
+                return true
+            }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(longPressRunnable)
+                val wasPrimary = activePointerId != MotionEvent.INVALID_POINTER_ID
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 if (isDragging) {
                     isDragging = false
                     onSnapshotChanged(HakimiNative.onPointerEvent(HakimiNative.POINTER_DRAG_END))
                     onDragEnded()
-                } else {
-                    val now = System.currentTimeMillis()
+                } else if (wasPrimary) {
+                    val now = SystemClock.uptimeMillis()
                     if (now - lastTapMs <= 300L) {
                         lastTapMs = 0L
                         onSnapshotChanged(HakimiNative.onPointerEvent(HakimiNative.POINTER_TOGGLE_STEALTH))
@@ -149,9 +190,11 @@ class PetOverlayView(
             }
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPressRunnable)
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 if (isDragging) {
                     isDragging = false
                     onSnapshotChanged(HakimiNative.onPointerEvent(HakimiNative.POINTER_CANCEL))
+                    onDragEnded()
                 }
                 return true
             }
@@ -161,6 +204,7 @@ class PetOverlayView(
 
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(longPressRunnable)
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         isDragging = false
         super.onDetachedFromWindow()
     }

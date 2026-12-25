@@ -14,7 +14,7 @@ use crate::core::mood::Mood;
 use std::time::{Duration, Instant};
 
 impl PetState {
-    pub(super) fn cancel_pending_ai(&mut self) {
+    pub fn cancel_pending_ai(&mut self) {
         self.ai_in_flight_id = None;
         self.ai_in_flight_thinking = false;
         self.ai_result_during_drag = None;
@@ -65,7 +65,17 @@ impl PetState {
     }
 
     pub fn ai_memory_used_turns(&self) -> usize {
-        self.ai_memory_store().messages.len() / 2
+        if !self.config.ai.memory_enabled() {
+            return 0;
+        }
+        let ttl_secs = self.config.ai.memory_ttl_mins.saturating_mul(60);
+        if ttl_secs > 0
+            && self.ai_updated_at > 0
+            && unix_now_secs().saturating_sub(self.ai_updated_at) > ttl_secs
+        {
+            return 0;
+        }
+        self.ai_history.len() / 2
     }
 
     pub(super) fn compact_ambient_state(&mut self) {
@@ -646,6 +656,9 @@ impl PetState {
         let lower = trimmed.to_ascii_lowercase();
         let msg = if lower.starts_with("http://") || lower.starts_with("https://") {
             let clean_url = trimmed.trim_end_matches('/');
+            if crate::core::config::extract_url_host(clean_url).is_none() {
+                return self.show_message(msg_ai_clipboard_invalid(lang), Mood::Sweat, 5);
+            }
             let old_url = self
                 .config
                 .ai
@@ -671,7 +684,13 @@ impl PetState {
                 &crate::core::config::redact_url_secrets(&self.config.ai.base_url),
             )
         } else {
-            self.config.ai.api_key = trimmed.to_string();
+            let validated = match crate::core::config::validate_api_key(trimmed) {
+                Ok(k) => k,
+                Err(_) => {
+                    return self.show_message(msg_ai_clipboard_invalid(lang), Mood::Sweat, 5);
+                }
+            };
+            self.config.ai.api_key = validated;
             self.config.clamp();
             msg_ai_key_pasted(lang, &AiConfig::masked_key_preview(trimmed))
         };

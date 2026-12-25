@@ -9,6 +9,7 @@ import java.util.zip.ZipInputStream
 object PackImporter {
     private const val MAX_TOTAL_BYTES = 24L * 1024L * 1024L
     private const val MAX_ENTRIES = 128
+    private val importLock = Any()
 
     data class ImportResult(
         val ok: Boolean,
@@ -16,9 +17,14 @@ object PackImporter {
         val message: String,
     )
 
-    fun importZip(context: Context, uri: Uri): ImportResult {
+    fun importZip(context: Context, uri: Uri): ImportResult = synchronized(importLock) {
         val packsRoot = File(context.filesDir, "packs").apply { mkdirs() }
-        val staging = File(packsRoot, ".import-${System.currentTimeMillis()}").apply { mkdirs() }
+        packsRoot.listFiles()?.forEach { f ->
+            if (f.isDirectory && (f.name.startsWith(".backup-") || f.name.startsWith(".import-"))) {
+                runCatching { f.deleteRecursively() }
+            }
+        }
+        val staging = File(packsRoot, ".import-${System.nanoTime()}").apply { mkdirs() }
         return try {
             val stream = context.contentResolver.openInputStream(uri)
                 ?: return ImportResult(false, message = "Cannot open selected zip file")
@@ -35,13 +41,22 @@ object PackImporter {
                         return ImportResult(false, message = "Zip has too many entries (max $MAX_ENTRIES)")
                     }
                     val cleanName = entry.name.replace('\\', '/')
-                    if (cleanName.startsWith("/") || cleanName.contains("..")) {
-                        return ImportResult(false, message = "Rejected unsafe path in zip: ${entry.name}")
+                    if (cleanName == "__MACOSX" || cleanName.startsWith("__MACOSX/")) {
+                        zis.closeEntry()
+                        continue
                     }
-                    val outFile = File(staging, cleanName)
+                    if (cleanName.startsWith("/") || cleanName.contains("..")) {
+                        return@synchronized ImportResult(false, message = "Rejected unsafe path in zip: ${entry.name}")
+                    }
+                    val trimmed = cleanName.trim('/')
+                    if (trimmed.isEmpty() || trimmed == ".") {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val outFile = File(staging, trimmed)
                     val outCanon = outFile.canonicalPath
-                    if (!outCanon.startsWith(stagingCanon) && outCanon != staging.canonicalPath) {
-                        return ImportResult(false, message = "Zip-slip path rejected: ${entry.name}")
+                    if (!outCanon.startsWith(stagingCanon)) {
+                        return@synchronized ImportResult(false, message = "Zip-slip path rejected: ${entry.name}")
                     }
                     if (entry.isDirectory) {
                         outFile.mkdirs()
@@ -53,7 +68,7 @@ object PackImporter {
                                 if (read <= 0) break
                                 totalBytes += read
                                 if (totalBytes > MAX_TOTAL_BYTES) {
-                                    return ImportResult(false, message = "Zip exceeds 24 MiB extracted limit")
+                                    return@synchronized ImportResult(false, message = "Zip exceeds 24 MiB extracted limit")
                                 }
                                 out.write(buf, 0, read)
                             }
@@ -63,29 +78,33 @@ object PackImporter {
                 }
             }
 
-            // Support either pack.toml at root or inside a single top-level folder.
+            // Support either pack.toml at root or inside a single top-level folder (ignoring __MACOSX).
             val packDir = if (File(staging, "pack.toml").isFile) {
                 staging
             } else {
-                val subdirs = staging.listFiles()?.filter { it.isDirectory } ?: emptyList()
+                val subdirs = staging.listFiles()?.filter { it.isDirectory && it.name != "__MACOSX" } ?: emptyList()
                 if (subdirs.size == 1 && File(subdirs[0], "pack.toml").isFile) {
                     subdirs[0]
                 } else {
-                    return ImportResult(false, message = "pack.toml not found in zip")
+                    return@synchronized ImportResult(false, message = "pack.toml not found in zip")
                 }
             }
 
             val report = HakimiNative.validatePack(packDir.absolutePath)
             if (!report.valid || report.id.isNullOrBlank()) {
                 val errText = report.errors.joinToString("; ").ifBlank { "Invalid pack" }
-                return ImportResult(false, message = "Validation failed: $errText")
+                return@synchronized ImportResult(false, message = "Validation failed: $errText")
             }
 
             val dest = File(packsRoot, report.id)
+            val packsCanon = packsRoot.canonicalPath + File.separator
+            if (!dest.canonicalPath.startsWith(packsCanon)) {
+                return@synchronized ImportResult(false, message = "Rejected unsafe pack destination id '${report.id}'")
+            }
             val backup = if (dest.exists()) {
                 val b = File(packsRoot, ".backup-${report.id}-${System.nanoTime()}")
                 if (!dest.renameTo(b)) {
-                    return ImportResult(false, message = "Failed to back up existing pack '${report.id}'")
+                    return@synchronized ImportResult(false, message = "Failed to back up existing pack '${report.id}'")
                 }
                 b
             } else {
@@ -96,7 +115,6 @@ object PackImporter {
                     true
                 } else {
                     packDir.copyRecursively(dest, overwrite = true)
-                    true
                 }
             }.getOrDefault(false)
             if (!moveOk) {

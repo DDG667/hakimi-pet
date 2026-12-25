@@ -99,7 +99,14 @@ impl Renderer {
                 media_playing: pet.media_playing,
                 pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
                 hovered_idx: pet.menu_hover,
-                ai_memory_used: pet.ai_memory_used_turns(),
+                ai_memory_used: if matches!(
+                    pet.menu_page,
+                    crate::core::pet::MenuPage::AiSettings | crate::core::pet::MenuPage::AiMemory
+                ) {
+                    pet.ai_memory_used_turns()
+                } else {
+                    0
+                },
                 confirm_clear_memory: pet.confirm_clear_memory,
                 confirm_clear_pack_memory: pet.confirm_clear_pack_memory,
                 discovered_packs: &pet.discovered_packs,
@@ -273,7 +280,15 @@ impl Renderer {
                         media_playing: pet.media_playing,
                         pomodoro_rem_secs: pet.pomodoro_remaining_secs(),
                         hovered_idx: pet.menu_hover,
-                        ai_memory_used: pet.ai_memory_used_turns(),
+                        ai_memory_used: if matches!(
+                            pet.menu_page,
+                            crate::core::pet::MenuPage::AiSettings
+                                | crate::core::pet::MenuPage::AiMemory
+                        ) {
+                            pet.ai_memory_used_turns()
+                        } else {
+                            0
+                        },
                         confirm_clear_memory: pet.confirm_clear_memory,
                         confirm_clear_pack_memory: pet.confirm_clear_pack_memory,
                         discovered_packs: &pet.discovered_packs,

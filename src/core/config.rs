@@ -1633,13 +1633,23 @@ fn runtime_dir() -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
             let path = PathBuf::from(dir);
             if !path.as_os_str().is_empty() && path.is_dir() {
                 return path;
             }
         }
-        std::env::temp_dir()
+        let uid = current_uid();
+        let fallback = std::env::temp_dir().join(format!("hakimi-pet-{uid}"));
+        let _ = fs::DirBuilder::new().mode(0o700).create(&fallback);
+        if let Ok(meta) = fs::symlink_metadata(&fallback) {
+            if !meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == uid {
+                let _ = fs::set_permissions(&fallback, fs::Permissions::from_mode(0o700));
+                return fallback;
+            }
+        }
+        state_dir()
     }
 }
 

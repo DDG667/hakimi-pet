@@ -143,7 +143,7 @@ function global:prompt {
                     Invoke-HakimiPoke -Text $doneText -Mood $dmood -Duration 6
                 }
             }
-        } elseif ($hist) {
+        } elseif ($isNewCmd -and $hist) {
             $cmdLine = $hist.CommandLine.Trim()
             $parts = $cmdLine -split '\s+'
             $w1 = if ($parts.Count -ge 1) { $parts[0] } else { "" }

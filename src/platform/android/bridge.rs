@@ -1,10 +1,10 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use crate::core::ai::{
-    append_memory_turn_if_gen, ask, clear_all_memory, clear_memory_for_pack,
-    execute_ambient_request, format_chat_reply_memory, load_memory_store_with_limits,
-    memory_generation, save_memory_store_if_gen, sync_and_load_ambient_memory, test_connection,
-    AiResult,
+    append_memory_turn_if_gen_for_pack, ask, clear_all_memory, clear_memory_for_pack,
+    execute_ambient_request, format_chat_reply_memory, load_memory_store_with_limits_for_pack,
+    memory_generation_for_pack, save_memory_store_if_gen, sync_and_load_ambient_memory,
+    test_connection, AiResult,
 };
 use crate::core::config::{
     init_config_dir, init_state_dir, load_config, save_config, AiConfig, AppConfig,
@@ -21,6 +21,8 @@ use crate::core::pet::{PetState, StateOutcome};
 use crate::core::update::APP_VERSION;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -41,6 +43,7 @@ pub const POINTER_CANCEL: i32 = 9;
 const DRAG_THRESHOLD_PX: f32 = 10.0;
 const LONG_PRESS_MS: u64 = 220;
 const PERIODIC_TICK_INTERVAL: Duration = Duration::from_secs(10);
+const MAX_PENDING_CHAT_REPLIES: usize = 16;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FrameSnapshot {
@@ -49,6 +52,7 @@ pub struct FrameSnapshot {
     pub variant_index: usize,
     pub pack_id: String,
     pub pack_revision: u64,
+    pub language: String,
     pub float_offset_y: i32,
     pub scale_x: f32,
     pub scale_y: f32,
@@ -58,6 +62,7 @@ pub struct FrameSnapshot {
     pub stealth: bool,
     pub dragging: bool,
     pub ai_thinking: bool,
+    pub chat_in_flight: bool,
     pub bubble_text: Option<String>,
     pub bubble_style: String,
     pub bubble_alpha: f32,
@@ -87,6 +92,7 @@ pub struct AndroidRuntime {
     ambient_rx: Receiver<AiResult>,
     chat_tx: Sender<ChatReplyEvent>,
     chat_rx: Receiver<ChatReplyEvent>,
+    pending_chat_replies: VecDeque<ChatReplyEvent>,
     chat_seq: u64,
     chat_in_flight_id: Option<u64>,
     last_periodic_tick: Instant,
@@ -131,6 +137,7 @@ impl AndroidRuntime {
             ambient_rx,
             chat_tx,
             chat_rx,
+            pending_chat_replies: VecDeque::new(),
             chat_seq: 0,
             chat_in_flight_id: None,
             last_periodic_tick: Instant::now(),
@@ -159,6 +166,7 @@ impl AndroidRuntime {
             ambient_rx,
             chat_tx,
             chat_rx,
+            pending_chat_replies: VecDeque::new(),
             chat_seq: 0,
             chat_in_flight_id: None,
             last_periodic_tick: Instant::now(),
@@ -209,6 +217,7 @@ impl AndroidRuntime {
             variant_index,
             pack_id,
             pack_revision: rev,
+            language: self.state.config.language.clone(),
             float_offset_y: self.state.current_float_px(),
             scale_x,
             scale_y,
@@ -218,6 +227,7 @@ impl AndroidRuntime {
             stealth: self.state.stealth,
             dragging: self.state.dragging,
             ai_thinking: is_thinking,
+            chat_in_flight: self.chat_in_flight_id.is_some(),
             bubble_text,
             bubble_style,
             bubble_alpha,
@@ -229,9 +239,19 @@ impl AndroidRuntime {
         if self.persist_to_disk && outcome.save_config {
             let _ = save_config(&self.state.config);
         }
-        if self.persist_to_disk && outcome.save_ai_memory && self.state.config.ai.memory_enabled() {
+        if self.persist_to_disk
+            && outcome.save_ai_memory
+            && self.state.config.ai.persist_context
+            && self.state.config.ai.memory_enabled()
+        {
             let store = self.state.ai_memory_store();
-            let _ = save_memory_store_if_gen("ambient", &store, self.state.ai_ambient_gen);
+            if matches!(
+                save_memory_store_if_gen("ambient", &store, self.state.ai_ambient_gen),
+                Ok(false)
+            ) {
+                let (fresh, gen) = sync_and_load_ambient_memory(&self.state.config.ai);
+                self.state.load_ai_memory_store_with_gen(fresh, gen);
+            }
         }
         if outcome.reload_ai_memory {
             let (store, gen) = sync_and_load_ambient_memory(&self.state.config.ai);
@@ -241,13 +261,39 @@ impl AndroidRuntime {
             self.state.discovered_packs = discover_packs();
         }
         if let Some(req) = outcome.ai_request {
+            let req_id = req.id;
+            let fallback_text = req.fallback_text.clone();
+            let fallback_mood = req.fallback_mood;
+            let duration_secs = req.duration_secs;
+            let showed_thinking = req.showed_thinking;
+            let session_id = req.session_id.clone();
+            let memory_gen = req.memory_gen;
             let tx = self.ambient_tx.clone();
-            let _ = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("hakimi-android-ai".to_string())
                 .spawn(move || {
-                    let res = execute_ambient_request(req);
+                    let res = catch_unwind(AssertUnwindSafe(|| execute_ambient_request(req)))
+                        .unwrap_or_else(|_| AiResult {
+                            id: req_id,
+                            reply: Err("internal rust panic".to_string()),
+                            fallback_text,
+                            fallback_mood,
+                            duration_secs,
+                            showed_thinking,
+                            is_test: false,
+                            is_diagnose_bubble: false,
+                            is_dialog_followup: false,
+                            user_prompt: String::new(),
+                            session_id,
+                            dialog_summary: String::new(),
+                            memory_gen,
+                        });
                     let _ = tx.send(res);
-                });
+                })
+                .is_err()
+            {
+                self.state.cancel_pending_ai();
+            }
         }
     }
 
@@ -355,7 +401,35 @@ impl AndroidRuntime {
         self.snapshot()
     }
 
+    fn drain_chat_replies(&mut self) {
+        while let Ok(ev) = self.chat_rx.try_recv() {
+            if self.chat_in_flight_id == Some(ev.id) {
+                self.chat_in_flight_id = None;
+            }
+            if !self.state.stealth {
+                let mood = Mood::from_str(&ev.mood).unwrap_or(if ev.ok {
+                    Mood::Sparkle
+                } else {
+                    Mood::Sweat
+                });
+                let text = if ev.bubble.trim().is_empty() {
+                    ev.detail.clone().unwrap_or_default()
+                } else {
+                    ev.bubble.clone()
+                };
+                if !text.is_empty() {
+                    let _ = self.state.show_message(text, mood, 8);
+                }
+            }
+            if self.pending_chat_replies.len() >= MAX_PENDING_CHAT_REPLIES {
+                self.pending_chat_replies.pop_front();
+            }
+            self.pending_chat_replies.push_back(ev);
+        }
+    }
+
     pub fn tick(&mut self, _dt_ms: i64) -> FrameSnapshot {
+        self.drain_chat_replies();
         while let Ok(res) = self.ambient_rx.try_recv() {
             let out = self.state.on_ai_result(res);
             self.apply_outcome(out);
@@ -393,6 +467,7 @@ impl AndroidRuntime {
         self.chat_in_flight_id = Some(id);
 
         let cfg = self.state.config.ai.clone();
+        let req_pack_id = active_pack_id();
         let lang = self.state.lang();
         let prompt = trimmed.to_string();
         let tx = self.chat_tx.clone();
@@ -401,66 +476,78 @@ impl AndroidRuntime {
         if let Err(e) = std::thread::Builder::new()
             .name("hakimi-android-chat".to_string())
             .spawn(move || {
-                let mem_enabled = cfg.persist_context && cfg.memory_enabled();
-                let max_turns = cfg.effective_memory_turns();
-                let (max_chars, max_summary_chars, compact_ratio) =
-                    cfg.effective_context_limits("chat");
-                let start_gen = memory_generation("chat");
-                let store = if mem_enabled {
-                    Some(load_memory_store_with_limits(
-                        "chat",
-                        max_turns,
-                        cfg.memory_ttl_mins,
-                        max_chars,
-                        max_summary_chars,
-                        compact_ratio,
-                    ))
-                } else {
-                    None
-                };
-                let history = store.as_ref().map(|s| s.messages.as_slice()).unwrap_or(&[]);
-                let summary = store
-                    .as_ref()
-                    .map(|s| s.summary.as_str())
-                    .filter(|s| !s.trim().is_empty());
-                let sid = store.as_ref().map(|s| s.session_id.as_str());
+                let event = catch_unwind(AssertUnwindSafe(|| {
+                    let mem_enabled = cfg.persist_context && cfg.memory_enabled();
+                    let max_turns = cfg.effective_memory_turns();
+                    let (max_chars, max_summary_chars, compact_ratio) =
+                        cfg.effective_context_limits("chat");
+                    let start_gen = memory_generation_for_pack(&req_pack_id, "chat");
+                    let store = if mem_enabled {
+                        Some(load_memory_store_with_limits_for_pack(
+                            &req_pack_id,
+                            "chat",
+                            max_turns,
+                            cfg.memory_ttl_mins,
+                            max_chars,
+                            max_summary_chars,
+                            compact_ratio,
+                        ))
+                    } else {
+                        None
+                    };
+                    let history = store.as_ref().map(|s| s.messages.as_slice()).unwrap_or(&[]);
+                    let summary = store
+                        .as_ref()
+                        .map(|s| s.summary.as_str())
+                        .filter(|s| !s.trim().is_empty());
+                    let sid = store.as_ref().map(|s| s.session_id.as_str());
 
-                let event = match ask(&cfg, lang, &prompt, None, history, summary, sid) {
-                    Ok(reply) => {
-                        if mem_enabled {
-                            let _ = append_memory_turn_if_gen(
-                                "chat",
-                                &prompt,
-                                &format_chat_reply_memory(&reply, 2000),
-                                max_turns,
-                                cfg.memory_ttl_mins,
-                                1600,
-                                2200,
-                                max_chars,
-                                max_summary_chars,
-                                compact_ratio,
-                                sid,
-                                start_gen,
-                            );
+                    match ask(&cfg, lang, &prompt, None, history, summary, sid) {
+                        Ok(reply) => {
+                            if mem_enabled {
+                                let _ = append_memory_turn_if_gen_for_pack(
+                                    &req_pack_id,
+                                    "chat",
+                                    &prompt,
+                                    &format_chat_reply_memory(&reply, 2000),
+                                    max_turns,
+                                    cfg.memory_ttl_mins,
+                                    1600,
+                                    2200,
+                                    max_chars,
+                                    max_summary_chars,
+                                    compact_ratio,
+                                    sid,
+                                    start_gen,
+                                );
+                            }
+                            ChatReplyEvent {
+                                id,
+                                ok: true,
+                                mood: reply.mood.as_str().to_string(),
+                                bubble: reply.bubble,
+                                detail: reply.detail,
+                                error: None,
+                            }
                         }
-                        ChatReplyEvent {
+                        Err(err) => ChatReplyEvent {
                             id,
-                            ok: true,
-                            mood: reply.mood.as_str().to_string(),
-                            bubble: reply.bubble,
-                            detail: reply.detail,
-                            error: None,
-                        }
+                            ok: false,
+                            mood: Mood::Sweat.as_str().to_string(),
+                            bubble: msg_ai_test_failed(lang),
+                            detail: None,
+                            error: Some(err),
+                        },
                     }
-                    Err(err) => ChatReplyEvent {
-                        id,
-                        ok: false,
-                        mood: Mood::Sweat.as_str().to_string(),
-                        bubble: msg_ai_test_failed(lang),
-                        detail: None,
-                        error: Some(err),
-                    },
-                };
+                }))
+                .unwrap_or_else(|_| ChatReplyEvent {
+                    id,
+                    ok: false,
+                    mood: Mood::Sweat.as_str().to_string(),
+                    bubble: msg_ai_test_failed(lang),
+                    detail: None,
+                    error: Some("internal rust panic".to_string()),
+                });
                 let _ = tx.send(event);
             })
         {
@@ -479,23 +566,8 @@ impl AndroidRuntime {
     }
 
     pub fn poll_reply(&mut self) -> Option<ChatReplyEvent> {
-        let ev = self.chat_rx.try_recv().ok()?;
-        if self.chat_in_flight_id == Some(ev.id) {
-            self.chat_in_flight_id = None;
-        }
-        if !self.state.stealth {
-            let mood =
-                Mood::from_str(&ev.mood).unwrap_or(if ev.ok { Mood::Sparkle } else { Mood::Sweat });
-            let text = if ev.bubble.trim().is_empty() {
-                ev.detail.clone().unwrap_or_default()
-            } else {
-                ev.bubble.clone()
-            };
-            if !text.is_empty() {
-                let _ = self.state.show_message(text, mood, 8);
-            }
-        }
-        Some(ev)
+        self.drain_chat_replies();
+        self.pending_chat_replies.pop_front()
     }
 
     pub fn select_pack(&mut self, id: &str) -> Value {
@@ -620,9 +692,29 @@ impl AndroidRuntime {
                 if let Some(v) = ai_obj.get("cooldown_sec").and_then(Value::as_u64) {
                     cfg.ai.cooldown_sec = v;
                 }
+                if let Some(v) = ai_obj.get("persist_context").and_then(Value::as_bool) {
+                    cfg.ai.persist_context = v;
+                }
                 if let Some(v) = ai_obj.get("memory_turns").and_then(Value::as_u64) {
                     cfg.ai.memory_turns = v as usize;
-                    cfg.ai.memory_unlimited = false;
+                    if !ai_obj.contains_key("memory_unlimited") {
+                        cfg.ai.memory_unlimited = false;
+                    }
+                }
+                if let Some(v) = ai_obj.get("memory_unlimited").and_then(Value::as_bool) {
+                    cfg.ai.memory_unlimited = v;
+                }
+                if let Some(v) = ai_obj.get("memory_ttl_mins").and_then(Value::as_u64) {
+                    cfg.ai.memory_ttl_mins = v;
+                }
+                if let Some(v) = ai_obj.get("memory_context_chars").and_then(Value::as_u64) {
+                    cfg.ai.memory_context_chars = v as usize;
+                }
+                if let Some(v) = ai_obj.get("memory_summary_chars").and_then(Value::as_u64) {
+                    cfg.ai.memory_summary_chars = v as usize;
+                }
+                if let Some(v) = ai_obj.get("memory_compact_ratio").and_then(Value::as_u64) {
+                    cfg.ai.memory_compact_ratio = v.min(u8::MAX as u64) as u8;
                 }
                 if let Some(v) = ai_obj.get("react_to_poke").and_then(Value::as_bool) {
                     cfg.ai.react_to_poke = v;
@@ -911,5 +1003,37 @@ mod tests {
         let bumped = std::fs::read_to_string(&gen_path).unwrap();
         assert_eq!(bumped.trim(), "6");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn android_bridge_ai_memory_config_patch_round_trip() {
+        let mut rt = AndroidRuntime::new_in_memory();
+        let res = rt.update_config_json(
+            r#"{"ai":{"persist_context":false,"memory_turns":20,"memory_unlimited":true,"memory_ttl_mins":360,"memory_context_chars":64000,"memory_summary_chars":2400,"memory_compact_ratio":75}}"#,
+        );
+        assert_eq!(res["ok"], true);
+        let parsed: Value = serde_json::from_str(&rt.get_config_json()).unwrap();
+        let ai = &parsed["config"]["ai"];
+        assert_eq!(ai["persist_context"], false);
+        assert_eq!(ai["memory_turns"], 20);
+        assert_eq!(ai["memory_unlimited"], true);
+        assert_eq!(ai["memory_ttl_mins"], 360);
+        assert_eq!(ai["memory_context_chars"], 64000);
+        assert_eq!(ai["memory_summary_chars"], 2400);
+        assert_eq!(ai["memory_compact_ratio"], 75);
+
+        let res2 = rt.update_config_json(r#"{"ai":{"memory_turns":12}}"#);
+        assert_eq!(res2["ok"], true);
+        let parsed2: Value = serde_json::from_str(&rt.get_config_json()).unwrap();
+        assert_eq!(parsed2["config"]["ai"]["memory_turns"], 12);
+        assert_eq!(parsed2["config"]["ai"]["memory_unlimited"], false);
+
+        let res3 = rt.update_config_json(
+            r#"{"ai":{"memory_context_chars":100,"memory_compact_ratio":300}}"#,
+        );
+        assert_eq!(res3["ok"], true);
+        let parsed3: Value = serde_json::from_str(&rt.get_config_json()).unwrap();
+        assert_eq!(parsed3["config"]["ai"]["memory_context_chars"], 4000);
+        assert_eq!(parsed3["config"]["ai"]["memory_compact_ratio"], 100);
     }
 }

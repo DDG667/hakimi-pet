@@ -1057,7 +1057,7 @@ impl App {
         let phys_h = frame.phys_h as i32;
         let stride = phys_w * 4;
         let frame_bytes = (stride as usize).saturating_mul(phys_h as usize);
-        if frame_bytes <= 1024 * 1024 && self.pool.len() > 4 * 1024 * 1024 {
+        if frame_bytes <= 1024 * 1024 && self.pool.len() >= 4 * 1024 * 1024 {
             if let Ok(fresh) = SlotPool::new((frame_bytes * 2).max(1024 * 1024), &self.shm) {
                 self.pool = fresh;
             }

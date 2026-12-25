@@ -83,6 +83,20 @@ where
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
+                let mut ucred: libc::ucred = unsafe { std::mem::zeroed() };
+                let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+                let rc = unsafe {
+                    libc::getsockopt(
+                        stream.as_raw_fd(),
+                        libc::SOL_SOCKET,
+                        libc::SO_PEERCRED,
+                        &mut ucred as *mut libc::ucred as *mut libc::c_void,
+                        &mut len,
+                    )
+                };
+                if rc != 0 || ucred.uid != unsafe { libc::geteuid() } {
+                    continue;
+                }
                 if active_workers.load(Ordering::Relaxed) >= MAX_CONCURRENT_IPC_WORKERS {
                     continue;
                 }

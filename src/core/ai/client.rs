@@ -1,8 +1,9 @@
 use super::memory::{
-    append_memory_turn_if_gen, clip_text_chars, compact_memory_store_with_ratio,
+    append_memory_turn_if_gen_for_pack, clip_text_chars, compact_memory_store_with_ratio,
     compose_system_with_summary, format_ambient_user_memory, format_chat_reply_memory,
-    generate_opencode_session_id, load_memory_store_with_limits, memory_generation,
-    save_memory_store_if_gen, should_carry_chat_context, unix_now_secs, AiMemoryStore,
+    generate_opencode_session_id, load_memory_store_with_limits_for_pack,
+    memory_generation_for_pack, save_memory_store_if_gen_for_pack, should_carry_chat_context,
+    unix_now_secs, AiMemoryStore,
 };
 use super::protocol::{
     anthropic_messages_url, build_anthropic_messages, build_gemini_contents, build_openai_messages,
@@ -559,13 +560,15 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         local_hint,
     } = req.trigger
     {
+        let req_pack_id = crate::core::packs::active_pack_id();
         let now = unix_now_secs();
         let mem_enabled = req.config.persist_context && req.config.memory_enabled();
         let max_turns = req.config.effective_memory_turns();
         let (max_chars, max_summary_chars, compact_ratio) =
             req.config.effective_context_limits("chat");
         let store = if mem_enabled {
-            load_memory_store_with_limits(
+            load_memory_store_with_limits_for_pack(
+                &req_pack_id,
                 "chat",
                 max_turns,
                 req.config.memory_ttl_mins,
@@ -600,7 +603,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         } else {
             String::new()
         };
-        let start_gen = memory_generation("chat");
+        let start_gen = memory_generation_for_pack(&req_pack_id, "chat");
         let user_prompt = build_diagnose_user_prompt(&diag_input);
         let reply = diagnose(
             &req.config,
@@ -614,7 +617,8 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
             if let Ok(ref r) = reply {
                 let ts = unix_now_secs();
                 if carry {
-                    let _ = append_memory_turn_if_gen(
+                    let _ = append_memory_turn_if_gen_for_pack(
+                        &req_pack_id,
                         "chat",
                         &user_prompt,
                         &format_chat_reply_memory(r, 2000),
@@ -657,7 +661,8 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
                         max_summary_chars,
                         compact_ratio,
                     );
-                    let _ = save_memory_store_if_gen("chat", &fresh, start_gen);
+                    let _ =
+                        save_memory_store_if_gen_for_pack(&req_pack_id, "chat", &fresh, start_gen);
                 }
             }
         }
@@ -679,12 +684,14 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
     }
 
     if let AiTrigger::DiagnoseFollowUp { prompt } = req.trigger {
+        let req_pack_id = crate::core::packs::active_pack_id();
         let mem_enabled = req.config.persist_context && req.config.memory_enabled();
         let max_turns = req.config.effective_memory_turns();
         let (max_chars, max_summary_chars, compact_ratio) =
             req.config.effective_context_limits("chat");
         let store = if req.history.is_empty() && mem_enabled {
-            Some(load_memory_store_with_limits(
+            Some(load_memory_store_with_limits_for_pack(
+                &req_pack_id,
                 "chat",
                 max_turns,
                 req.config.memory_ttl_mins,
@@ -717,7 +724,7 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         } else {
             generate_opencode_session_id()
         };
-        let start_gen = memory_generation("chat");
+        let start_gen = memory_generation_for_pack(&req_pack_id, "chat");
         let reply = diagnose_follow_up(
             &req.config,
             req.lang,
@@ -728,7 +735,8 @@ pub fn execute_ambient_request(req: AiRequest) -> AiResult {
         );
         if mem_enabled {
             if let Ok(ref r) = reply {
-                let _ = append_memory_turn_if_gen(
+                let _ = append_memory_turn_if_gen_for_pack(
+                    &req_pack_id,
                     "chat",
                     &prompt,
                     &format_chat_reply_memory(r, 2000),

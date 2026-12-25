@@ -1,5 +1,7 @@
 # Windows 平台指南（Win32）
 
+**简体中文** | [English](en/WINDOWS.md)
+
 返回 [项目主页](../README.md) · [Linux 指南](LINUX.md) · [Android 指南](ANDROID.md) · [自定义图包指南](CUSTOM_PACKS.md)
 
 ---
@@ -50,7 +52,8 @@ cargo build --release
 ## 媒体联动与硬件监控
 
 - **SMTC + WASAPI**：联合监听 **WinRT SMTC** 与 **WASAPI** 活动音频会话（按媒体播放器/浏览器白名单过滤），无 SMTC 的播放器同样自动触发 `music` 摇摆。
-- **硬件监控**：使用 `GlobalMemoryStatusEx` 与 `nvml.dll` 动态加载读取内存与 NVIDIA 温度；NVML 初始化失败后支持自动重试。
+- **硬件监控与安全加固**：使用 `GlobalMemoryStatusEx` 与 `cfgmgr32.dll` / `nvml.dll` 动态加载读取内存与 NVIDIA 温度；`v0.6.2` 强制通过 `LOAD_LIBRARY_SEARCH_SYSTEM32` 仅从系统目录加载 DLL，防止便携版目录劫持；NVML 初始化失败后支持自动重试。
+- **渲染性能优化**：`WinApp` 复用 GDI 内存 DC 与 `DIBSection`（仅在窗口尺寸变化时重建），减少逐帧内核对象分配与页错误。
 
 ---
 
@@ -67,6 +70,7 @@ cargo build --release
 - `hakimi-roast off` / `on` / `status`
 - `hakimi-fix`（`hfix`）与 `hakimi-ask`（`hask`）按需 AI 排错（支持管道与左键点击报错气泡弹出 Markdown 对话框）
 - 环境变量：`HAKIMI_LANG`、`HAKIMI_LONG_CMD_SEC`、`HAKIMI_ROAST_IGNORE`、`HAKIMI_AI_API_KEY`
+- `v0.6.2` 修复：空回车不再重复触发上一次失败的吐槽与连错计数（严格校验 `$isNewCmd`）。
 
 ---
 

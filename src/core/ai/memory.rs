@@ -623,13 +623,13 @@ fn write_atomic_private_memory(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 #[cfg_attr(not(any(unix, target_os = "windows")), allow(unused_variables))]
-fn acquire_memory_lock(scope: &str) -> Result<MemoryLockGuard, String> {
+fn acquire_memory_lock_for_pack(pack_id: &str, scope: &str) -> Result<MemoryLockGuard, String> {
     let in_proc = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(unix)]
     let file = {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
-        let path = ai_memory_path(scope);
+        let path = ai_memory_path_for_pack(pack_id, scope);
         let dir = path
             .parent()
             .ok_or_else(|| "AI memory path has no parent directory".to_string())?;
@@ -665,7 +665,6 @@ fn acquire_memory_lock(scope: &str) -> Result<MemoryLockGuard, String> {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
-        let pack_id = crate::core::packs::active_pack_id();
         let name: Vec<u16> = OsStr::new(&format!(r"Local\HakimiPetAiMem_{pack_id}_{scope}"))
             .encode_wide()
             .chain(std::iter::once(0))
@@ -697,8 +696,12 @@ fn acquire_memory_lock(scope: &str) -> Result<MemoryLockGuard, String> {
     })
 }
 
-fn memory_gen_path(scope: &str) -> std::path::PathBuf {
-    let mem_path = ai_memory_path(scope);
+fn acquire_memory_lock(scope: &str) -> Result<MemoryLockGuard, String> {
+    acquire_memory_lock_for_pack(&crate::core::packs::active_pack_id(), scope)
+}
+
+fn memory_gen_path_for_pack(pack_id: &str, scope: &str) -> std::path::PathBuf {
+    let mem_path = ai_memory_path_for_pack(pack_id, scope);
     let dir = mem_path
         .parent()
         .map(std::path::Path::to_path_buf)
@@ -714,12 +717,16 @@ struct MemoryFileHeader {
     generation: Option<u64>,
 }
 
-fn read_gen_file_unlocked(scope: &str) -> u64 {
-    read_file_nofollow(&memory_gen_path(scope))
+fn read_gen_file_unlocked_for_pack(pack_id: &str, scope: &str) -> u64 {
+    read_file_nofollow(&memory_gen_path_for_pack(pack_id, scope))
         .ok()
         .flatten()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(0)
+}
+
+fn read_gen_file_unlocked(scope: &str) -> u64 {
+    read_gen_file_unlocked_for_pack(&crate::core::packs::active_pack_id(), scope)
 }
 
 fn read_memory_header_nofollow(path: &Path) -> Option<MemoryFileHeader> {
@@ -729,33 +736,46 @@ fn read_memory_header_nofollow(path: &Path) -> Option<MemoryFileHeader> {
         .and_then(|raw| serde_json::from_str::<MemoryFileHeader>(&raw).ok())
 }
 
-fn write_memory_gen_unlocked(scope: &str, next_gen: u64) -> Result<u64, String> {
-    let path = memory_gen_path(scope);
+fn write_memory_gen_unlocked_for_pack(
+    pack_id: &str,
+    scope: &str,
+    next_gen: u64,
+) -> Result<u64, String> {
+    let path = memory_gen_path_for_pack(pack_id, scope);
     write_atomic_private_memory(&path, next_gen.to_string().as_bytes())?;
     Ok(next_gen)
 }
 
-fn read_memory_gen_unlocked(scope: &str) -> u64 {
-    let gen_file = read_gen_file_unlocked(scope);
-    let json_gen = read_memory_header_nofollow(&ai_memory_path(scope))
+fn write_memory_gen_unlocked(scope: &str, next_gen: u64) -> Result<u64, String> {
+    write_memory_gen_unlocked_for_pack(&crate::core::packs::active_pack_id(), scope, next_gen)
+}
+
+fn read_memory_gen_unlocked_for_pack(pack_id: &str, scope: &str) -> u64 {
+    let gen_file = read_gen_file_unlocked_for_pack(pack_id, scope);
+    let json_gen = read_memory_header_nofollow(&ai_memory_path_for_pack(pack_id, scope))
         .and_then(|h| h.generation)
         .unwrap_or(0);
     gen_file.max(json_gen)
 }
 
 fn bump_memory_gen_unlocked(scope: &str) -> Result<u64, String> {
-    let next = read_memory_gen_unlocked(scope).wrapping_add(1);
-    write_memory_gen_unlocked(scope, next)
+    let pack_id = crate::core::packs::active_pack_id();
+    let next = read_memory_gen_unlocked_for_pack(&pack_id, scope).wrapping_add(1);
+    write_memory_gen_unlocked_for_pack(&pack_id, scope, next)
 }
 
-pub fn memory_generation(scope: &str) -> u64 {
-    match acquire_memory_lock(scope) {
-        Ok(_guard) => read_memory_gen_unlocked(scope),
+pub fn memory_generation_for_pack(pack_id: &str, scope: &str) -> u64 {
+    match acquire_memory_lock_for_pack(pack_id, scope) {
+        Ok(_guard) => read_memory_gen_unlocked_for_pack(pack_id, scope),
         Err(e) => {
             eprintln!("[hakimi-pet] warning: {e}");
             0
         }
     }
+}
+
+pub fn memory_generation(scope: &str) -> u64 {
+    memory_generation_for_pack(&crate::core::packs::active_pack_id(), scope)
 }
 
 fn parse_memory_typed(path: &Path, raw: &str) -> (AiMemoryStore, Option<u64>, bool) {
@@ -808,7 +828,8 @@ fn file_has_future_schema(path: &Path) -> bool {
         .is_some_and(|ver| ver > CURRENT_MEMORY_SCHEMA_VERSION as u64)
 }
 
-fn load_memory_store_unlocked(
+fn load_memory_store_unlocked_for_pack(
+    pack_id: &str,
     scope: &str,
     max_turns: usize,
     ttl_mins: u64,
@@ -816,9 +837,9 @@ fn load_memory_store_unlocked(
     max_summary_chars: usize,
     compact_ratio: u8,
 ) -> (AiMemoryStore, u64) {
-    let path = ai_memory_path(scope);
+    let path = ai_memory_path_for_pack(pack_id, scope);
     let now = unix_now_secs();
-    let gen_file = read_gen_file_unlocked(scope);
+    let gen_file = read_gen_file_unlocked_for_pack(pack_id, scope);
     let (raw_opt, existed) = match read_file_nofollow(&path) {
         Ok(Some(raw)) => (Some(raw), true),
         Ok(None) => (None, false),
@@ -858,8 +879,32 @@ fn load_memory_store_unlocked(
     (store, gen)
 }
 
-fn save_memory_store_unlocked(scope: &str, store: &AiMemoryStore, gen: u64) -> Result<(), String> {
-    let path = ai_memory_path(scope);
+fn load_memory_store_unlocked(
+    scope: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+) -> (AiMemoryStore, u64) {
+    load_memory_store_unlocked_for_pack(
+        &crate::core::packs::active_pack_id(),
+        scope,
+        max_turns,
+        ttl_mins,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+    )
+}
+
+fn save_memory_store_unlocked_for_pack(
+    pack_id: &str,
+    scope: &str,
+    store: &AiMemoryStore,
+    gen: u64,
+) -> Result<(), String> {
+    let path = ai_memory_path_for_pack(pack_id, scope);
     check_not_symlink(&path)?;
     if file_has_future_schema(&path) {
         return Err(format!(
@@ -896,7 +941,8 @@ pub fn load_memory_store(scope: &str, max_turns: usize, ttl_mins: u64) -> AiMemo
     )
 }
 
-pub fn load_memory_store_with_limits(
+pub fn load_memory_store_with_limits_for_pack(
+    pack_id: &str,
     scope: &str,
     max_turns: usize,
     ttl_mins: u64,
@@ -904,7 +950,11 @@ pub fn load_memory_store_with_limits(
     max_summary_chars: usize,
     compact_ratio: u8,
 ) -> AiMemoryStore {
-    load_memory_store_with_gen(
+    let Ok(_guard) = acquire_memory_lock_for_pack(pack_id, scope) else {
+        return AiMemoryStore::default();
+    };
+    load_memory_store_unlocked_for_pack(
+        pack_id,
         scope,
         max_turns,
         ttl_mins,
@@ -913,6 +963,25 @@ pub fn load_memory_store_with_limits(
         compact_ratio,
     )
     .0
+}
+
+pub fn load_memory_store_with_limits(
+    scope: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+) -> AiMemoryStore {
+    load_memory_store_with_limits_for_pack(
+        &crate::core::packs::active_pack_id(),
+        scope,
+        max_turns,
+        ttl_mins,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+    )
 }
 
 pub fn load_memory_store_with_gen(
@@ -1018,18 +1087,32 @@ pub fn sync_and_load_ambient_memory(cfg: &AiConfig) -> (AiMemoryStore, u64) {
     sync_and_load_scope_memory(cfg, "ambient", &["chat"])
 }
 
+pub fn save_memory_store_if_gen_for_pack(
+    pack_id: &str,
+    scope: &str,
+    store: &AiMemoryStore,
+    expected_gen: u64,
+) -> Result<bool, String> {
+    let _guard = acquire_memory_lock_for_pack(pack_id, scope)?;
+    let cur_gen = read_memory_gen_unlocked_for_pack(pack_id, scope);
+    if cur_gen != expected_gen {
+        return Ok(false);
+    }
+    save_memory_store_unlocked_for_pack(pack_id, scope, store, cur_gen)?;
+    Ok(true)
+}
+
 pub fn save_memory_store_if_gen(
     scope: &str,
     store: &AiMemoryStore,
     expected_gen: u64,
 ) -> Result<bool, String> {
-    let _guard = acquire_memory_lock(scope)?;
-    let cur_gen = read_memory_gen_unlocked(scope);
-    if cur_gen != expected_gen {
-        return Ok(false);
-    }
-    save_memory_store_unlocked(scope, store, cur_gen)?;
-    Ok(true)
+    save_memory_store_if_gen_for_pack(
+        &crate::core::packs::active_pack_id(),
+        scope,
+        store,
+        expected_gen,
+    )
 }
 
 #[cfg(test)]
@@ -1141,12 +1224,18 @@ pub fn append_memory_turn_with_session(
         max_summary_chars,
         compact_ratio,
     );
-    let _ = save_memory_store_unlocked(scope, &store, cur_gen);
+    let _ = save_memory_store_unlocked_for_pack(
+        &crate::core::packs::active_pack_id(),
+        scope,
+        &store,
+        cur_gen,
+    );
     store
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn append_memory_turn_if_gen(
+pub fn append_memory_turn_if_gen_for_pack(
+    pack_id: &str,
     scope: &str,
     user_text: &str,
     assistant_text: &str,
@@ -1160,8 +1249,9 @@ pub fn append_memory_turn_if_gen(
     preferred_session_id: Option<&str>,
     expected_gen: u64,
 ) -> Option<AiMemoryStore> {
-    let _guard = acquire_memory_lock(scope).ok()?;
-    let (mut store, cur_gen) = load_memory_store_unlocked(
+    let _guard = acquire_memory_lock_for_pack(pack_id, scope).ok()?;
+    let (mut store, cur_gen) = load_memory_store_unlocked_for_pack(
+        pack_id,
         scope,
         max_turns,
         ttl_mins,
@@ -1201,12 +1291,44 @@ pub fn append_memory_turn_if_gen(
         max_summary_chars,
         compact_ratio,
     );
-    if let Err(e) = save_memory_store_unlocked(scope, &store, cur_gen) {
-        eprintln!("[hakimi-pet] warning: failed to persist AI memory ({scope}): {e}");
+    if let Err(e) = save_memory_store_unlocked_for_pack(pack_id, scope, &store, cur_gen) {
+        eprintln!("[hakimi-pet] warning: failed to persist AI memory ({pack_id}/{scope}): {e}");
         return None;
     }
     store.generation = cur_gen;
     Some(store)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn append_memory_turn_if_gen(
+    scope: &str,
+    user_text: &str,
+    assistant_text: &str,
+    max_turns: usize,
+    ttl_mins: u64,
+    max_user_chars: usize,
+    max_asst_chars: usize,
+    max_chars: usize,
+    max_summary_chars: usize,
+    compact_ratio: u8,
+    preferred_session_id: Option<&str>,
+    expected_gen: u64,
+) -> Option<AiMemoryStore> {
+    append_memory_turn_if_gen_for_pack(
+        &crate::core::packs::active_pack_id(),
+        scope,
+        user_text,
+        assistant_text,
+        max_turns,
+        ttl_mins,
+        max_user_chars,
+        max_asst_chars,
+        max_chars,
+        max_summary_chars,
+        compact_ratio,
+        preferred_session_id,
+        expected_gen,
+    )
 }
 
 pub fn clear_memory(scope: &str) {
@@ -1237,26 +1359,35 @@ pub fn clear_all_memory() {
 }
 
 pub fn clear_memory_for_pack(pack_id: &str) {
-    let _in_proc = memory_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     for scope in ["ambient", "chat"] {
         let path = ai_memory_path_for_pack(pack_id, scope);
-        if let Some(dir) = path.parent() {
-            if dir.exists() {
-                let gen_path = dir.join(format!(".hakimi-ai-{scope}.gen"));
-                let gen_file = read_file_nofollow(&gen_path)
-                    .ok()
-                    .flatten()
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .unwrap_or(0);
-                let json_gen = read_memory_header_nofollow(&path)
-                    .and_then(|h| h.generation)
-                    .unwrap_or(0);
-                let next_gen = gen_file.max(json_gen).wrapping_add(1);
-                if write_atomic_private_memory(&gen_path, next_gen.to_string().as_bytes()).is_err()
-                {
-                    let _ = fs::remove_file(&gen_path);
-                }
+        let Some(dir) = path.parent() else {
+            continue;
+        };
+        if !dir.exists() {
+            continue;
+        }
+        let _guard = match acquire_memory_lock_for_pack(pack_id, scope) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!(
+                    "[hakimi-pet] warning: failed to lock AI memory ({pack_id}/{scope}) for clear: {e}"
+                );
+                continue;
             }
+        };
+        let gen_path = dir.join(format!(".hakimi-ai-{scope}.gen"));
+        let gen_file = read_file_nofollow(&gen_path)
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let json_gen = read_memory_header_nofollow(&path)
+            .and_then(|h| h.generation)
+            .unwrap_or(0);
+        let next_gen = gen_file.max(json_gen).wrapping_add(1);
+        if write_atomic_private_memory(&gen_path, next_gen.to_string().as_bytes()).is_err() {
+            let _ = fs::remove_file(&gen_path);
         }
         if let Err(e) = fs::remove_file(&path) {
             if e.kind() != std::io::ErrorKind::NotFound {

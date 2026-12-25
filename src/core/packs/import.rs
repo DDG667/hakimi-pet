@@ -140,7 +140,7 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
         let method = read_u16_le(archive_bytes, pos + 10)?;
         let expected_crc = read_u32_le(archive_bytes, pos + 16)?;
         let comp_size = read_u32_le(archive_bytes, pos + 20)? as usize;
-        let _uncomp_size = read_u32_le(archive_bytes, pos + 24)? as u64;
+        let uncomp_size = read_u32_le(archive_bytes, pos + 24)? as u64;
         let name_len = read_u16_le(archive_bytes, pos + 28)? as usize;
         let extra_len = read_u16_le(archive_bytes, pos + 30)? as usize;
         let comment_len = read_u16_le(archive_bytes, pos + 32)? as usize;
@@ -168,8 +168,15 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
             return Err("zip archive contains disallowed symlink entry".to_string());
         }
 
-        if raw_name.ends_with('/') {
-            let trimmed = raw_name.trim_end_matches('/');
+        if raw_name == "__MACOSX"
+            || raw_name.starts_with("__MACOSX/")
+            || raw_name.starts_with("__MACOSX\\")
+        {
+            continue;
+        }
+
+        if raw_name.ends_with('/') || raw_name.ends_with('\\') {
+            let trimmed = raw_name.trim_end_matches(['/', '\\']);
             if !trimmed.is_empty() {
                 let rel = validate_zip_entry_path(trimmed)?;
                 fs::create_dir_all(out_dir.join(rel))
@@ -230,6 +237,10 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
             return Err("zip exceeds 24 MiB extracted limit".to_string());
         }
 
+        if uncomp_size > 0 && payload.len() as u64 != uncomp_size {
+            return Err(format!("zip uncompressed size mismatch for '{raw_name}'"));
+        }
+
         if crc32_bytes(&payload) != expected_crc {
             return Err(format!("zip CRC-32 mismatch for '{raw_name}'"));
         }
@@ -247,17 +258,7 @@ fn extract_zip_to_dir(archive_bytes: &[u8], out_dir: &Path) -> Result<(), String
 }
 
 pub fn import_pack_from_zip_in(zip_path: &Path, packs_root: &Path) -> Result<ImportedPack, String> {
-    let meta = fs::symlink_metadata(zip_path)
-        .map_err(|e| format!("failed to access {}: {e}", zip_path.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("selected path must be a regular .zip file".to_string());
-    }
-    if meta.len() > MAX_ZIP_FILE_BYTES {
-        return Err("zip file exceeds 24 MiB limit".to_string());
-    }
-
-    let archive_bytes =
-        fs::read(zip_path).map_err(|e| format!("failed to read {}: {e}", zip_path.display()))?;
+    let archive_bytes = super::validate::read_regular_file_bounded(zip_path, MAX_ZIP_FILE_BYTES)?;
 
     fs::create_dir_all(packs_root)
         .map_err(|e| format!("failed to create packs dir {}: {e}", packs_root.display()))?;

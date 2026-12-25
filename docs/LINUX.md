@@ -1,5 +1,7 @@
 # Linux 平台指南（Wayland）
 
+**简体中文** | [English](en/LINUX.md)
+
 返回 [项目主页](../README.md) · [Windows 指南](WINDOWS.md) · [Android 指南](ANDROID.md) · [自定义图包指南](CUSTOM_PACKS.md)
 
 ---
@@ -62,8 +64,8 @@ Mod+Alt+H { spawn "hakimi-pet" "toggle"; }
 
 - **180Hz 亚像素拖动**：`zwp_relative_pointer_v1` 在 `f64` 精度下累加位移并同步 `wl_surface::frame()`，避免 `wp_viewporter` 缩放下产生坐标反馈抖动。
 - **全栈媒体感知**：联合监听 **D-Bus MPRIS** 与 **PipeWire/PulseAudio**（`pactl subscribe` + `pw-dump` 兜底，自动过滤非媒体流），`mpv` 等无 MPRIS 的播放器同样触发 `music` 摇摆。
-- **低内存占用**：`tiny-skia` 软件渲染、立绘懒解码、Wayland SHM 缓冲池动态收缩与 `malloc_trim`，待机约 24 MB RSS。
-- **自启动与 IPC**：使用 Unix Socket + `flock` 单例 IPC 与 XDG `.desktop` 自启动（自动清理旧版 systemd unit）。
+- **低内存占用**：`tiny-skia` 软件渲染、立绘懒解码、气泡测量缓存、O(1) 记忆轮数统计、Wayland SHM 缓冲池在 `>= 4 MiB` 时自动收缩回 `1 MiB` 以及 `malloc_trim`，待机约 24 MB RSS；`v0.6.2` 启用 Release Fat LTO 与 `oxipng` 无损立绘压缩。
+- **自启动与 IPC 安全**：使用 Unix Socket + `flock` 单例 IPC，服务端对每个连接执行 `SO_PEERCRED` 同 UID 校验；当 `XDG_RUNTIME_DIR` 不可用时自动退回受 `0700` 权限与属主校验的私有目录（绝不直接绑定到共享 `/tmp`）。使用 XDG `.desktop` 自启动（自动清理旧版 systemd unit）。
 
 ---
 
@@ -114,7 +116,7 @@ hakimi-pet ask [--new] [--no-memory] [--no-pet] [--json] "<问题>"
 hakimi-pet diagnose [--cmd "<命令>"] [--exit-code 1] [--err "<报错>"] [--new] [--no-memory] [--no-pet] [--json] [补充说明]
 ```
 
-> 安全提示：`hakimi-pet config show` 会自动脱敏 `[ai].api_key` 与 `base_url` 中的密钥参数；AI 记忆与含密钥配置在 Unix 上自动设为 `0600` 权限。
+> 安全提示：`hakimi-pet config show` 会自动脱敏 `[ai].api_key` 与 `base_url` 中的密钥参数；AI 诊断 prompt 会自动脱敏常见 `Bearer`/`Basic`、URL 凭证、环境变量密钥与 `--token`/`--password` 等参数；AI 记忆与含密钥配置在 Unix 上自动设为 `0600` 权限，更新暂存目录以原子 `0700` 创建。
 
 ### `config.toml` 示例
 
@@ -149,12 +151,13 @@ persona = ""
 timeout_ms = 12000
 cooldown_sec = 45
 poke_chance = 0.35
-memory_turns = 8
+persist_context = true      # 是否落盘持久化上下文
+memory_turns = 8            # 0 ~ 500
 memory_unlimited = false
-memory_context_chars = 48000
-memory_summary_chars = 1600
-memory_compact_ratio = 80
-memory_ttl_mins = 120
+memory_context_chars = 48000 # 4000 ~ 512000
+memory_summary_chars = 1600  # 400 ~ 32000
+memory_compact_ratio = 80    # 50 ~ 100 (%)
+memory_ttl_mins = 120        # 0 ~ 10080 (0 = 永不过期)
 react_to_poke = true
 react_to_media = true
 react_to_alerts = true

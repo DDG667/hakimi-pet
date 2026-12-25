@@ -68,7 +68,14 @@ struct CfgMgrApi {
 
 impl CfgMgrApi {
     fn load() -> Option<Self> {
-        let lib = unsafe { Library::new("cfgmgr32.dll").ok()? };
+        let lib: Library = unsafe {
+            libloading::os::windows::Library::load_with_flags(
+                "cfgmgr32.dll",
+                windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+            .ok()?
+            .into()
+        };
         unsafe {
             let get_id_list_size = *lib.get(b"CM_Get_Device_ID_List_SizeW\0").ok()?;
             let get_id_list = *lib.get(b"CM_Get_Device_ID_ListW\0").ok()?;
@@ -177,7 +184,14 @@ struct WinNvml {
 
 impl WinNvml {
     fn load() -> Option<Self> {
-        let lib = unsafe { Library::new("nvml.dll").ok()? };
+        let lib: Library = unsafe {
+            libloading::os::windows::Library::load_with_flags(
+                "nvml.dll",
+                windows_sys::Win32::System::LibraryLoader::LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+            .ok()?
+            .into()
+        };
         unsafe {
             let init: unsafe extern "C" fn() -> i32 = *lib.get(b"nvmlInit_v2\0").ok()?;
             let shutdown: unsafe extern "C" fn() -> i32 = *lib.get(b"nvmlShutdown\0").ok()?;

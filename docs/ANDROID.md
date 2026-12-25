@@ -1,5 +1,7 @@
 # Android 平台指南（`dev.cplus.hakimi.pet`）
 
+**简体中文** | [English](en/ANDROID.md)
+
 返回 [项目主页](../README.md) · [Linux 指南](LINUX.md) · [Windows 指南](WINDOWS.md) · [自定义图包指南](CUSTOM_PACKS.md)
 
 ---
@@ -7,6 +9,26 @@
 ## 架构与版本特性
 
 Android 端采用 **Rust `cdylib`（`libhakimi_pet.so`，`arm64-v8a`）+ Kotlin / Jetpack Compose 薄壳**，复用同一套状态机、AI 对话、记忆隔离与图包校验核心。
+
+### `v0.6.2` 稳定性、安全与体验更新
+
+- **UI 与交互优化**：
+  - 聊天页「清空记忆」与图包卡片「重置记忆」增加二次确认弹窗；
+  - 底部保持 4 个 Tab，原「AI 与关于」拆分为 **AI** 页与顶部标题栏 `ⓘ` **关于**弹窗（展示版本号、`ENABLE_SELF_UPDATE` 门控下的检查更新入口）；
+  - **AI** 页完整暴露全部 7 项上下文与记忆参数（`persist_context`、`memory_unlimited`、`memory_turns`、`memory_ttl_mins`、`memory_context_chars`、`memory_summary_chars`、`memory_compact_ratio`）；
+  - 聊天页适配 Edge-to-Edge 软键盘 `imePadding()`、自动滚动、`ImeAction.Send` 发送与 `ViewModel` 状态保持（旋转屏幕不丢失聊天记录与发送状态）；
+  - 桌宠滑块预览不再逐像素写盘与轰炸通知，松手后统一落盘；「测试连接」先保存当前表单值再测；API Key 输入框禁用自动纠错/词典缓存。
+- **悬浮窗与渲染优化**：
+  - 保护 `startForeground`（兼容 `targetSdk = 35` 及早退路径防 `ForegroundServiceDidNotStartInTimeException`）；仅在 `addView` 成功后记录视图引用避免幽灵通知；
+  - 使用进程内 `StateFlow` 跟踪服务运行态，并在 `ON_RESUME` 时刷新权限状态；
+  - 可见区域自动扣除系统栏与挖孔（`displayCutout`）insets；气泡定位不再叠加呼吸偏移以消除逐帧 `updateViewLayout` Binder IPC；
+  - 气泡圆角与尾巴通过 `Path.Op.UNION` 合并消除淡出透明度接缝，复用 `RectF`/`Path` 并缓存路径与配色，支持 `density` / `fontScale` 动态切换；
+  - 位图按目标尺寸采样解码（`inSampleSize`），多指触控安全跟踪主指针 ID，`listPacks` / `selectPack` 移至后台 IO 线程。
+- **安全与容错加固**：
+  - `ApkUpdater` 增加 `1 MiB` API 上限、跨主机重定向剥离请求头、覆盖读取循环的总超时预算、并发下载原子锁、先校验 SHA-256 再原子替换、`Locale.ROOT` 域名校验与 `api.github.com` 严格限定；
+  - 新增 `data_extraction_rules.xml`，禁止 Android 12+ 云备份与设备迁移传输 `config.toml` 与 AI 记忆文件；
+  - `PackImporter` 加锁防并发冲突、自动清理残留 `.backup-*`/`.import-*` 目录、跳过 `__MACOSX/`、修复复制失败误报；
+  - JNI 异常路径先 `exception_clear()` 再返回防 `CheckJNI` abort；Rust 聊天/日常工作线程包裹 `catch_unwind` 并按发起时的 `pack_id` 锁定记忆文件，防止切包串记忆。
 
 ### `v0.6.1` 重要交互与稳定性更新
 

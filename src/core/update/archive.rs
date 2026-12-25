@@ -324,14 +324,20 @@ pub fn extract_binary_from_zip(
             ));
         }
 
-        if local_off + 30 > archive_bytes.len()
+        let lfh_end = local_off
+            .checked_add(30)
+            .ok_or_else(|| "zip local header offset overflow".to_string())?;
+        if lfh_end > archive_bytes.len()
             || archive_bytes[local_off..local_off + 4] != [0x50, 0x4b, 0x03, 0x04]
         {
             return Err("invalid zip local file header".to_string());
         }
         let l_name_len = read_u16_le(archive_bytes, local_off + 26)? as usize;
         let l_extra_len = read_u16_le(archive_bytes, local_off + 28)? as usize;
-        let data_start = local_off + 30 + l_name_len + l_extra_len;
+        let data_start = lfh_end
+            .checked_add(l_name_len)
+            .and_then(|v| v.checked_add(l_extra_len))
+            .ok_or_else(|| "zip local header offset overflow".to_string())?;
         let data_end = data_start
             .checked_add(comp_size)
             .ok_or_else(|| "zip entry size overflow".to_string())?;

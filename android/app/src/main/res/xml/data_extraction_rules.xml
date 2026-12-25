@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="config.toml" />
+        <exclude domain="file" path="hakimi-ai-ambient.json" />
+        <exclude domain="file" path="hakimi-ai-chat.json" />
+        <exclude domain="file" path=".hakimi-ai-ambient.gen" />
+        <exclude domain="file" path=".hakimi-ai-chat.gen" />
+        <exclude domain="file" path=".hakimi-ai-ambient.lock" />
+        <exclude domain="file" path=".hakimi-ai-chat.lock" />
+        <exclude domain="file" path="memories/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="config.toml" />
+        <exclude domain="file" path="hakimi-ai-ambient.json" />
+        <exclude domain="file" path="hakimi-ai-chat.json" />
+        <exclude domain="file" path=".hakimi-ai-ambient.gen" />
+        <exclude domain="file" path=".hakimi-ai-chat.gen" />
+        <exclude domain="file" path=".hakimi-ai-ambient.lock" />
+        <exclude domain="file" path=".hakimi-ai-chat.lock" />
+        <exclude domain="file" path="memories/" />
+    </device-transfer>
+</data-extraction-rules>

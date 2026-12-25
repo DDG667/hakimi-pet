@@ -242,11 +242,120 @@ pub fn build_ask_user_prompt(prompt: &str, context: Option<&str>) -> String {
     }
 }
 
+fn is_secret_env_name(name: &str) -> bool {
+    let up = name.to_ascii_uppercase();
+    matches!(
+        up.as_str(),
+        "KEY" | "TOKEN" | "SECRET" | "PASSWORD" | "PASSWD" | "APIKEY" | "API_KEY" | "AUTHORIZATION"
+    ) || up.ends_with("_KEY")
+        || up.ends_with("_TOKEN")
+        || up.ends_with("_SECRET")
+        || up.ends_with("_PASSWORD")
+        || up.ends_with("_PASSWD")
+}
+
+fn is_secret_cli_flag(flag: &str) -> bool {
+    let low = flag.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "--api-key"
+            | "--api_key"
+            | "--apikey"
+            | "--token"
+            | "--access-token"
+            | "--auth-token"
+            | "--password"
+            | "--passwd"
+            | "--secret"
+            | "--client-secret"
+    )
+}
+
+fn redact_token_value(tok: &str) -> String {
+    let lower = tok.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let trimmed_end = tok.trim_end_matches([',', ';', ')', ']', '"', '\'']);
+        let suffix = &tok[trimmed_end.len()..];
+        return format!(
+            "{}{suffix}",
+            crate::core::config::redact_url_secrets(trimmed_end)
+        );
+    }
+    let lead_quote = tok.chars().next().filter(|c| *c == '"' || *c == '\'');
+    let inner = match lead_quote {
+        Some(q) => tok.strip_prefix(q).unwrap_or(tok),
+        None => tok,
+    };
+    if let Some((k, v)) = inner.split_once('=') {
+        if is_secret_cli_flag(k) || is_secret_env_name(k) {
+            let trail_quote = v.chars().last().filter(|c| *c == '"' || *c == '\'');
+            let lq = lead_quote.map(String::from).unwrap_or_default();
+            let tq = trail_quote.map(String::from).unwrap_or_default();
+            return format!("{lq}{k}=<REDACTED>{tq}");
+        }
+        if v.to_ascii_lowercase().starts_with("http://")
+            || v.to_ascii_lowercase().starts_with("https://")
+        {
+            let lq = lead_quote.map(String::from).unwrap_or_default();
+            let v_trim = v.trim_end_matches(['"', '\'']);
+            let tq = &v[v_trim.len()..];
+            return format!(
+                "{lq}{k}={}{tq}",
+                crate::core::config::redact_url_secrets(v_trim)
+            );
+        }
+    }
+    tok.to_string()
+}
+
+/// Scrubs common credentials (URL userinfo/query secrets, Bearer/Basic headers,
+/// secret env/assignments, and secret CLI flags) before sending commands/logs to an LLM.
+pub fn redact_command_secrets(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (line_idx, line) in raw.split('\n').enumerate() {
+        if line_idx > 0 {
+            out.push('\n');
+        }
+        let mut redact_next_val = false;
+        let mut first = true;
+        for tok in line.split(' ') {
+            if !first {
+                out.push(' ');
+            }
+            first = false;
+            if tok.is_empty() {
+                continue;
+            }
+            if redact_next_val {
+                let trail_quote = tok.chars().last().filter(|c| *c == '"' || *c == '\'');
+                let tq = trail_quote.map(String::from).unwrap_or_default();
+                out.push_str("<REDACTED>");
+                out.push_str(&tq);
+                redact_next_val = false;
+                continue;
+            }
+            let stripped = tok.trim_matches(|c| c == '"' || c == '\'');
+            if stripped.eq_ignore_ascii_case("bearer") || stripped.eq_ignore_ascii_case("basic") {
+                out.push_str(tok);
+                redact_next_val = true;
+                continue;
+            }
+            if is_secret_cli_flag(stripped) {
+                out.push_str(tok);
+                redact_next_val = true;
+                continue;
+            }
+            out.push_str(&redact_token_value(tok));
+        }
+    }
+    out
+}
+
 pub fn build_diagnose_user_prompt(input: &DiagnoseInput<'_>) -> String {
     let cmd = if input.command.trim().is_empty() {
-        "(none)"
+        "(none)".to_string()
     } else {
-        input.command.trim()
+        redact_command_secrets(input.command.trim())
     };
     let mut user = format!(
         "Failed command: {cmd}\nExit code: {}\nWorking directory: {}",
@@ -258,7 +367,7 @@ pub fn build_diagnose_user_prompt(input: &DiagnoseInput<'_>) -> String {
         .filter(|s| !s.is_empty())
     {
         user.push_str("\n\nError / Log output:\n");
-        user.push_str(err);
+        user.push_str(&redact_command_secrets(err));
     }
     if let Some(note) = input.user_note.map(str::trim).filter(|s| !s.is_empty()) {
         user.push_str("\n\nUser note:\n");
@@ -288,4 +397,26 @@ Format `detail` cleanly using Markdown:\n\
 - Avoid long walls of text or repetitive preamble.",
         lang_name = lang_instruction(lang)
     )
+}
+
+#[cfg(test)]
+mod secret_redaction_tests {
+    use super::redact_command_secrets;
+
+    #[test]
+    fn redact_command_secrets_scrubs_credentials_and_preserves_normal_args() {
+        let cmd = "OPENAI_API_KEY=sk-12345 curl -H \"Authorization: Bearer tok_abc\" --password supersecret --token=xyz https://user:pass@api.example.com/v1?api_key=leak cargo test";
+        let out = redact_command_secrets(cmd);
+        assert!(!out.contains("sk-12345"), "got: {out}");
+        assert!(!out.contains("tok_abc"), "got: {out}");
+        assert!(!out.contains("supersecret"), "got: {out}");
+        assert!(!out.contains("xyz"), "got: {out}");
+        assert!(!out.contains("user:pass"), "got: {out}");
+        assert!(!out.contains("leak"), "got: {out}");
+        assert!(out.contains("OPENAI_API_KEY=<REDACTED>"), "got: {out}");
+        assert!(out.contains("Bearer <REDACTED>"), "got: {out}");
+        assert!(out.contains("--password <REDACTED>"), "got: {out}");
+        assert!(out.contains("--token=<REDACTED>"), "got: {out}");
+        assert!(out.contains("cargo test"), "got: {out}");
+    }
 }

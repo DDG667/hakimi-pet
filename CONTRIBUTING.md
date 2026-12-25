@@ -36,7 +36,9 @@ cargo check --target x86_64-pc-windows-gnu --all-targets  # Cross-check Windows 
 - `src/render/`: `tiny-skia` + `cosmic-text` 2D software renderer (`sprites.rs`, `theme.rs`, `text/`).
 - `src/platform/linux/`: Wayland Layer-Shell, Unix socket IPC, XDG `.desktop` autostart, MPRIS/PipeWire media watcher, NVML/hwmon/procfs sysmon.
 - `src/platform/windows/`: Win32 layered window & tray icon, Named Pipe IPC, Registry `Run` autostart, WinRT SMTC/WASAPI media watcher, NVML/power sysmon.
-- `sprites/`: Final transparent RGBA PNG sprites embedded into the binary (and optionally overridden at runtime).
+- `packs/hakimi/sprites/`: Final transparent RGBA PNG sprites embedded into the binary (losslessly compressed via `oxipng -o 4 --strip safe`; optionally overridden at runtime).
+- `android/`: Kotlin + Jetpack Compose floating overlay shell (`dev.cplus.hakimi.pet`).
+- `docs/`: Chinese guides (`docs/en/` contains matching English guides).
 - `assets/raw/`: Local raw artwork staging directory (**gitignored — never commit**).
 - `scripts/`: Sprite processing script (`generate_sprites.py`).
 - `zsh/`, `powershell/`: Read-only terminal error-roast and long-command hooks.
@@ -56,7 +58,17 @@ cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 # If touching shell or Python scripts:
 zsh -n zsh/*.zsh
 python3 -m py_compile scripts/generate_sprites.py
+
+# If touching Android code (requires JDK 21, Android SDK/NDK, aarch64-linux-android target):
+cargo build --target aarch64-linux-android --release --lib
+cd android && ./gradlew --no-daemon assembleDebug lintDebug assembleRelease
 ```
+
+### Repository Invariants (Do Not Violate)
+
+- **Do not re-add `!app.moved_too_far`** to `can_enter_long_press_drag` in `src/core/pet/actions.rs`.
+- **Do not set `panic = "abort"` globally** in `Cargo.toml` (Android JNI relies on `std::panic::catch_unwind`).
+- **Do not use lossy `pngquant`** on `packs/hakimi/sprites/*.png` — only lossless `oxipng -o 4 --strip safe`.
 
 - Keep PRs focused on a single feature or bug fix.
 - Prefer small, atomic commits with clear Conventional Commit-style messages (e.g., `fix(...)`, `feat(...)`, `docs:...`).

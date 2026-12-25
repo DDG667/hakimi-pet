@@ -28,7 +28,9 @@ impl PetState {
                 let (active, _warn) = crate::core::packs::reload_active_pack(&cfg.active_pack);
                 cfg.active_pack = active.id().to_string();
                 self.config = cfg;
-                self.discovered_packs = crate::core::packs::discover_packs();
+                if self.menu_open && self.menu_page == super::MenuPage::Packs {
+                    self.discovered_packs = crate::core::packs::discover_packs();
+                }
                 self.roast_disabled = crate::core::config::is_roast_disabled();
                 if !self.config.hw_monitor {
                     self.hw_status = crate::core::status::HwStatus::default();

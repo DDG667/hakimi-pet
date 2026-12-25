@@ -19,9 +19,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,10 +55,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.cplus.hakimi.pet.BuildConfig
 import dev.cplus.hakimi.pet.core.AppLang
 import dev.cplus.hakimi.pet.core.AppStrings
@@ -73,6 +84,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -80,34 +92,53 @@ class MainActivity : ComponentActivity() {
     }
 
     private var initialTabState = mutableIntStateOf(0)
+    private var initialTabSeq = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         HakimiNative.ensureInitialized(this)
-        initialTabState.intValue = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0
+        initialTabState.intValue = (intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0).coerceIn(0, 3)
+        val chatViewModel = ViewModelProvider(this)[ChatViewModel::class.java]
         setContent {
             HakimiPetTheme {
-                HakimiApp(initialTab = initialTabState.intValue)
+                HakimiApp(
+                    initialTab = initialTabState.intValue,
+                    initialTabSeq = initialTabSeq.intValue,
+                    chatVm = chatViewModel,
+                )
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val tab = intent.getIntExtra(EXTRA_INITIAL_TAB, -1)
         if (tab in 0..3) {
             initialTabState.intValue = tab
+            initialTabSeq.intValue++
         }
     }
 }
 
-private data class ChatEntry(
+data class ChatEntry(
+    val id: Long,
     val isUser: Boolean,
+    val packId: String?,
     val mood: String?,
     val title: String,
     val detail: String?,
 )
+
+class ChatViewModel : ViewModel() {
+    var chatInput by mutableStateOf("")
+    var chatSending by mutableStateOf(false)
+    var chatMessages by mutableStateOf(listOf<ChatEntry>())
+    private var nextId = 1L
+
+    fun nextEntryId(): Long = nextId++
+}
 
 @Composable
 private fun rememberPreviewBitmap(packId: String, packRevision: Long, mood: String = "wink") =
@@ -118,30 +149,39 @@ private fun rememberPreviewBitmap(packId: String, packRevision: Long, mood: Stri
     }
 
 @Composable
-private fun HakimiApp(initialTab: Int) {
+private fun HakimiApp(
+    initialTab: Int,
+    initialTabSeq: Int,
+    chatVm: ChatViewModel,
+) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(initialTab) }
-    LaunchedEffect(initialTab) { selectedTab = initialTab }
+    LaunchedEffect(initialTab, initialTabSeq) { selectedTab = initialTab }
 
     var config by remember { mutableStateOf(HakimiNative.getConfig()) }
     val strings = remember(config.language) { AppStrings.forCode(config.language) }
     val resolvedLang = remember(config.language) { AppLang.resolve(config.language) }
 
-    var packs by remember { mutableStateOf(HakimiNative.listPacks()) }
+    var packs by remember { mutableStateOf(emptyList<PackInfo>()) }
     val (providers, formats) = remember { HakimiNative.getProviders() }
     var statusBanner by remember { mutableStateOf<String?>(null) }
-
-    var chatInput by remember { mutableStateOf("") }
-    var chatSending by remember { mutableStateOf(false) }
-    var chatMessages by remember { mutableStateOf(listOf<ChatEntry>()) }
+    var showAboutDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        packs = withContext(Dispatchers.IO) { HakimiNative.listPacks() }
+        val snap = HakimiNative.tick(0L)
+        if (snap.chatInFlight) {
+            chatVm.chatSending = true
+        }
         while (true) {
             val leftover = HakimiNative.pollReply() ?: break
-            chatSending = false
-            chatMessages = chatMessages + ChatEntry(
+            chatVm.chatSending = false
+            chatVm.chatMessages = chatVm.chatMessages + ChatEntry(
+                id = chatVm.nextEntryId(),
                 isUser = false,
+                packId = config.activePack,
                 mood = leftover.mood,
                 title = if (leftover.ok) leftover.bubble else (leftover.error ?: leftover.bubble),
                 detail = leftover.detail,
@@ -149,13 +189,15 @@ private fun HakimiApp(initialTab: Int) {
         }
     }
 
-    LaunchedEffect(chatSending) {
-        while (chatSending) {
+    LaunchedEffect(chatVm.chatSending) {
+        while (chatVm.chatSending) {
             val reply = HakimiNative.pollReply()
             if (reply != null) {
-                chatSending = false
-                chatMessages = chatMessages + ChatEntry(
+                chatVm.chatSending = false
+                chatVm.chatMessages = chatVm.chatMessages + ChatEntry(
+                    id = chatVm.nextEntryId(),
                     isUser = false,
+                    packId = config.activePack,
                     mood = reply.mood,
                     title = if (reply.ok) reply.bubble else (reply.error ?: reply.bubble),
                     detail = reply.detail,
@@ -174,8 +216,22 @@ private fun HakimiApp(initialTab: Int) {
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var serviceRunning by remember { mutableStateOf(PetPreferences.isServiceActive(context)) }
+    val serviceRunning by FloatingPetService.isRunning.collectAsState()
     var autoStart by remember { mutableStateOf(PetPreferences.isAutoStartEnabled(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                overlayGranted = Settings.canDrawOverlays(context)
+                notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+                chatVm.chatSending = HakimiNative.tick(0L).chatInFlight
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -188,12 +244,12 @@ private fun HakimiApp(initialTab: Int) {
             scope.launch {
                 val res = withContext(Dispatchers.IO) { PackImporter.importZip(context, uri) }
                 statusBanner = res.message
-                packs = HakimiNative.listPacks()
+                packs = withContext(Dispatchers.IO) { HakimiNative.listPacks() }
                 if (res.ok && res.packId != null) {
-                    val (ok, msg) = HakimiNative.selectPack(res.packId)
+                    val (ok, msg) = withContext(Dispatchers.IO) { HakimiNative.selectPack(res.packId) }
                     statusBanner = if (ok) "${res.message} · $msg" else msg
                     config = HakimiNative.getConfig()
-                    packs = HakimiNative.listPacks()
+                    packs = withContext(Dispatchers.IO) { HakimiNative.listPacks() }
                     FloatingPetService.sendAction(context, FloatingPetService.ACTION_REFRESH)
                 }
             }
@@ -202,7 +258,6 @@ private fun HakimiApp(initialTab: Int) {
 
     LaunchedEffect(selectedTab) {
         overlayGranted = Settings.canDrawOverlays(context)
-        serviceRunning = PetPreferences.isServiceActive(context)
     }
 
     val miniAvatar = rememberPreviewBitmap(config.activePack, config.packRevision, "wink")
@@ -224,7 +279,9 @@ private fun HakimiApp(initialTab: Int) {
                     NavigationBarItem(
                         selected = selectedTab == idx,
                         onClick = {
-                            if (idx == 2) packs = HakimiNative.listPacks()
+                            if (idx == 2) {
+                                scope.launch { packs = withContext(Dispatchers.IO) { HakimiNative.listPacks() } }
+                            }
                             if (idx == 3) config = HakimiNative.getConfig()
                             selectedTab = idx
                         },
@@ -246,6 +303,7 @@ private fun HakimiApp(initialTab: Int) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             // Branded Header
@@ -293,6 +351,17 @@ private fun HakimiApp(initialTab: Int) {
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { showAboutDialog = true },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = strings.aboutTitle,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -346,7 +415,9 @@ private fun HakimiApp(initialTab: Int) {
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                             Uri.parse("package:${context.packageName}"),
                         )
-                        context.startActivity(intent)
+                        if (runCatching { context.startActivity(intent) }.isFailure) {
+                            statusBanner = strings.overlayPermDesc
+                        }
                     },
                     onRequestNotif = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -359,11 +430,9 @@ private fun HakimiApp(initialTab: Int) {
                             statusBanner = strings.grantOverlayFirst
                         } else if (serviceRunning) {
                             FloatingPetService.stop(context)
-                            serviceRunning = false
                             statusBanner = strings.petStopped
                         } else {
                             val started = FloatingPetService.start(context)
-                            serviceRunning = started
                             statusBanner = if (started) strings.petStarted else strings.petStopped
                         }
                     },
@@ -385,49 +454,64 @@ private fun HakimiApp(initialTab: Int) {
                     aiConfigured = config.aiConfigured,
                     activePack = config.activePack,
                     packRevision = config.packRevision,
-                    input = chatInput,
-                    onInputChange = { chatInput = it },
-                    sending = chatSending,
-                    messages = chatMessages,
+                    input = chatVm.chatInput,
+                    onInputChange = { chatVm.chatInput = it },
+                    sending = chatVm.chatSending,
+                    messages = chatVm.chatMessages,
                     onSend = { prompt ->
-                        chatInput = ""
-                        chatMessages = chatMessages + ChatEntry(true, null, prompt, null)
+                        chatVm.chatInput = ""
+                        chatVm.chatMessages = chatVm.chatMessages + ChatEntry(
+                            id = chatVm.nextEntryId(),
+                            isUser = true,
+                            packId = null,
+                            mood = null,
+                            title = prompt,
+                            detail = null,
+                        )
                         scope.launch {
                             val res = HakimiNative.sendUserMessage(prompt)
                             if (res.isSuccess) {
-                                chatSending = true
+                                chatVm.chatSending = true
                             } else {
-                                chatMessages = chatMessages + ChatEntry(
-                                    false,
-                                    "sweat",
-                                    res.exceptionOrNull()?.message ?: strings.sendFailed,
-                                    null,
+                                chatVm.chatMessages = chatVm.chatMessages + ChatEntry(
+                                    id = chatVm.nextEntryId(),
+                                    isUser = false,
+                                    packId = config.activePack,
+                                    mood = "sweat",
+                                    title = res.exceptionOrNull()?.message ?: strings.sendFailed,
+                                    detail = null,
                                 )
                             }
                         }
                     },
                     onClearMessages = {
-                        chatMessages = emptyList()
+                        chatVm.chatMessages = emptyList()
                     },
                     onGoAiSettings = { selectedTab = 3 },
                     onMemoryCleared = { statusBanner = strings.memoryClearedBanner },
+                    onMemoryClearFailed = { statusBanner = strings.memoryClearFailed },
                 )
                 2 -> PacksTab(
                     s = strings,
                     packs = packs,
                     packsDirHint = "${context.filesDir.absolutePath}/packs/",
                     onActivate = { id ->
-                        val (ok, msg) = HakimiNative.selectPack(id)
-                        statusBanner = msg
-                        if (ok) {
-                            config = HakimiNative.getConfig()
-                            packs = HakimiNative.listPacks()
-                            FloatingPetService.sendAction(context, FloatingPetService.ACTION_REFRESH)
+                        scope.launch {
+                            val (ok, msg) = withContext(Dispatchers.IO) { HakimiNative.selectPack(id) }
+                            statusBanner = msg
+                            if (ok) {
+                                config = HakimiNative.getConfig()
+                                packs = withContext(Dispatchers.IO) { HakimiNative.listPacks() }
+                                FloatingPetService.sendAction(context, FloatingPetService.ACTION_REFRESH)
+                            }
                         }
                     },
                     onReload = {
-                        packs = HakimiNative.listPacks()
-                        statusBanner = strings.reloadedPacks(packs.size)
+                        scope.launch {
+                            val loaded = withContext(Dispatchers.IO) { HakimiNative.listPacks() }
+                            packs = loaded
+                            statusBanner = strings.reloadedPacks(loaded.size)
+                        }
                     },
                     onResetMemory = { id ->
                         val ok = HakimiNative.resetMemory(id)
@@ -437,7 +521,7 @@ private fun HakimiApp(initialTab: Int) {
                         zipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                     },
                 )
-                3 -> AiAndAboutTab(
+                3 -> AiTab(
                     s = strings,
                     resolvedLang = resolvedLang,
                     config = config,
@@ -448,29 +532,41 @@ private fun HakimiApp(initialTab: Int) {
                         config = HakimiNative.getConfig()
                         statusBanner = if (ok) strings.settingsSaved else strings.settingsSaveFailed
                     },
-                    onTestAi = {
+                    onTestAi = { patch ->
                         scope.launch {
+                            HakimiNative.updateConfig(patch)
+                            config = HakimiNative.getConfig()
                             statusBanner = strings.testingAi
                             val (ok, msg) = withContext(Dispatchers.IO) { HakimiNative.testAiConnection() }
                             statusBanner = if (ok) strings.aiTestOk(msg) else strings.aiTestFailed(msg)
                         }
                     },
-                    onCheckUpdate = {
-                        scope.launch {
-                            statusBanner = strings.checkingUpdates
-                            val res = withContext(Dispatchers.IO) { ApkUpdater.checkLatest() }
-                            statusBanner = res.message
-                            if (res.updateAvailable && res.apkUrl != null) {
-                                val (_, dlMsg) = withContext(Dispatchers.IO) {
-                                    ApkUpdater.downloadAndInstall(context, res.apkUrl, res.sha256Url)
-                                }
-                                statusBanner = dlMsg
-                            }
-                        }
-                    },
                 )
             }
         }
+    }
+
+    if (showAboutDialog) {
+        AboutDialog(
+            s = strings,
+            activePack = config.activePack,
+            packRevision = config.packRevision,
+            onDismiss = { showAboutDialog = false },
+            onCheckUpdate = {
+                showAboutDialog = false
+                scope.launch {
+                    statusBanner = strings.checkingUpdates
+                    val res = withContext(Dispatchers.IO) { ApkUpdater.checkLatest() }
+                    statusBanner = res.message
+                    if (res.updateAvailable && res.apkUrl != null) {
+                        val (_, dlMsg) = withContext(Dispatchers.IO) {
+                            ApkUpdater.downloadAndInstall(context, res.apkUrl, res.sha256Url)
+                        }
+                        statusBanner = dlMsg
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -776,33 +872,45 @@ private fun PetTab(
                 Text(s.displayTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(2.dp))
 
+                var localScale by remember(config.scale) { mutableStateOf(config.scale) }
                 SliderHeader(
-                    label = s.scaleLabel("%.2f".format(config.scale)).substringBefore("：").substringBefore(":"),
-                    valueText = "${"%.2f".format(config.scale)}x",
+                    label = s.scaleLabel("%.2f".format(localScale)).substringBefore("：").substringBefore(":"),
+                    valueText = "${"%.2f".format(localScale)}x",
                 )
                 Slider(
-                    value = config.scale,
-                    onValueChange = { onUpdateConfig(JSONObject().put("scale", it.toDouble())) },
+                    value = localScale,
+                    onValueChange = { localScale = it },
+                    onValueChangeFinished = {
+                        onUpdateConfig(JSONObject().put("scale", localScale.toDouble()))
+                    },
                     valueRange = 0.6f..1.8f,
                 )
 
+                var localNormalOpacity by remember(config.normalOpacity) { mutableStateOf(config.normalOpacity) }
                 SliderHeader(
-                    label = s.normalOpacityLabel((config.normalOpacity * 100).toInt()).substringBefore("：").substringBefore(":"),
-                    valueText = "${(config.normalOpacity * 100).toInt()}%",
+                    label = s.normalOpacityLabel((localNormalOpacity * 100).toInt()).substringBefore("：").substringBefore(":"),
+                    valueText = "${(localNormalOpacity * 100).toInt()}%",
                 )
                 Slider(
-                    value = config.normalOpacity,
-                    onValueChange = { onUpdateConfig(JSONObject().put("normal_opacity", it.toDouble())) },
+                    value = localNormalOpacity,
+                    onValueChange = { localNormalOpacity = it },
+                    onValueChangeFinished = {
+                        onUpdateConfig(JSONObject().put("normal_opacity", localNormalOpacity.toDouble()))
+                    },
                     valueRange = 0.4f..1.0f,
                 )
 
+                var localStealthOpacity by remember(config.stealthOpacity) { mutableStateOf(config.stealthOpacity) }
                 SliderHeader(
-                    label = s.stealthOpacityLabel((config.stealthOpacity * 100).toInt()).substringBefore("：").substringBefore(":"),
-                    valueText = "${(config.stealthOpacity * 100).toInt()}%",
+                    label = s.stealthOpacityLabel((localStealthOpacity * 100).toInt()).substringBefore("：").substringBefore(":"),
+                    valueText = "${(localStealthOpacity * 100).toInt()}%",
                 )
                 Slider(
-                    value = config.stealthOpacity,
-                    onValueChange = { onUpdateConfig(JSONObject().put("stealth_opacity", it.toDouble())) },
+                    value = localStealthOpacity,
+                    onValueChange = { localStealthOpacity = it },
+                    onValueChangeFinished = {
+                        onUpdateConfig(JSONObject().put("stealth_opacity", localStealthOpacity.toDouble()))
+                    },
                     valueRange = 0.15f..0.7f,
                 )
 
@@ -860,8 +968,46 @@ private fun ChatTab(
     onClearMessages: () -> Unit,
     onGoAiSettings: () -> Unit,
     onMemoryCleared: () -> Unit,
+    onMemoryClearFailed: () -> Unit,
 ) {
     val emptyBitmap = rememberPreviewBitmap(activePack, packRevision, "paw")
+    var showClearChatConfirm by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    if (showClearChatConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearChatConfirm = false },
+            title = { Text(s.confirmClearMemoryTitle) },
+            text = { Text(s.confirmClearMemoryBody(activePack)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearChatConfirm = false
+                        val ok = HakimiNative.resetMemory(activePack)
+                        if (ok) {
+                            onClearMessages()
+                            onMemoryCleared()
+                        } else {
+                            onMemoryClearFailed()
+                        }
+                    },
+                ) {
+                    Text(s.confirmBtn, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearChatConfirm = false }) {
+                    Text(s.cancelBtn)
+                }
+            },
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -880,11 +1026,7 @@ private fun ChatTab(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
-            TextButton(onClick = {
-                HakimiNative.resetMemory(activePack)
-                onClearMessages()
-                onMemoryCleared()
-            }) {
+            TextButton(onClick = { showClearChatConfirm = true }) {
                 Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(s.clearMemoryBtn)
@@ -943,12 +1085,13 @@ private fun ChatTab(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(messages) { entry ->
+                items(messages, key = { it.id }) { entry ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = if (entry.isUser) Arrangement.End else Arrangement.Start,
@@ -967,7 +1110,7 @@ private fun ChatTab(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = if (entry.isUser) s.youLabel else "$activePack · ${entry.mood ?: "wink"}",
+                                    text = if (entry.isUser) s.youLabel else "${entry.packId ?: activePack} · ${entry.mood ?: "wink"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (entry.isUser) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
                                     else MaterialTheme.colorScheme.secondary,
@@ -988,7 +1131,9 @@ private fun ChatTab(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -996,6 +1141,15 @@ private fun ChatTab(
                 value = input,
                 onValueChange = onInputChange,
                 placeholder = { Text(s.chatPlaceholder) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        val prompt = input.trim()
+                        if (!sending && prompt.isNotEmpty()) {
+                            onSend(prompt)
+                        }
+                    }
+                ),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.weight(1f),
                 singleLine = true,
@@ -1026,6 +1180,31 @@ private fun PacksTab(
     onResetMemory: (String) -> Unit,
     onImportZip: () -> Unit,
 ) {
+    var pendingResetPackId by remember { mutableStateOf<String?>(null) }
+
+    pendingResetPackId?.let { targetPackId ->
+        AlertDialog(
+            onDismissRequest = { pendingResetPackId = null },
+            title = { Text(s.confirmResetPackMemoryTitle) },
+            text = { Text(s.confirmResetPackMemoryBody(targetPackId)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingResetPackId = null
+                        onResetMemory(targetPackId)
+                    },
+                ) {
+                    Text(s.confirmBtn, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingResetPackId = null }) {
+                    Text(s.cancelBtn)
+                }
+            },
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1132,7 +1311,7 @@ private fun PacksTab(
                                 ) { Text(s.usePackBtn) }
                             }
                             OutlinedButton(
-                                onClick = { onResetMemory(pack.id) },
+                                onClick = { pendingResetPackId = pack.id },
                                 shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(s.resetMemoryBtn)
@@ -1147,15 +1326,14 @@ private fun PacksTab(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AiAndAboutTab(
+private fun AiTab(
     s: UiStrings,
     resolvedLang: AppLang,
     config: PetConfigSnapshot,
     providers: List<ProviderPreset>,
     formats: List<String>,
     onSave: (JSONObject) -> Unit,
-    onTestAi: () -> Unit,
-    onCheckUpdate: () -> Unit,
+    onTestAi: (JSONObject) -> Unit,
 ) {
     var aiEnabled by remember(config) { mutableStateOf(config.aiEnabled) }
     var providerId by remember(config) { mutableStateOf(config.aiProvider) }
@@ -1163,11 +1341,17 @@ private fun AiAndAboutTab(
     var baseUrl by remember(config) { mutableStateOf(config.aiBaseUrl) }
     var apiKey by remember(config) { mutableStateOf(config.aiApiKey) }
     var model by remember(config) { mutableStateOf(config.aiModel) }
+    var persistContext by remember(config) { mutableStateOf(config.aiPersistContext) }
+    var memoryUnlimited by remember(config) { mutableStateOf(config.aiMemoryUnlimited) }
+    var memoryTurnsText by remember(config) { mutableStateOf(config.aiMemoryTurns.toString()) }
+    var memoryTtlText by remember(config) { mutableStateOf(config.aiMemoryTtlMins.toString()) }
+    var memoryContextCharsText by remember(config) { mutableStateOf(config.aiMemoryContextChars.toString()) }
+    var memorySummaryCharsText by remember(config) { mutableStateOf(config.aiMemorySummaryChars.toString()) }
+    var memoryCompactRatio by remember(config) { mutableStateOf(config.aiMemoryCompactRatio.toFloat()) }
     var providerMenuOpen by remember { mutableStateOf(false) }
     var formatMenuOpen by remember { mutableStateOf(false) }
     val useZhLabel = resolvedLang == AppLang.ZH_CN || resolvedLang == AppLang.ZH_TW
     val currentPreset = providers.find { it.id == providerId }
-    val aboutBitmap = rememberPreviewBitmap(config.activePack, config.packRevision, "love")
 
     Column(
         modifier = Modifier
@@ -1251,6 +1435,10 @@ private fun AiAndAboutTab(
                     onValueChange = { apiKey = it },
                     label = { Text(s.apiKeyLabel) },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -1283,23 +1471,107 @@ private fun AiAndAboutTab(
                     }
                 }
 
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    s.memorySectionTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(s.persistContextLabel, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Switch(checked = persistContext, onCheckedChange = { persistContext = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(s.memoryUnlimitedLabel, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Switch(checked = memoryUnlimited, onCheckedChange = { memoryUnlimited = it })
+                }
+                OutlinedTextField(
+                    value = memoryTurnsText,
+                    onValueChange = { memoryTurnsText = it.filter(Char::isDigit) },
+                    label = { Text(s.memoryTurnsLabel) },
+                    enabled = !memoryUnlimited,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = memoryTtlText,
+                    onValueChange = { memoryTtlText = it.filter(Char::isDigit) },
+                    label = { Text(s.memoryTtlLabel) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = memoryContextCharsText,
+                    onValueChange = { memoryContextCharsText = it.filter(Char::isDigit) },
+                    label = { Text(s.memoryContextCharsLabel) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = memorySummaryCharsText,
+                    onValueChange = { memorySummaryCharsText = it.filter(Char::isDigit) },
+                    label = { Text(s.memorySummaryCharsLabel) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                val compactRatioInt = memoryCompactRatio.roundToInt().coerceIn(50, 100)
+                SliderHeader(
+                    label = s.memoryCompactRatioLabel(compactRatioInt).substringBefore("：").substringBefore(":"),
+                    valueText = "$compactRatioInt%",
+                )
+                Slider(
+                    value = memoryCompactRatio,
+                    onValueChange = { memoryCompactRatio = it },
+                    valueRange = 50f..100f,
+                )
+
+                val buildAiPatch: () -> JSONObject = {
+                    val turns = (memoryTurnsText.toIntOrNull() ?: config.aiMemoryTurns).coerceIn(0, 500)
+                    val ttlMins = (memoryTtlText.toLongOrNull() ?: config.aiMemoryTtlMins).coerceIn(0L, 10_080L)
+                    val contextChars = (memoryContextCharsText.toIntOrNull() ?: config.aiMemoryContextChars).coerceIn(4_000, 512_000)
+                    val summaryChars = (memorySummaryCharsText.toIntOrNull() ?: config.aiMemorySummaryChars).coerceIn(400, 32_000)
+                    val compactRatio = memoryCompactRatio.roundToInt().coerceIn(50, 100)
+                    val aiObj = JSONObject()
+                        .put("enabled", aiEnabled)
+                        .put("provider", providerId)
+                        .put("api_format", apiFormat)
+                        .put("base_url", baseUrl)
+                        .put("api_key", apiKey)
+                        .put("model", model)
+                        .put("persist_context", persistContext)
+                        .put("memory_turns", turns)
+                        .put("memory_unlimited", memoryUnlimited)
+                        .put("memory_ttl_mins", ttlMins)
+                        .put("memory_context_chars", contextChars)
+                        .put("memory_summary_chars", summaryChars)
+                        .put("memory_compact_ratio", compactRatio)
+                    JSONObject().put("ai", aiObj)
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
-                        onClick = {
-                            val aiObj = JSONObject()
-                                .put("enabled", aiEnabled)
-                                .put("provider", providerId)
-                                .put("api_format", apiFormat)
-                                .put("base_url", baseUrl)
-                                .put("api_key", apiKey)
-                                .put("model", model)
-                            onSave(JSONObject().put("ai", aiObj))
-                        },
+                        onClick = { onSave(buildAiPatch()) },
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text(s.saveBtn) }
                     FilledTonalButton(
-                        onClick = onTestAi,
+                        onClick = { onTestAi(buildAiPatch()) },
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.weight(1f),
                     ) {
@@ -1308,31 +1580,42 @@ private fun AiAndAboutTab(
                 }
             }
         }
+    }
+}
 
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (aboutBitmap != null) {
-                        Image(
-                            bitmap = aboutBitmap,
-                            contentDescription = null,
-                            modifier = Modifier.size(46.dp),
-                            contentScale = ContentScale.Fit,
-                        )
-                    }
-                    Column {
-                        Text(s.aboutTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(s.versionLabel(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE), style = MaterialTheme.typography.bodySmall)
-                    }
+@Composable
+private fun AboutDialog(
+    s: UiStrings,
+    activePack: String,
+    packRevision: Long,
+    onDismiss: () -> Unit,
+    onCheckUpdate: () -> Unit,
+) {
+    val aboutBitmap = rememberPreviewBitmap(activePack, packRevision, "love")
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (aboutBitmap != null) {
+                    Image(
+                        bitmap = aboutBitmap,
+                        contentDescription = null,
+                        modifier = Modifier.size(44.dp),
+                        contentScale = ContentScale.Fit,
+                    )
                 }
+                Text(s.aboutTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    s.versionLabel(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 Text(
                     s.packageLabel(BuildConfig.APPLICATION_ID),
                     style = MaterialTheme.typography.bodySmall,
@@ -1344,12 +1627,19 @@ private fun AiAndAboutTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (BuildConfig.ENABLE_SELF_UPDATE) {
+                    Spacer(Modifier.height(4.dp))
                     OutlinedButton(
                         onClick = onCheckUpdate,
                         shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) { Text(s.checkUpdateBtn) }
                 }
             }
-        }
-    }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(s.closeBtn)
+            }
+        },
+    )
 }

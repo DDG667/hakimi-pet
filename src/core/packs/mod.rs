@@ -101,7 +101,7 @@ pub fn discover_packs_in(root: &Path) -> Vec<PackSummary> {
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (dir_name, path) in dirs {
-        match validate_pack_dir(&path) {
+        match validate::validate_pack_dir_for_discovery(&path) {
             Ok(report) => {
                 if report.manifest.id != dir_name {
                     out.push(PackSummary {

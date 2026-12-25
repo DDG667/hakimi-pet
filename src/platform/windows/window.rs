@@ -31,7 +31,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, W
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
     MonitorFromWindow, ReleaseDC, ScreenToClient, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -112,6 +112,26 @@ struct WinApp {
     moved_too_far: bool,
     hover_cursor: bool,
     pomodoro_fast: bool,
+    dib_dc: HDC,
+    dib_bmp: HBITMAP,
+    dib_bits: *mut std::ffi::c_void,
+    dib_w: i32,
+    dib_h: i32,
+}
+
+impl Drop for WinApp {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.dib_bmp.is_null() {
+                DeleteObject(self.dib_bmp as _);
+                self.dib_bmp = std::ptr::null_mut();
+            }
+            if !self.dib_dc.is_null() {
+                DeleteDC(self.dib_dc);
+                self.dib_dc = std::ptr::null_mut();
+            }
+        }
+    }
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -310,6 +330,11 @@ pub fn run_daemon() -> Result<(), String> {
         moved_too_far: false,
         hover_cursor: false,
         pomodoro_fast: false,
+        dib_dc: std::ptr::null_mut(),
+        dib_bmp: std::ptr::null_mut(),
+        dib_bits: std::ptr::null_mut(),
+        dib_w: 0,
+        dib_h: 0,
     }));
 
     let hwnd = unsafe {
@@ -740,39 +765,59 @@ impl WinApp {
 
         unsafe {
             let screen_dc = GetDC(std::ptr::null_mut());
-            let mem_dc = CreateCompatibleDC(screen_dc);
-
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    biSizeImage: 0,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                },
-                bmiColors: [std::mem::zeroed(); 1],
-            };
-
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let hbmp = CreateDIBSection(
-                mem_dc,
-                &bmi,
-                DIB_RGB_COLORS,
-                &mut bits,
-                std::ptr::null_mut(),
-                0,
-            );
-            if !hbmp.is_null() && !bits.is_null() {
-                let dst = std::slice::from_raw_parts_mut(bits as *mut u8, rgba.len());
+            if self.dib_dc.is_null() {
+                self.dib_dc = CreateCompatibleDC(screen_dc);
+            }
+            if !self.dib_dc.is_null()
+                && (self.dib_bmp.is_null()
+                    || self.dib_bits.is_null()
+                    || self.dib_w != w
+                    || self.dib_h != h)
+            {
+                if !self.dib_bmp.is_null() {
+                    DeleteObject(self.dib_bmp as _);
+                    self.dib_bmp = std::ptr::null_mut();
+                    self.dib_bits = std::ptr::null_mut();
+                }
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w,
+                        biHeight: -h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        biSizeImage: 0,
+                        biXPelsPerMeter: 0,
+                        biYPelsPerMeter: 0,
+                        biClrUsed: 0,
+                        biClrImportant: 0,
+                    },
+                    bmiColors: [std::mem::zeroed(); 1],
+                };
+                let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+                let hbmp = CreateDIBSection(
+                    self.dib_dc,
+                    &bmi,
+                    DIB_RGB_COLORS,
+                    &mut bits,
+                    std::ptr::null_mut(),
+                    0,
+                );
+                if !hbmp.is_null() && !bits.is_null() {
+                    self.dib_bmp = hbmp;
+                    self.dib_bits = bits;
+                    self.dib_w = w;
+                    self.dib_h = h;
+                } else if !hbmp.is_null() {
+                    DeleteObject(hbmp as _);
+                }
+            }
+            if !self.dib_dc.is_null() && !self.dib_bmp.is_null() && !self.dib_bits.is_null() {
+                let dst = std::slice::from_raw_parts_mut(self.dib_bits as *mut u8, rgba.len());
                 copy_rgba_to_bgra(rgba, dst);
 
-                let old = SelectObject(mem_dc, hbmp as _);
+                let old = SelectObject(self.dib_dc, self.dib_bmp as _);
                 let pt_dst = POINT { x: win_x, y: win_y };
                 let pt_src = POINT { x: 0, y: 0 };
                 let sz = SIZE { cx: w, cy: h };
@@ -783,12 +828,18 @@ impl WinApp {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
                 UpdateLayeredWindow(
-                    self.hwnd, screen_dc, &pt_dst, &sz, mem_dc, &pt_src, 0, &blend, ULW_ALPHA,
+                    self.hwnd,
+                    screen_dc,
+                    &pt_dst,
+                    &sz,
+                    self.dib_dc,
+                    &pt_src,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
                 );
-                SelectObject(mem_dc, old);
-                DeleteObject(hbmp as _);
+                SelectObject(self.dib_dc, old);
             }
-            DeleteDC(mem_dc);
             ReleaseDC(std::ptr::null_mut(), screen_dc);
             if IsWindowVisible(self.hwnd) == 0 {
                 PostMessageW(self.hwnd, WM_APP_SHOW_WINDOW, 0, 0);

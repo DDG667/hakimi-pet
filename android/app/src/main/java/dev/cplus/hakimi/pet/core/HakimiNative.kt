@@ -13,6 +13,7 @@ data class FrameSnapshot(
     val variantIndex: Int,
     val packId: String,
     val packRevision: Long,
+    val language: String,
     val floatOffsetY: Int,
     val scaleX: Float,
     val scaleY: Float,
@@ -22,6 +23,7 @@ data class FrameSnapshot(
     val stealth: Boolean,
     val dragging: Boolean,
     val aiThinking: Boolean,
+    val chatInFlight: Boolean,
     val bubbleText: String?,
     val bubbleStyle: String,
     val bubbleAlpha: Float,
@@ -87,7 +89,13 @@ data class PetConfigSnapshot(
     val aiPersona: String,
     val aiPokeChance: Float,
     val aiCooldownSec: Int,
+    val aiPersistContext: Boolean,
     val aiMemoryTurns: Int,
+    val aiMemoryUnlimited: Boolean,
+    val aiMemoryTtlMins: Long,
+    val aiMemoryContextChars: Int,
+    val aiMemorySummaryChars: Int,
+    val aiMemoryCompactRatio: Int,
 )
 
 object HakimiNative {
@@ -134,7 +142,11 @@ object HakimiNative {
     fun ensureInitialized(context: Context): FrameSnapshot {
         if (!initialized) {
             val raw = nativeInit(context.filesDir.absolutePath, null)
-            initialized = true
+            val obj = parseJsonObject(raw)
+            if (obj != null && obj.optBoolean("ok", true) && !obj.has("error")) {
+                initialized = true
+                return parseSnapshot(raw)
+            }
             return parseSnapshot(raw)
         }
         return tick(0L)
@@ -154,12 +166,21 @@ object HakimiNative {
         packRevision: Long,
         mood: String,
         variantIndex: Int = 0,
+        maxDimPx: Int = 512,
     ): Bitmap? {
-        val key = "$packId:$packRevision:$mood:$variantIndex"
+        val key = "$packId:$packRevision:$mood:$variantIndex:$maxDimPx"
         spriteCache.get(key)?.let { return it }
         val bytes = nativeGetSpritePng(mood, variantIndex)
         if (bytes == null || bytes.isEmpty()) return null
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val maxSrc = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (maxDimPx > 0 && maxSrc / sample > maxDimPx) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         spriteCache.put(key, bmp)
         return bmp
     }
@@ -266,7 +287,7 @@ object HakimiNative {
         val cfg = root.optJSONObject("config") ?: JSONObject()
         val ai = cfg.optJSONObject("ai") ?: JSONObject()
         return PetConfigSnapshot(
-            version = root.optString("version", "0.6.1"),
+            version = root.optString("version", "0.6.2"),
             activePack = root.optString("active_pack", "hakimi"),
             packRevision = root.optLong("pack_revision", 1L),
             aiConfigured = root.optBoolean("ai_configured", false),
@@ -285,7 +306,13 @@ object HakimiNative {
             aiPersona = ai.optString("persona", ""),
             aiPokeChance = ai.optDouble("poke_chance", 0.35).toFloat(),
             aiCooldownSec = ai.optInt("cooldown_sec", 45),
+            aiPersistContext = ai.optBoolean("persist_context", true),
             aiMemoryTurns = ai.optInt("memory_turns", 8),
+            aiMemoryUnlimited = ai.optBoolean("memory_unlimited", false),
+            aiMemoryTtlMins = ai.optLong("memory_ttl_mins", 120L),
+            aiMemoryContextChars = ai.optInt("memory_context_chars", 48000),
+            aiMemorySummaryChars = ai.optInt("memory_summary_chars", 1600),
+            aiMemoryCompactRatio = ai.optInt("memory_compact_ratio", 80),
         )
     }
 
@@ -326,6 +353,7 @@ object HakimiNative {
             variantIndex = obj.optInt("variant_index", 0),
             packId = obj.optString("pack_id", "hakimi"),
             packRevision = obj.optLong("pack_revision", 1L),
+            language = obj.optString("language", "zh-CN"),
             floatOffsetY = obj.optInt("float_offset_y", 0),
             scaleX = obj.optDouble("scale_x", 1.0).toFloat(),
             scaleY = obj.optDouble("scale_y", 1.0).toFloat(),
@@ -335,6 +363,7 @@ object HakimiNative {
             stealth = obj.optBoolean("stealth", false),
             dragging = obj.optBoolean("dragging", false),
             aiThinking = obj.optBoolean("ai_thinking", false),
+            chatInFlight = obj.optBoolean("chat_in_flight", false),
             bubbleText = obj.optString("bubble_text").takeIf { !obj.isNull("bubble_text") && it.isNotBlank() },
             bubbleStyle = obj.optString("bubble_style", "normal"),
             bubbleAlpha = obj.optDouble("bubble_alpha", 0.0).toFloat(),

@@ -157,11 +157,25 @@ pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<V
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut file = opts
         .open(path)
         .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
+    if !opened_meta.is_file() {
+        return Err(format!("expected regular file: {}", path.display()));
+    }
+    if opened_meta.len() > max_bytes {
+        return Err(format!(
+            "file {} exceeds size limit ({} > {} bytes)",
+            path.display(),
+            opened_meta.len(),
+            max_bytes
+        ));
+    }
     let mut buf = Vec::new();
     file.by_ref()
         .take(max_bytes + 1)
@@ -182,9 +196,11 @@ fn read_utf8_file_bounded(path: &Path, max_bytes: u64) -> Result<String, String>
     String::from_utf8(bytes).map_err(|_| format!("file is not valid UTF-8: {}", path.display()))
 }
 
-/// Validates a PNG file inside `pack_root_canon`: no symlink, bounded file size (`<= 2 MiB`),
-/// valid PNG magic header, and safe decode with pixel dimensions within `1..=1024`.
-pub fn validate_png_file(pack_root_canon: &Path, path: &Path) -> Result<(u32, u32), String> {
+fn validate_png_file_inner(
+    pack_root_canon: &Path,
+    path: &Path,
+    full_decode: bool,
+) -> Result<(u32, u32), String> {
     let _ = reject_symlink(path)?.ok_or_else(|| format!("missing PNG file: {}", path.display()))?;
     let canon = fs::canonicalize(path)
         .map_err(|e| format!("failed to canonicalize {}: {e}", path.display()))?;
@@ -208,10 +224,17 @@ pub fn validate_png_file(pack_root_canon: &Path, path: &Path) -> Result<(u32, u3
     limits.max_image_width = Some(MAX_PACK_PNG_DIM);
     limits.max_image_height = Some(MAX_PACK_PNG_DIM);
     limits.max_alloc = Some(16 * 1024 * 1024);
-    reader.limits(limits.clone());
-    let dims = reader
-        .into_dimensions()
-        .map_err(|e| format!("invalid or oversized PNG {}: {e}", path.display()))?;
+    reader.limits(limits);
+    let dims = if full_decode {
+        let img = reader
+            .decode()
+            .map_err(|e| format!("failed to decode PNG {}: {e}", path.display()))?;
+        (img.width(), img.height())
+    } else {
+        reader
+            .into_dimensions()
+            .map_err(|e| format!("invalid or oversized PNG {}: {e}", path.display()))?
+    };
     if dims.0 == 0 || dims.1 == 0 || dims.0 > MAX_PACK_PNG_DIM || dims.1 > MAX_PACK_PNG_DIM {
         return Err(format!(
             "PNG {} dimensions {}x{} exceed limit {}x{}",
@@ -222,13 +245,13 @@ pub fn validate_png_file(pack_root_canon: &Path, path: &Path) -> Result<(u32, u3
             MAX_PACK_PNG_DIM
         ));
     }
-    // Re-open with the same limits to confirm the image payload decodes cleanly.
-    let mut decode_reader = ImageReader::with_format(Cursor::new(&bytes), ImageFormat::Png);
-    decode_reader.limits(limits);
-    decode_reader
-        .decode()
-        .map_err(|e| format!("failed to decode PNG {}: {e}", path.display()))?;
     Ok(dims)
+}
+
+/// Validates a PNG file inside `pack_root_canon`: no symlink, bounded file size (`<= 2 MiB`),
+/// valid PNG magic header, and safe decode with pixel dimensions within `1..=1024`.
+pub fn validate_png_file(pack_root_canon: &Path, path: &Path) -> Result<(u32, u32), String> {
+    validate_png_file_inner(pack_root_canon, path, true)
 }
 
 /// Opens a validated external sprite file strictly within size and dimension limits.
@@ -306,9 +329,22 @@ pub(crate) fn validate_quips_toml(raw: &str, errors: &mut Vec<String>) -> Option
     Some(parsed)
 }
 
+pub(crate) fn validate_pack_dir_for_discovery(
+    dir: &Path,
+) -> Result<PackValidationReport, Vec<String>> {
+    validate_pack_dir_inner(dir, false)
+}
+
 /// Validates an external character pack directory and returns either a detailed validation report
 /// or a non-empty list of human/Agent-readable error messages.
 pub fn validate_pack_dir(dir: &Path) -> Result<PackValidationReport, Vec<String>> {
+    validate_pack_dir_inner(dir, true)
+}
+
+fn validate_pack_dir_inner(
+    dir: &Path,
+    full_png_decode: bool,
+) -> Result<PackValidationReport, Vec<String>> {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -443,7 +479,7 @@ pub fn validate_pack_dir(dir: &Path) -> Result<PackValidationReport, Vec<String>
                                 continue;
                             };
                             if let Some((mood, _variant_idx)) = parse_sprite_filename(name) {
-                                match validate_png_file(&root_canon, &ep) {
+                                match validate_png_file_inner(&root_canon, &ep, full_png_decode) {
                                     Ok(_) => {
                                         present_moods.insert(mood);
                                     }
@@ -508,4 +544,29 @@ pub(crate) fn read_pack_text_if_present(
         return Ok(None);
     };
     read_utf8_file_bounded(&path, max_bytes).map(Some)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn read_regular_file_bounded_rejects_fifo_without_blocking() {
+        let dir = std::env::temp_dir().join(format!(
+            "hakimi-fifo-test-{}-{:08x}",
+            std::process::id(),
+            fastrand::u32(..)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("test.fifo");
+        let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo failed: {}", io::Error::last_os_error());
+
+        let res = read_regular_file_bounded(&fifo, 1024);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "expected FIFO read to fail, got {res:?}");
+    }
 }
